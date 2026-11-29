@@ -88,28 +88,72 @@ interface SpeechResult {
   durationMs: number | undefined;
 }
 
-function numberHeader(response: Response, name: string): number | undefined {
-  const raw = response.headers.get(name);
-  if (raw === null || raw.trim() === "") return undefined;
-  const value = Number(raw);
-  return Number.isFinite(value) ? value : undefined;
+function parseRetryAfterHeader(response: Response): number | undefined {
+  const raw = response.headers.get("retry-after")?.trim();
+  if (!raw) return undefined;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds);
+  const dateMs = Date.parse(raw);
+  if (!Number.isNaN(dateMs)) return Math.max(0, Math.ceil((dateMs - Date.now()) / 1000));
+  return undefined;
+}
+
+interface ParsedTtsErrorBody {
+  code?: string;
+  message?: string;
+  retryAfter?: number;
+}
+
+function parseTtsErrorBody(text: string): ParsedTtsErrorBody {
+  try {
+    const raw = JSON.parse(text);
+    if (!raw || typeof raw !== "object") return {};
+    const envelope =
+      "error" in raw && raw.error && typeof raw.error === "object"
+        ? (raw.error as Record<string, unknown>)
+        : (raw as Record<string, unknown>);
+    const code = typeof envelope.code === "string" ? envelope.code : undefined;
+    const retryAfter =
+      typeof envelope.retry_after_seconds === "number" && Number.isFinite(envelope.retry_after_seconds)
+        ? envelope.retry_after_seconds
+        : undefined;
+    let base: string | undefined;
+    for (const key of ["message", "error", "detail"] as const) {
+      if (typeof envelope[key] === "string" && envelope[key]) {
+        base = envelope[key];
+        break;
+      }
+    }
+    const items = Array.isArray(envelope.errors)
+      ? envelope.errors
+          .filter((item): item is { param?: unknown; message?: unknown } => Boolean(item && typeof item === "object"))
+          .slice(0, 10)
+          .map((item) => {
+            const msg = typeof item.message === "string" ? item.message.slice(0, 200) : "";
+            const param = typeof item.param === "string" && item.param ? item.param : undefined;
+            return param && msg ? `${param}: ${msg}` : msg || param || "";
+          })
+          .filter(Boolean)
+      : [];
+    const param = typeof envelope.param === "string" && envelope.param ? envelope.param : undefined;
+    let message = base;
+    if (items.length > 0) {
+      message = base ? `${base} (${items.join("; ")})` : items.join("; ");
+    } else if (base && param && !base.includes(param)) {
+      message = `${base} (${param})`;
+    }
+    return { code, message, retryAfter };
+  } catch {
+    return {};
+  }
 }
 
 async function ttsError(response: Response): Promise<TtsError> {
   const text = await readErrorText(response);
-  let code: string | undefined;
-  let message = text.slice(0, 500);
-  let retryAfter = numberHeader(response, "retry-after");
-  try {
-    const body = JSON.parse(text);
-    if (body && typeof body === "object") {
-      if (typeof body.code === "string") code = body.code;
-      if (typeof body.message === "string") message = body.message;
-      if (typeof body.retry_after_seconds === "number") retryAfter = body.retry_after_seconds;
-    }
-  } catch {
-  }
-  return new TtsError(`HTTP ${response.status}: ${message}`, response.status, code, retryAfter);
+  const parsed = parseTtsErrorBody(text);
+  const message = parsed.message ?? text.slice(0, 500);
+  const retryAfter = parsed.retryAfter ?? parseRetryAfterHeader(response);
+  return new TtsError(`HTTP ${response.status}: ${message}`, response.status, parsed.code, retryAfter);
 }
 
 /** The speech was already synthesized, so it was billed. */
@@ -231,18 +275,17 @@ export async function createTtsToken(
   throw new AssemblyAIError(`The token service could not be reached: ${String(lastError)}`, 502);
 }
 
+function numberHeader(response: Response, name: string): number | undefined {
+  const raw = response.headers.get(name);
+  if (raw === null || raw.trim() === "") return undefined;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : undefined;
+}
+
 async function errorMessage(response: Response): Promise<string> {
   const text = await readErrorText(response);
-  try {
-    const body = JSON.parse(text);
-    for (const key of ["error", "message", "detail"] as const) {
-      if (body && typeof body === "object" && typeof body[key] === "string") {
-        return `HTTP ${response.status}: ${body[key]}`;
-      }
-    }
-  } catch {
-  }
-  return `HTTP ${response.status}: ${text.slice(0, 500)}`;
+  const parsed = parseTtsErrorBody(text);
+  return `HTTP ${response.status}: ${parsed.message ?? text.slice(0, 500)}`;
 }
 
 function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {

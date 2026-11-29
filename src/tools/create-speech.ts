@@ -74,6 +74,8 @@ function hintFor(err: TtsError): string {
     case "voice_expired":
     case "voice_blocked":
       return " This is about the user's cloned voice and needs the user, in the AssemblyAI dashboard. Do not retry; offer a library voice instead.";
+    case "voice_not_paired":
+      return " That cloned voice is not ready to speak with this model yet. Wait a moment or leave voice_id out for a library voice.";
     case "rate_limited":
     case "at_capacity":
       return ` Wait ${err.retryAfterSeconds ?? 5} seconds, then call again once.`;
