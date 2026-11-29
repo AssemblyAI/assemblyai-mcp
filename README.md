@@ -288,7 +288,7 @@ One row per feature. A PR names the rows it changes (see `.github/pull_request_t
 | Feature | Entry point | Code | Tests | Flag |
 |---|---|---|---|---|
 | Submit a transcript | `submit_transcript` | `src/tools/submit-transcript.ts`, `src/assemblyai.ts` | `smoke-test.ts` | |
-| Read a transcript | `get_transcript` | `src/tools/get-transcript.ts`, `src/transcript-sections.ts` | `smoke-test.ts` | |
+| Read a transcript | `get_transcript` | `src/tools/get-transcript.ts`, `src/transcript-sections.ts`, `src/assemblyai.ts` | `smoke-test.ts` | |
 | Summarize | `summarize_transcript` | `src/tools/summarize-transcript.ts`, `src/llm-gateway.ts` | `smoke-test.ts` | |
 | Speech Understanding | `understand_transcript` | `src/tools/understand-transcript.ts`, `src/llm-gateway.ts`, `src/speech-understanding-schema.ts` | `smoke-test.ts` | |
 | Delete a transcript | `delete_transcript` | `src/tools/delete-transcript.ts` | `smoke-test.ts` | |

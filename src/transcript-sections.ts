@@ -301,6 +301,38 @@ export function renderUnredactedText(text: string): string[] {
   return ["", "--- unredacted_text (returned because redact_pii_return_unredacted was set) ---", text];
 }
 
+export function renderUtteranceSection(
+  header: string,
+  utterances: Array<Pick<TranslatedUtterance, "speaker" | "text" | "start" | "end">>
+): string[] {
+  if (utterances.length === 0) return [];
+  const lines = ["", header];
+  for (const u of utterances) {
+    lines.push(`[${u.speaker}] ${formatMs(u.start)}–${formatMs(u.end)}: ${u.text}`);
+  }
+  return lines;
+}
+
+export function renderWordsSection(
+  header: string,
+  utterances?: Array<{ speaker: string; words?: Array<{ text: string; start: number; end: number; speaker?: string | null }> }>,
+  words?: Array<{ text: string; start: number; end: number; speaker?: string | null }>
+): string[] {
+  if (utterances && utterances.some((u) => u.words && u.words.length > 0)) {
+    const lines = ["", header];
+    for (const u of utterances) {
+      for (const w of u.words ?? []) lines.push(`[${w.speaker ?? u.speaker}] ${w.start}–${w.end}: ${w.text}`);
+    }
+    return lines;
+  }
+  if (words && words.length > 0) {
+    const lines = ["", header];
+    for (const w of words) lines.push(`${w.speaker ? `[${w.speaker}] ` : ""}${w.start}–${w.end}: ${w.text}`);
+    return lines;
+  }
+  return [];
+}
+
 export function renderRedactedAudio(url: string): string[] {
   return ["", "--- redacted_audio ---", url, "(link expires ~24 hours after transcription)"];
 }
