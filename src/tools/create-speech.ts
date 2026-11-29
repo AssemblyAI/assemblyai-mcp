@@ -16,7 +16,9 @@ import {
   MAX_INLINE_AUDIO_BYTES,
   MAX_INLINE_SPEECH_CHARS,
   MAX_SPEECH_CHARS,
+  SPEECH_BIT_RATES,
   SPEECH_LANGUAGES,
+  SPEECH_SAMPLE_RATES,
   type SpeechLanguage,
   SPEECH_TIMEOUT_MS,
   SPEECH_TOKEN_TTL_SECONDS,
@@ -141,6 +143,20 @@ export function registerCreateSpeech(server: McpServer): void {
           .enum(["mp3", "wav"])
           .optional()
           .describe('The audio file format with delivery "file": "mp3" (default, small) or "wav" (uncompressed). Inline audio is always MP3.'),
+        sample_rate: z
+          .literal([...SPEECH_SAMPLE_RATES])
+          .optional()
+          .describe(
+            "Sample rate in Hz: 8000, 16000, 22050, 24000 (default), 44100, or 48000. " +
+              "Use 8000 for telephony/SIP or 16000 for speech/voice pipelines."
+          ),
+        bit_rate: z
+          .literal([...SPEECH_BIT_RATES])
+          .optional()
+          .describe(
+            "MP3 bit rate in bps: 32000, 48000, 64000 (file default), 96000, or 128000. " +
+              "MP3 only (cannot be combined with format='wav'), and at most 64000 when sample_rate is 8000."
+          ),
         delivery: z
           .enum(["file", "inline"])
           .optional()
@@ -194,6 +210,15 @@ export function registerCreateSpeech(server: McpServer): void {
       if (delivery === "inline" && format === "wav") {
         refuse("inline_wav", 'Inline audio is always MP3. Leave format out, or use delivery "file" for a WAV file.');
       }
+      if (args.bit_rate !== undefined && format === "wav") {
+        refuse("bit_rate_on_wav", 'bit_rate applies to MP3 only; WAV is uncompressed PCM. Leave bit_rate out or use format "mp3". Nothing was billed.');
+      }
+      if (args.sample_rate === 8000 && args.bit_rate !== undefined && args.bit_rate > 64000) {
+        refuse(
+          "bit_rate_too_high_for_8khz",
+          "At 8000 Hz sample_rate, MP3 bit_rate can be at most 64000 bps. Choose 32000, 48000, or 64000, or leave bit_rate out. Nothing was billed."
+        );
+      }
       // The API still bills a known voice given another language, with the wrong accent.
       const voiceLanguage = args.voice_id !== undefined ? knownVoiceLanguage(args.voice_id) : undefined;
       if (voiceLanguage !== undefined && args.language !== undefined && voiceLanguage !== args.language) {
@@ -222,7 +247,14 @@ export function registerCreateSpeech(server: McpServer): void {
           try {
             speech = await createSpeech(
               apiKey,
-              { text: args.text, voice_id: args.voice_id, language: args.language, format: "mp3", bit_rate: INLINE_BIT_RATE },
+              {
+                text: args.text,
+                voice_id: args.voice_id,
+                language: args.language,
+                format: "mp3",
+                sample_rate: args.sample_rate,
+                bit_rate: args.bit_rate ?? INLINE_BIT_RATE,
+              },
               { timeoutMs, maxBytes: MAX_INLINE_AUDIO_BYTES }
             );
           } catch (err) {
@@ -278,6 +310,8 @@ export function registerCreateSpeech(server: McpServer): void {
               language: speech.language ?? args.language ?? null,
               duration_ms: speech.durationMs ?? null,
               billed_characters: speech.billedCharacters ?? chars,
+              ...(args.sample_rate !== undefined ? { sample_rate: args.sample_rate } : {}),
+              ...(args.bit_rate !== undefined ? { bit_rate: args.bit_rate } : {}),
               next_step: inlineNextStep,
             },
           };
@@ -286,7 +320,14 @@ export function registerCreateSpeech(server: McpServer): void {
         const token = await createTtsToken(apiKey, SPEECH_TOKEN_TTL_SECONDS, Math.min(TOKEN_DEADLINE_MS, budget));
         const outputFile = `speech-${randomBytes(4).toString("hex")}.${format}`;
         const body = JSON.stringify(
-          speechRequestBody({ text: args.text, voice_id: args.voice_id, language: args.language, format })
+          speechRequestBody({
+            text: args.text,
+            voice_id: args.voice_id,
+            language: args.language,
+            format,
+            sample_rate: args.sample_rate,
+            bit_rate: args.bit_rate,
+          })
         );
         // No --fail-with-body: it needs curl 7.76+.
         const command =
@@ -348,6 +389,8 @@ export function registerCreateSpeech(server: McpServer): void {
             characters: chars,
             voice_id: args.voice_id ?? null,
             language: args.language ?? null,
+            ...(args.sample_rate !== undefined ? { sample_rate: args.sample_rate } : {}),
+            ...(args.bit_rate !== undefined ? { bit_rate: args.bit_rate } : {}),
             next_step: nextStep,
           },
         };
