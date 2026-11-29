@@ -63,6 +63,22 @@ async function runCase() {
   assert.equal(initialized.result.protocolVersion, "2025-03-26");
   assert.ok(initialized.result.capabilities.tools);
 
+  // A batch that cancels its own request must still get a complete response (#204).
+  const selfCancel = await POST(new Request("http://localhost/mcp", {
+    method: "POST",
+    headers: { ...headers, accept: "application/json, text/event-stream", "content-type": "application/json" },
+    body: JSON.stringify([
+      { jsonrpc: "2.0", id: 1, method: "ping" },
+      { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 1 } },
+    ]),
+  }));
+  const answer = await Promise.race([
+    selfCancel.text(),
+    new Promise<string>((resolve) => setTimeout(() => resolve("no complete response within 1 s"), 1000)),
+  ]);
+  assert.match(answer, /"code":-32600/, `self-cancelling batch: HTTP ${selfCancel.status}, ${answer}`);
+  assert.equal(selfCancel.status, 400);
+
   // Legacy SSE endpoints are gone: a clean 404, not a stream or a Redis error.
   const sse = await GET(new Request("http://localhost/mcp/sse", {
     headers: { ...headers, accept: "text/event-stream" },

@@ -2148,6 +2148,55 @@ async function run() {
   }
 
   {
+    let reached = 0;
+    const checked = withJsonBodyCheck(async () => { reached++; return new Response("ok"); });
+    const send = (body: unknown) =>
+      checked(
+        new Request("http://localhost/mcp", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        })
+      );
+    const ping = (id: number | string) => ({ jsonrpc: "2.0", id, method: "ping" });
+    const cancel = (requestId: number | string) => ({
+      jsonrpc: "2.0",
+      method: "notifications/cancelled",
+      params: { requestId },
+    });
+
+    const refused: Array<[string, unknown]> = [
+      ["after the request", [ping(1), cancel(1)]],
+      ["before the request", [cancel(1), ping(1)]],
+      ["with a string id", [ping("a"), cancel("a")]],
+      ["among other requests", [ping(1), ping(2), cancel(2)]],
+    ];
+    for (const [label, body] of refused) {
+      const res = await send(body);
+      const text = await res.text();
+      assert(
+        `#204 a batch cancelling its own request ${label} gets 400 -32600, not passed to the handler`,
+        res.status === 400 && text.includes('"code":-32600') && reached === 0,
+        `status=${res.status} reached=${reached} body=${text}`
+      );
+    }
+
+    const passedOn: Array<[string, unknown]> = [
+      ["a lone cancellation", cancel(1)],
+      ["a batch of requests", [ping(1), ping(2)]],
+      ["a batch cancelling another id", [ping(1), cancel(2)]],
+      ["a cancellation whose id differs only in type", [ping(1), cancel("1")]],
+      ["a client response beside a cancellation of its id", [{ jsonrpc: "2.0", id: 1, result: {} }, cancel(1)]],
+      ["a batch of malformed entries", [null, 5, "x", [], { method: "notifications/cancelled", params: null }]],
+    ];
+    for (const [label, body] of passedOn) {
+      const before = reached;
+      const res = await send(body);
+      assert(`#204 ${label} is passed on`, res.status === 200 && reached === before + 1, `status=${res.status}`);
+    }
+  }
+
+  {
     const lines: string[] = [];
     const originalLog = console.log;
     console.log = (line: string) => lines.push(line);
