@@ -115,7 +115,9 @@ async function run() {
   try {
     process.env.ASSEMBLYAI_BASE_URL = base;
     process.env.ASSEMBLYAI_LLM_GATEWAY_BASE_URL = base;
-    const { AssemblyAIError, getTranscript, requestWithRetry } = await import("./assemblyai");
+    const { AssemblyAIError, getTranscript, requestWithRetry, uploadFile } = await import("./assemblyai");
+    const { POST: uploadPost } = await import("../app/upload/[token]/route");
+    const { createUploadToken } = await import("./upload-token");
     const { LLM_GATEWAY_TIMEOUT_MS, summarizeViaLlmGateway, understandTranscript } = await import("./llm-gateway");
     const { registerTools } = await import("./server");
     const { withRequestClock } = await import("./deadline");
@@ -299,6 +301,114 @@ async function run() {
         `${JSON.stringify(redacted)} | ${redactedMs.toFixed(0)} ms | ` +
           `${count(redactedPath)} transcript, ${count(`${redactedPath}/redacted-audio`)} audio requests`);
     });
+    const saved = process.env.UPLOAD_TOKEN_SECRET;
+    process.env.UPLOAD_TOKEN_SECRET = "test-secret-" + "s".repeat(32);
+    try {
+      const { token } = createUploadToken("test-key");
+      const realReq = Request;
+      const oldFetch = globalThis.fetch;
+      try {
+        globalThis.fetch = (async () =>
+          new Response(JSON.stringify({}), { status: 200, headers: { "Content-Type": "application/json" } })) as typeof fetch;
+        let emptyErr: unknown;
+        try {
+          await uploadFile("test-key", new Uint8Array([1]).buffer);
+        } catch (e) {
+          emptyErr = e;
+        }
+        assert(
+          "13. uploadFile rejects 200 without upload_url with 502 AssemblyAIError",
+          emptyErr instanceof AssemblyAIError && emptyErr.status === 502 && emptyErr.message.includes("upload_url"),
+          String(emptyErr)
+        );
+        const resEmpty = await uploadPost(
+          new realReq(`https://mcp.example.com/upload/${token}`, {
+            method: "POST",
+            headers: { "content-type": "application/octet-stream" },
+            body: new Uint8Array([1, 2, 3]),
+          }),
+          { params: Promise.resolve({ token }) }
+        );
+        const emptyJson = (await resEmpty.json()) as { error?: string };
+        assert(
+          "13. upload route rejects empty 200 without upload_url as 502",
+          resEmpty.status === 502 && emptyJson.error === "AssemblyAI upload failed. Try again shortly.",
+          `status=${resEmpty.status} body=${JSON.stringify(emptyJson)}`
+        );
+
+        globalThis.fetch = (async () => {
+          throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+        }) as typeof fetch;
+        let timeoutErr: unknown;
+        try {
+          await uploadFile("test-key", new Uint8Array([1]).buffer, 5000);
+        } catch (e) {
+          timeoutErr = e;
+        }
+        assert(
+          "13. uploadFile maps upstream TimeoutError to 504 AssemblyAIError",
+          timeoutErr instanceof AssemblyAIError && timeoutErr.status === 504,
+          String(timeoutErr)
+        );
+        const resTimeout = await uploadPost(
+          new realReq(`https://mcp.example.com/upload/${token}`, {
+            method: "POST",
+            headers: { "content-type": "application/octet-stream" },
+            body: new Uint8Array([1, 2, 3]),
+          }),
+          { params: Promise.resolve({ token }) }
+        );
+        assert(
+          "13. upload route preserves 502 gateway status on upstream timeout",
+          resTimeout.status === 502,
+          `status=${resTimeout.status} body=${await resTimeout.text()}`
+        );
+
+        let fetchCalled = false;
+        globalThis.fetch = (async () => {
+          fetchCalled = true;
+          return new Response(JSON.stringify({ upload_url: "https://cdn.assemblyai.com/upload/x" }), { status: 200 });
+        }) as typeof fetch;
+        let tightErr: unknown;
+        try {
+          await uploadFile("test-key", new Uint8Array([1]).buffer, 500);
+        } catch (e) {
+          tightErr = e;
+        }
+        assert(
+          "13. uploadFile rejects below minimum budget with 504 without calling fetch",
+          tightErr instanceof AssemblyAIError && tightErr.status === 504 && !fetchCalled,
+          `${String(tightErr)} fetchCalled=${fetchCalled}`
+        );
+
+        const realNow = Date.now;
+        let nowCalls = 0;
+        const baseNow = realNow();
+        Date.now = () => (nowCalls++ === 0 ? baseNow : baseNow + 56_000);
+        try {
+          const exhausted = await uploadPost(
+            new realReq(`https://mcp.example.com/upload/${token}`, {
+              method: "POST",
+              headers: { "content-type": "application/octet-stream" },
+              body: new Uint8Array([1, 2, 3]),
+            }),
+            { params: Promise.resolve({ token }) }
+          );
+          assert(
+            "13. upload route bounds timeout by elapsed read time and skips fetch when budget exhausted",
+            exhausted.status === 502 && !fetchCalled,
+            `status=${exhausted.status} fetchCalled=${fetchCalled}`
+          );
+        } finally {
+          Date.now = realNow;
+        }
+      } finally {
+        globalThis.fetch = oldFetch;
+      }
+    } finally {
+      if (saved === undefined) delete process.env.UPLOAD_TOKEN_SECRET;
+      else process.env.UPLOAD_TOKEN_SECRET = saved;
+    }
   } finally {
     clearInterval(keepAlive);
     for (const socket of sockets) socket.destroy();

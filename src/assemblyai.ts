@@ -216,27 +216,53 @@ export async function deleteTranscript(
   );
 }
 
-const UPLOAD_TIMEOUT_MS = 50_000;
+export const UPLOAD_TIMEOUT_MS = 50_000;
+
+/** Below this much time left, do not start an attempt or retry: it could not finish. */
+const MIN_ATTEMPT_MS = 1_000;
 
 /** Not retried: the body is a one-shot upload, and a retry after a slow success stores the file twice. */
 export async function uploadFile(
   apiKey: string,
-  data: ArrayBuffer
+  data: ArrayBuffer,
+  timeoutMs: number = UPLOAD_TIMEOUT_MS
 ): Promise<{ upload_url: string }> {
-  const response = await fetch(`${DEFAULT_BASE_URL}/v2/upload`, {
-    method: "POST",
-    headers: { Authorization: apiKey, "Content-Type": "application/octet-stream" },
-    body: data,
-    signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
-  });
-  if (!response.ok) {
-    throw await errorFromResponse(response);
+  if (!(timeoutMs >= MIN_ATTEMPT_MS)) {
+    throw new AssemblyAIError(
+      "Not enough time left in this request to upload the file to AssemblyAI. Try again.",
+      504
+    );
   }
-  return (await response.json()) as { upload_url: string };
+  const signal = AbortSignal.timeout(timeoutMs);
+  let response: Response;
+  let body: unknown;
+  try {
+    response = await fetch(`${DEFAULT_BASE_URL}/v2/upload`, {
+      method: "POST",
+      headers: { Authorization: apiKey, "Content-Type": "application/octet-stream" },
+      body: data,
+      signal,
+    });
+    if (!response.ok) {
+      throw await errorFromResponse(response);
+    }
+    body = await response.json();
+  } catch (err) {
+    if (err instanceof AssemblyAIError) throw err;
+    if (signal.aborted || (err instanceof Error && err.name === "TimeoutError")) {
+      throw new AssemblyAIError(
+        `AssemblyAI upload did not finish within ${Math.round(timeoutMs / 1000)} s. Try again shortly.`,
+        504
+      );
+    }
+    throw err;
+  }
+  const uploadUrl = (body as { upload_url?: unknown } | null)?.upload_url;
+  if (typeof uploadUrl !== "string" || uploadUrl.length === 0) {
+    throw new AssemblyAIError("AssemblyAI upload returned no upload_url.", 502);
+  }
+  return { upload_url: uploadUrl };
 }
-
-/** Below this much time left, do not start an attempt or retry: it could not finish. */
-const MIN_ATTEMPT_MS = 1_000;
 
 function timeoutError(method: "GET" | "POST" | "DELETE", timeoutMs: number): AssemblyAIError {
   return new AssemblyAIError(
