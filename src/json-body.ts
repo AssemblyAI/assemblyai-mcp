@@ -54,6 +54,28 @@ function exceedsJsonDepth(text: string, limit: number): boolean {
   return false;
 }
 
+const selfCancelling = () =>
+  rpcError(400, -32600, "Invalid Request: a batch cannot cancel one of its own requests.");
+
+interface BatchEntry {
+  id?: unknown;
+  method?: unknown;
+  params?: { requestId?: unknown } | null;
+}
+
+// The MCP SDK never answers a cancelled request, so the batch's response stream would stay open and held in memory.
+function cancelsOwnRequest(body: unknown): boolean {
+  if (!Array.isArray(body)) return false;
+  const entries = body as Array<BatchEntry | null>;
+  const requestIds = new Set<unknown>();
+  for (const entry of entries) {
+    if (typeof entry?.method === "string" && entry.id !== undefined) requestIds.add(entry.id);
+  }
+  return entries.some(
+    (entry) => entry?.method === "notifications/cancelled" && requestIds.has(entry.params?.requestId),
+  );
+}
+
 /**
  * Reads a request body, stopping as soon as it's bigger than MAX_BODY_BYTES.
  * Returns the raw bytes: the body only needs UTF-8 decoding when it's
@@ -101,11 +123,13 @@ export function withJsonBodyCheck(
     if (contentType.includes("application/json")) {
       const text = bytes.toString("utf8");
       if (exceedsJsonDepth(text, MAX_JSON_DEPTH)) return tooDeep();
+      let body: unknown;
       try {
-        JSON.parse(text);
+        body = JSON.parse(text);
       } catch {
         return rpcError(400, -32700, "Parse error: the request body is not valid JSON.");
       }
+      if (cancelsOwnRequest(body)) return selfCancelling();
     }
     return handler(req);
   };
