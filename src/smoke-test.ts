@@ -1945,6 +1945,7 @@ async function run() {
     }
     for (const [label, variant] of [
       ["trailing-dot host", "https://mcp.assemblyai.com./upload/tok-SECRET-abc123"],
+      ["several-trailing-dots host", "https://mcp.assemblyai.com.../upload/tok-SECRET-abc123"],
       ["doubled leading slash", "https://mcp.assemblyai.com//upload/tok-SECRET-abc123"],
       ["empty path segment", "https://mcp.assemblyai.com/upload//tok-SECRET-abc123"],
       ["uppercase path", "https://mcp.assemblyai.com/UPLOAD/tok-SECRET-abc123"],
@@ -2003,6 +2004,21 @@ async function run() {
         calls.length === 0 &&
         !(viaFileLookalike.content?.[0]?.text ?? "").includes("tok-SECRET"),
       `isError=${viaFileLookalike.isError} calls=${calls.length}`
+    );
+    // Trimming trailing dots must stay linear on a long run that does not end the hostname (issue #203).
+    resetMock([jsonResponse(200, { id: "txn-dots", status: "queued" })]);
+    const dotsStart = Date.now();
+    const manyDots = await callTool(
+      client,
+      "submit_transcript",
+      { audio_url: `https://${".".repeat(160_000)}a/x.mp3` },
+      "k"
+    );
+    const dotsMs = Date.now() - dotsStart;
+    assert(
+      "55. a hostname holding 160,000 dots is checked in under a second",
+      manyDots.isError !== true && calls.length === 1 && dotsMs < 1000,
+      `isError=${manyDots.isError} calls=${calls.length} elapsedMs=${dotsMs}`
     );
   });
 
