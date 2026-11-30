@@ -1,4 +1,9 @@
 
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -1468,6 +1473,47 @@ async function run() {
       String(res.structuredContent?.command ?? "").endsWith(`'${url}'`),
       String(res.structuredContent?.command)
     );
+    const command = String(res.structuredContent?.command ?? "");
+    const nextStep = String(res.structuredContent?.next_step ?? "");
+    assert(
+      "46. the curl command single-quotes the file path (#209)",
+      command.includes("--data-binary @'/path/to/file' "),
+      command
+    );
+    for (const [where, guidance] of [["text", text], ["next_step", nextStep]] as const) {
+      assert(
+        `46. ${where} says how to fill in a path with quotes or $ (#209)`,
+        guidance.includes("write each ' in the path as '\\''") && guidance.includes("not ~ or a variable such as $HOME") &&
+          guidance.includes("In PowerShell, always put single quotes") && guidance.includes("double each single quote") &&
+          guidance.includes("use PowerShell if the path has a %"),
+        guidance
+      );
+    }
+    if (process.platform !== "win32") {
+      const dir = mkdtempSync(join(tmpdir(), "upload-quoting-"));
+      const names = [
+        "plain.mp3", "two words.mp3", "call $5M review.mp3", "memo $(touch PWNED).mp3", "tick `touch PWNED`.mp3",
+        "Sam's call.mp3", "'; touch PWNED; '.mp3", 'say "hi".mp3', "back\\slash.mp3", "bang!.mp3", "\u2018curly\u2019.mp3",
+      ];
+      for (const shell of ["sh", "bash"]) {
+        for (const name of names) {
+          const path = `${dir}/${name}`;
+          const filled = command.replace("/path/to/file", () => path.replaceAll("'", "'\\''"));
+          rmSync(`${dir}/PWNED`, { force: true });
+          const run = spawnSync(
+            shell,
+            ["-c", `curl() { for a; do case "$a" in @*) printf %s "\${a#@}";; esac; done; }\n${filled}`],
+            { cwd: dir, encoding: "utf8" }
+          );
+          assert(
+            `46. ${shell}: the command reads exactly the file named ${JSON.stringify(name)} and runs nothing else (#209)`,
+            run.status === 0 && run.stdout === path && !existsSync(`${dir}/PWNED`),
+            JSON.stringify({ status: run.status, stdout: run.stdout, stderr: run.stderr })
+          );
+        }
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
     assert(
       "46. the curl command works on curl < 7.76 (no --fail-with-body)",
       !String(res.structuredContent?.command ?? "").includes("--fail-with-body"),
@@ -1526,6 +1572,8 @@ async function run() {
     const emptyError = ((await empty.clone().json().catch(() => ({}))) as { error?: string }).error ?? "";
     assert("48. an empty body answers 400 without calling AssemblyAI", empty.status === 400 && calls.length === 0, String(empty.status));
     assert("48. the empty-body error gives the Windows command too", emptyError.includes('curl.exe --data-binary "@C:\\path\\to\\file"'), emptyError);
+    assert("48. the empty-body error single-quotes the file path (#209)", emptyError.includes("curl --data-binary @'/path/to/file'"), emptyError);
+    assert("48. the empty-body error gives PowerShell a single-quoted path (#209)", emptyError.includes("curl.exe --data-binary '@C:\\path\\to\\file'"), emptyError);
 
     resetMock([jsonResponse(401, { error: "Invalid API key" })]);
     const rejected = await POST(new Request("https://mcp.assemblyai.com/upload/x", { method: "POST", body }), ctx(uploadToken));
