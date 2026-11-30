@@ -2682,6 +2682,107 @@ async function run() {
     });
   }
 
+  // #195. get_transcript preserves unredacted_utterances, unredacted_words, audio_channels, and renders domain_used.
+  await withClientServer(async (client) => {
+    const id = "55517222-f677-48a6-9287-39c0aafd9ac1";
+    const source = Object.freeze({
+      id,
+      status: "completed" as const,
+      text: "[PERSON_NAME] called.",
+      audio_channels: 2,
+      metadata: { domain_used: "medical-v1" },
+      utterances: Object.freeze([
+        Object.freeze({
+          speaker: "1A",
+          text: "[PERSON_NAME] called.",
+          start: 0,
+          end: 1200,
+          words: Object.freeze([
+            Object.freeze({ text: "[PERSON_NAME]", start: 0, end: 400, confidence: 0.99, speaker: "1A" }),
+          ]),
+        }),
+      ]),
+      unredacted_text: "Alice Smith called.",
+      unredacted_utterances: Object.freeze([
+        Object.freeze({
+          speaker: "1A",
+          text: "Alice Smith called.",
+          start: 0,
+          end: 1200,
+          words: Object.freeze([
+            Object.freeze({ text: "Alice", start: 0, end: 200, confidence: 0.99, speaker: "1A" }),
+            Object.freeze({ text: "Smith", start: 210, end: 400, confidence: 0.99, speaker: "1A" }),
+          ]),
+        }),
+      ]),
+      unredacted_words: Object.freeze([
+        Object.freeze({ text: "Alice", start: 0, end: 200, confidence: 0.99, speaker: "1A" }),
+        Object.freeze({ text: "Smith", start: 210, end: 400, confidence: 0.99, speaker: "1A" }),
+      ]),
+    });
+    const before = JSON.stringify(source);
+
+    resetMock([Object.assign(jsonResponse(200, source), { json: async () => source })]);
+    const noWords = await callTool(client, "get_transcript", { transcript_id: id }, "k");
+    const scNoWords = noWords.structuredContent as Record<string, unknown>;
+    const textNoWords = noWords.content?.[0]?.text ?? "";
+    const unredactedU = scNoWords.unredacted_utterances as Array<Record<string, unknown>> | undefined;
+    assert(
+      "#195 without include_words: audio_channels, domain_used, and unredacted_utterances survive without word timings",
+      !noWords.isError &&
+        scNoWords.audio_channels === 2 &&
+        Array.isArray(unredactedU) &&
+        unredactedU.length === 1 &&
+        unredactedU[0]?.text === "Alice Smith called." &&
+        !("words" in (unredactedU[0] ?? {})) &&
+        !("unredacted_words" in scNoWords) &&
+        textNoWords.includes("audio_channels=2") &&
+        textNoWords.includes("domain_used=medical-v1") &&
+        textNoWords.includes("--- unredacted_utterances") &&
+        textNoWords.includes("[1A] 0:00–0:01: Alice Smith called.") &&
+        !textNoWords.includes("--- unredacted_words"),
+      `keys=${Object.keys(scNoWords).join(",")} text=${textNoWords}`
+    );
+    assert("#195 source record is not mutated", JSON.stringify(source) === before);
+
+    resetMock([Object.assign(jsonResponse(200, source), { json: async () => source })]);
+    const withWords = await callTool(client, "get_transcript", { transcript_id: id, include_words: true }, "k");
+    const scWords = withWords.structuredContent as Record<string, unknown>;
+    const textWords = withWords.content?.[0]?.text ?? "";
+    const unredactedUWithWords = scWords.unredacted_utterances as Array<{ words?: unknown[] }> | undefined;
+    assert(
+      "#195 with include_words: unredacted_utterances retain nested words",
+      !withWords.isError &&
+        unredactedUWithWords?.[0]?.words?.length === 2 &&
+        textWords.includes("--- unredacted_words") &&
+        textWords.includes("[1A] 0–200: Alice"),
+      textWords
+    );
+
+    resetMock([
+      jsonResponse(200, {
+        id,
+        status: "completed",
+        text: "[PERSON_NAME] called.",
+        unredacted_text: "Alice Smith called.",
+        unredacted_words: [{ text: "Alice", start: 0, end: 200, confidence: 0.99, speaker: null }],
+      }),
+    ]);
+    const topWords = await callTool(client, "get_transcript", { transcript_id: id, include_words: true }, "k");
+    const scTop = topWords.structuredContent as Record<string, unknown>;
+    const textTop = topWords.content?.[0]?.text ?? "";
+    assert(
+      "#195 with include_words and no unredacted_utterances: top-level unredacted_words are returned and rendered",
+      !topWords.isError &&
+        Array.isArray(scTop.unredacted_words) &&
+        (scTop.unredacted_words as unknown[]).length === 1 &&
+        textTop.includes("--- unredacted_words") &&
+        textTop.includes("0–200: Alice") &&
+        !textTop.includes("[null]"),
+      textTop
+    );
+  });
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);

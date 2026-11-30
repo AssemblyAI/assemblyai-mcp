@@ -91,6 +91,23 @@ interface TranscriptSubmitOptions {
   webhook_auth_header_value?: string;
 }
 
+export interface TranscriptWord {
+  text: string;
+  start: number;
+  end: number;
+  confidence: number;
+  speaker: string | null;
+}
+
+export interface TranscriptUtterance {
+  speaker: string;
+  text: string;
+  start: number;
+  end: number;
+  translated_texts?: Record<string, string>;
+  words?: TranscriptWord[];
+}
+
 export interface TranscriptRecord {
   id: string;
   status: "queued" | "processing" | "completed" | "error";
@@ -100,15 +117,9 @@ export interface TranscriptRecord {
   language_detection?: boolean | null;
   speech_model_used?: string;
   audio_duration?: number;
-  words?: Array<{ text: string; start: number; end: number; confidence: number; speaker: string | null }>;
-  utterances?: Array<{
-    speaker: string;
-    text: string;
-    start: number;
-    end: number;
-    translated_texts?: Record<string, string>;
-    words?: Array<{ text: string; start: number; end: number; confidence: number; speaker: string | null }>;
-  }>;
+  audio_channels?: number | null;
+  words?: TranscriptWord[];
+  utterances?: TranscriptUtterance[];
   summary?: string;
   error?: string;
   sentiment_analysis_results?: Array<{
@@ -125,7 +136,9 @@ export interface TranscriptRecord {
   content_safety_labels?: ContentSafetyLabels;
   iab_categories_result?: IabCategoriesResult;
   auto_highlights_result?: AutoHighlightsResult;
-  unredacted_text?: string;
+  unredacted_text?: string | null;
+  unredacted_words?: TranscriptWord[] | null;
+  unredacted_utterances?: TranscriptUtterance[] | null;
   redact_pii_audio?: boolean;
   metadata?: { domain_used?: string | null; warnings?: Array<string | { message: string }> };
 }

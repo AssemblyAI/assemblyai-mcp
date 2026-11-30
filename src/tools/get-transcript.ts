@@ -1,7 +1,14 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
-import { getTranscript, getRedactedAudio, AssemblyAIError, type TranscriptRecord } from "../assemblyai";
+import {
+  getTranscript,
+  getRedactedAudio,
+  AssemblyAIError,
+  type TranscriptRecord,
+  type TranscriptUtterance,
+  type TranscriptWord,
+} from "../assemblyai";
 import { log, logError, keyHash } from "../log";
 import { handleToolError, requireApiKey } from "../tool-errors";
 import {
@@ -14,6 +21,8 @@ import {
   renderEntityEvidence,
   renderTopics,
   renderHighlights,
+  renderUtteranceSection,
+  renderWordsSection,
   renderUnredactedText,
   renderRedactedAudio,
   renderWarnings,
@@ -21,7 +30,6 @@ import {
   type ContentSafetyLabels,
   type IabCategoriesResult,
   type AutoHighlightsResult,
-  type TranslatedUtterance,
 } from "../transcript-sections";
 import { transcriptIdSchema } from "../transcript-id";
 
@@ -124,8 +132,6 @@ export function registerGetTranscript(server: McpServer): void {
   );
 }
 
-type WordTiming = NonNullable<NonNullable<TranscriptRecord["utterances"]>[number]["words"]>[number];
-
 interface ShapedTranscript {
   transcript_id: string;
   status: TranscriptRecord["status"];
@@ -135,8 +141,9 @@ interface ShapedTranscript {
   language_detection?: boolean;
   speech_model_used?: string;
   audio_duration?: number;
-  speakers?: Array<TranslatedUtterance & { words?: WordTiming[] }>;
-  words?: WordTiming[];
+  audio_channels?: number;
+  speakers?: TranscriptUtterance[];
+  words?: TranscriptWord[];
   summary?: string;
   error?: string;
   sentiment?: Array<{ text: string; sentiment: string; confidence: number; start: number; end: number; speaker: string | null }>;
@@ -147,12 +154,32 @@ interface ShapedTranscript {
   iab_categories_result?: IabCategoriesResult;
   auto_highlights_result?: AutoHighlightsResult;
   unredacted_text?: string;
+  unredacted_utterances?: TranscriptUtterance[];
+  unredacted_words?: TranscriptWord[];
   redacted_audio_url?: string;
   redacted_audio_pending?: boolean;
   redacted_audio_error?: string;
   /** Claude Code shows the model only structuredContent. */
   next_step?: string;
   metadata?: { domain_used?: string | null; warnings?: Array<string | { message: string }> };
+}
+
+function selectUtterancesAndWords(
+  utterances: TranscriptUtterance[] | null | undefined,
+  words: TranscriptWord[] | null | undefined,
+  includeWords: boolean
+): { utterances?: TranscriptUtterance[]; words?: TranscriptWord[] } {
+  if (utterances != null && utterances.length > 0) {
+    const selected = includeWords ? utterances : utterances.map(({ words: _words, ...u }) => u);
+    if (includeWords && !utterances.some((u) => u.words && u.words.length > 0) && words != null && words.length > 0) {
+      return { utterances: selected, words };
+    }
+    return { utterances: selected };
+  }
+  if (includeWords && words != null && words.length > 0) {
+    return { words };
+  }
+  return {};
 }
 
 function shape(record: TranscriptRecord, redactedAudioUrl?: string, includeWords = false): ShapedTranscript {
@@ -166,13 +193,11 @@ function shape(record: TranscriptRecord, redactedAudioUrl?: string, includeWords
   if (record.language_detection != null) out.language_detection = record.language_detection;
   if (record.speech_model_used !== undefined) out.speech_model_used = record.speech_model_used;
   if (record.audio_duration !== undefined) out.audio_duration = record.audio_duration;
+  if (record.audio_channels != null) out.audio_channels = record.audio_channels;
   // The API sends explicit nulls for missing data.
-  if (record.utterances != null && record.utterances.length > 0) {
-    out.speakers = includeWords ? record.utterances : record.utterances.map(({ words: _words, ...u }) => u);
-  } else if (includeWords && record.words != null && record.words.length > 0) {
-    // No speaker_labels: utterances are null and the words only exist at the top level.
-    out.words = record.words;
-  }
+  const primary = selectUtterancesAndWords(record.utterances, record.words, includeWords);
+  if (primary.utterances) out.speakers = primary.utterances;
+  if (primary.words) out.words = primary.words;
   if (record.summary !== undefined) out.summary = record.summary;
   if (record.error !== undefined) out.error = record.error;
   if (record.sentiment_analysis_results && record.sentiment_analysis_results.length > 0)
@@ -201,6 +226,9 @@ function shape(record: TranscriptRecord, redactedAudioUrl?: string, includeWords
   if (record.iab_categories_result != null) out.iab_categories_result = record.iab_categories_result;
   if (record.auto_highlights_result != null) out.auto_highlights_result = record.auto_highlights_result;
   if (record.unredacted_text != null) out.unredacted_text = record.unredacted_text;
+  const unredacted = selectUtterancesAndWords(record.unredacted_utterances, record.unredacted_words, includeWords);
+  if (unredacted.utterances) out.unredacted_utterances = unredacted.utterances;
+  if (unredacted.words) out.unredacted_words = unredacted.words;
   if (redactedAudioUrl !== undefined) out.redacted_audio_url = redactedAudioUrl;
   if (record.metadata != null) out.metadata = record.metadata;
   return out;
@@ -216,7 +244,13 @@ function formatTranscript(s: ShapedTranscript): string {
   }
 
   const lines: string[] = [];
-  lines.push(`status=completed transcript_id=${s.transcript_id}${s.speech_model_used ? ` speech_model_used=${s.speech_model_used}` : ""}${s.audio_duration !== undefined ? ` audio_duration=${s.audio_duration}s` : ""}`);
+  lines.push(
+    `status=completed transcript_id=${s.transcript_id}` +
+      `${s.speech_model_used ? ` speech_model_used=${s.speech_model_used}` : ""}` +
+      `${s.audio_duration !== undefined ? ` audio_duration=${s.audio_duration}s` : ""}` +
+      `${s.audio_channels !== undefined ? ` audio_channels=${s.audio_channels}` : ""}` +
+      `${s.metadata?.domain_used ? ` domain_used=${s.metadata.domain_used}` : ""}`
+  );
 
   if (s.language_code !== undefined) lines.push(`language_code=${s.language_code}`);
   if (s.language_confidence !== undefined) lines.push(`language_confidence=${s.language_confidence}`);
@@ -229,24 +263,21 @@ function formatTranscript(s: ShapedTranscript): string {
   }
 
   if (s.speakers && s.speakers.length > 0) {
-    lines.push("");
-    lines.push("--- utterances (per-speaker segments; start/end are milliseconds from audio start) ---");
-    for (const u of s.speakers) {
-      lines.push(`[${u.speaker}] ${formatMs(u.start)}–${formatMs(u.end)}: ${u.text}`);
-    }
+    lines.push(
+      ...renderUtteranceSection(
+        "--- utterances (per-speaker segments; start/end are milliseconds from audio start) ---",
+        s.speakers
+      )
+    );
   }
 
-  if (s.speakers && s.speakers.some((u) => u.words && u.words.length > 0)) {
-    lines.push("");
-    lines.push("--- words (start/end are milliseconds from audio start) ---");
-    for (const u of s.speakers) {
-      for (const w of u.words ?? []) lines.push(`[${w.speaker ?? u.speaker}] ${w.start}–${w.end}: ${w.text}`);
-    }
-  } else if (s.words && s.words.length > 0) {
-    lines.push("");
-    lines.push("--- words (start/end are milliseconds from audio start) ---");
-    for (const w of s.words) lines.push(`${w.speaker ? `[${w.speaker}] ` : ""}${w.start}–${w.end}: ${w.text}`);
-  }
+  lines.push(
+    ...renderWordsSection(
+      "--- words (start/end are milliseconds from audio start) ---",
+      s.speakers,
+      s.words
+    )
+  );
 
   if (s.sentiment && s.sentiment.length > 0) {
     lines.push("");
@@ -305,6 +336,21 @@ function formatTranscript(s: ShapedTranscript): string {
   if (s.unredacted_text) {
     lines.push(...renderUnredactedText(s.unredacted_text));
   }
+  if (s.unredacted_utterances && s.unredacted_utterances.length > 0) {
+    lines.push(
+      ...renderUtteranceSection(
+        "--- unredacted_utterances (per-speaker segments before PII redaction; start/end are milliseconds from audio start) ---",
+        s.unredacted_utterances
+      )
+    );
+  }
+  lines.push(
+    ...renderWordsSection(
+      "--- unredacted_words (start/end are milliseconds from audio start) ---",
+      s.unredacted_utterances,
+      s.unredacted_words
+    )
+  );
   if (s.metadata?.warnings && s.metadata.warnings.length > 0) {
     lines.push(...renderWarnings(s.metadata.warnings));
   }
