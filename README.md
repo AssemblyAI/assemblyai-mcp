@@ -315,7 +315,7 @@ Use `https://mcp.assemblyai.com/assemblyai-logo-square.png` for directory submis
 
 JSON to stdout, same pattern as AssemblyAI's docs MCP server. Every tool
 emits one event with `event`, `tool`, `keyHash`, `latencyMs`, `status`.
-High-signal events worth alerting on: `bad_audio_url`,
+High-signal events worth alerting on: `bad_audio_url`, `bad_webhook_url`,
 `assemblyai_rejected_key`, `tool_error`, `understanding_error`,
 `delete_error`. Never logs the raw API key — only `sha256(key).slice(0,12)`
 — and never logs transcript content.
