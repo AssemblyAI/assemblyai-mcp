@@ -43,6 +43,26 @@ async function runCase() {
   assert.equal(unauthorized.status, 401, "auth still runs before routing");
   assert.match(unauthorized.headers.get("www-authenticate") ?? "", /oauth-protected-resource/);
 
+  // Next.js sends HEAD to the GET export, and it must get an answer (#208).
+  const head = async (path: string, init: Record<string, string>) => {
+    const answer = await Promise.race([
+      GET(new Request(`http://localhost${path}`, { method: "HEAD", headers: init })),
+      new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 1000)),
+    ]);
+    assert.ok(answer, `HEAD ${path}: no response within 1 s`);
+    return answer;
+  };
+  for (const path of ["/mcp", "/mcp/sse", "/mcp/anything"]) {
+    const refused = await head(path, headers);
+    assert.equal(refused.status, 405, `HEAD ${path} with a token`);
+    assert.equal(refused.headers.get("allow"), "POST, OPTIONS");
+    assert.equal(refused.headers.get("access-control-allow-origin"), "*");
+    assert.equal(await refused.text(), "");
+  }
+  const anonymous = await head("/mcp", {});
+  assert.equal(anonymous.status, 401, "auth still runs before the method check");
+  assert.match(anonymous.headers.get("www-authenticate") ?? "", /oauth-protected-resource/);
+
   // Exercise the actual streamable HTTP POST endpoint, not a mocked handler.
   const response = await POST(new Request("http://localhost/mcp", {
     method: "POST",

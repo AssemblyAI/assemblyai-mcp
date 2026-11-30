@@ -116,6 +116,8 @@ export function withJsonBodyCheck(
   handler: (req: Request) => Promise<Response>,
 ): (req: Request) => Promise<Response> {
   return async (req) => {
+    // mcp-handler never answers HEAD, which Next.js sends to the GET export.
+    if (req.method === "HEAD") return new Response(null, { status: 405, headers: { Allow: "POST, OPTIONS" } });
     if (req.method !== "POST") return handler(req);
     const bytes = await readCappedBytes(req.clone());
     if (bytes === undefined) return tooLarge();
