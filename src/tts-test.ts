@@ -872,6 +872,74 @@ async function run() {
     }
   });
 
+  await withClient(async (client) => {
+    const { tools } = await client.listTools();
+    const schema = tools.find((t) => t.name === "create_speech")?.inputSchema as {
+      properties?: Record<string, { enum?: unknown[] }>;
+    };
+    assert(
+      "22. sample_rate and bit_rate advertise exact API enums in inputSchema",
+      JSON.stringify(schema?.properties?.sample_rate?.enum) === JSON.stringify([8000, 16000, 22050, 24000, 44100, 48000]) &&
+        JSON.stringify(schema?.properties?.bit_rate?.enum) === JSON.stringify([32000, 48000, 64000, 96000, 128000]),
+      JSON.stringify(schema?.properties)
+    );
+
+    resetMock([tokenOk()]);
+    const omitted = await speak(client, { text: "Default rate." });
+    const omittedBody = JSON.parse(String(omitted.structuredContent?.command ?? "").match(/-d '(\{.*\})' /)?.[1] ?? "{}");
+    assert(
+      "22. omitted sample_rate and bit_rate are absent from file request body",
+      omittedBody.sample_rate === undefined && omittedBody.bit_rate === undefined && !("sample_rate" in (omitted.structuredContent ?? {})),
+      JSON.stringify(omittedBody)
+    );
+
+    resetMock([tokenOk()]);
+    const fileSet = await speak(client, { text: "Telephony.", sample_rate: 8000, bit_rate: 64000 });
+    const fileBody = JSON.parse(String(fileSet.structuredContent?.command ?? "").match(/-d '(\{.*\})' /)?.[1] ?? "{}");
+    assert(
+      "22. sample_rate and bit_rate pass through for file delivery",
+      fileBody.sample_rate === 8000 &&
+        fileBody.bit_rate === 64000 &&
+        fileSet.structuredContent?.sample_rate === 8000 &&
+        fileSet.structuredContent?.bit_rate === 64000,
+      JSON.stringify(fileBody)
+    );
+
+    resetMock([audioOk(new Uint8Array([1, 2, 3]))]);
+    const inlineSet = await speak(client, { text: "Voice agent.", delivery: "inline", sample_rate: 16000, bit_rate: 96000 });
+    const inlineBody = JSON.parse(calls[0]?.body ?? "{}");
+    assert(
+      "22. sample_rate and bit_rate pass through for inline delivery",
+      inlineBody.sample_rate === 16000 && inlineBody.bit_rate === 96000,
+      JSON.stringify(inlineBody)
+    );
+
+    resetMock([audioOk(new Uint8Array([1, 2, 3]))]);
+    const inlineDefaultRate = await speak(client, { text: "Telephony inline.", delivery: "inline", sample_rate: 8000 });
+    const inlineDefaultBody = JSON.parse(calls[0]?.body ?? "{}");
+    assert(
+      "22. inline at 8000 Hz keeps default INLINE_BIT_RATE (48000 <= 64000)",
+      inlineDefaultBody.sample_rate === 8000 && inlineDefaultBody.bit_rate === INLINE_BIT_RATE,
+      JSON.stringify(inlineDefaultBody)
+    );
+
+    resetMock([]);
+    const wavBitRate = await speak(client, { text: "Hi.", format: "wav", bit_rate: 64000 });
+    assert(
+      "22. bit_rate with wav is refused locally with Nothing was billed",
+      wavBitRate.isError === true && calls.length === 0 && textOf(wavBitRate).includes("Nothing was billed"),
+      textOf(wavBitRate)
+    );
+
+    resetMock([]);
+    const tooHighFor8k = await speak(client, { text: "Hi.", sample_rate: 8000, bit_rate: 128000 });
+    assert(
+      "22. bit_rate > 64000 with sample_rate 8000 is refused locally with Nothing was billed",
+      tooHighFor8k.isError === true && calls.length === 0 && textOf(tooHighFor8k).includes("64000") && textOf(tooHighFor8k).includes("Nothing was billed"),
+      textOf(tooHighFor8k)
+    );
+  });
+
   console.log(`\n${passed} passed, ${failed} failed`);
   finished = true;
   process.exit(failed === 0 ? 0 : 1);

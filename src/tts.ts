@@ -29,6 +29,10 @@ const TOKEN_BACKOFF_MS = 1_000;
 
 export const SPEECH_LANGUAGES = ["english", "spanish", "german", "italian", "portuguese", "french"] as const;
 export type SpeechLanguage = (typeof SPEECH_LANGUAGES)[number];
+export const SPEECH_SAMPLE_RATES = [8000, 16000, 22050, 24000, 44100, 48000] as const;
+export type SpeechSampleRate = (typeof SPEECH_SAMPLE_RATES)[number];
+export const SPEECH_BIT_RATES = [32000, 48000, 64000, 96000, 128000] as const;
+export type SpeechBitRate = (typeof SPEECH_BIT_RATES)[number];
 
 /** Not the whole catalog: the API has no endpoint to list voices, so an unknown voice ID only gets a warning. */
 export const KNOWN_VOICES: Readonly<Record<string, SpeechLanguage>> = {
@@ -61,19 +65,21 @@ export interface SpeechOptions {
   voice_id?: string;
   language?: SpeechLanguage;
   format: SpeechFormat;
-  bit_rate?: number;
+  sample_rate?: SpeechSampleRate;
+  bit_rate?: SpeechBitRate;
 }
 
 export function speechRequestBody(options: SpeechOptions): Record<string, unknown> {
   const body: Record<string, unknown> = { text: options.text };
   if (options.voice_id) body.voice_id = options.voice_id;
   if (options.language) body.language = options.language;
+  if (options.sample_rate !== undefined) body.sample_rate = options.sample_rate;
   if (options.format === "wav") {
     body.encoding = "pcm_s16le";
     body.container = "wav";
   } else {
     body.encoding = "mp3";
-    if (options.bit_rate) body.bit_rate = options.bit_rate;
+    if (options.bit_rate !== undefined) body.bit_rate = options.bit_rate;
   }
   body.stream = false;
   return body;
