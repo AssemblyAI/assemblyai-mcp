@@ -872,6 +872,62 @@ async function run() {
     }
   });
 
+  await withClient(async (client) => {
+    resetMock([
+      json(422, {
+        code: "invalid_parameter",
+        message: "Invalid parameter",
+        param: "voice_id",
+        errors: [{ param: "voice_id", message: "must be lowercase slug or UUID" }],
+      }),
+    ]);
+    const paramErr = await speak(client, { text: "Hi.", delivery: "inline" });
+    assert(
+      "22. 422 errors[] details are surfaced instead of generic Invalid parameter",
+      paramErr.isError === true && textOf(paramErr).includes("voice_id: must be lowercase slug or UUID"),
+      textOf(paramErr)
+    );
+
+    const futureDate = new Date(Date.now() + 42_000).toUTCString();
+    resetMock([
+      new Response(JSON.stringify({ code: "rate_limited", message: "Too many requests", retry_after_seconds: null }), {
+        status: 429,
+        headers: { "Content-Type": "application/json", "Retry-After": futureDate },
+      }),
+    ]);
+    const dateLimited = await speak(client, { text: "Hi.", delivery: "inline" });
+    const match = /Wait (\d+) seconds/.exec(textOf(dateLimited));
+    const waited = Number(match?.[1] ?? 0);
+    assert(
+      "22. HTTP-date Retry-After parses wait seconds instead of falling back to 5",
+      dateLimited.isError === true && waited >= 35 && waited <= 45,
+      textOf(dateLimited)
+    );
+
+    resetMock([
+      json(422, {
+        code: "voice_not_paired",
+        message: "Voice is still preparing for this model.",
+      }),
+    ]);
+    const unpaired = await speak(client, { text: "Hi.", delivery: "inline", voice_id: "my-clone" });
+    assert(
+      "22. voice_not_paired includes actionable cloned-voice guidance",
+      unpaired.isError === true && textOf(unpaired).includes("not ready"),
+      textOf(unpaired)
+    );
+
+    resetMock([json(400, { error: { message: "Nested OpenAI-style token error" } })]);
+    const nestedTokenErr = await speak(client, { text: "Hi." });
+    assert(
+      "22. createTtsToken surfaces nested error.message instead of raw JSON",
+      nestedTokenErr.isError === true &&
+        textOf(nestedTokenErr).includes("HTTP 400: Nested OpenAI-style token error") &&
+        !textOf(nestedTokenErr).includes('{"error"'),
+      textOf(nestedTokenErr)
+    );
+  });
+
   console.log(`\n${passed} passed, ${failed} failed`);
   finished = true;
   process.exit(failed === 0 ? 0 : 1);
