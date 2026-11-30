@@ -5,7 +5,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 import { registerTools } from "./server";
 import { log, logError, MAX_LOG_FIELD_CHARS, MAX_LOG_STACK_CHARS } from "./log";
-import { MAX_BODY_BYTES, MAX_JSON_DEPTH, withJsonBodyCheck } from "./json-body";
+import { MAX_BODY_BYTES, MAX_JSON_DEPTH, MAX_JSON_ELEMENTS, MAX_JSON_KEY_CHARS, withJsonBodyCheck } from "./json-body";
 import { renderSuSummary } from "./transcript-sections";
 
 interface FetchCall {
@@ -2209,6 +2209,56 @@ async function run() {
       const before = reached;
       const res = await send(body);
       assert(`#204 ${label} is passed on`, res.status === 200 && reached === before + 1, `status=${res.status}`);
+    }
+  }
+
+  {
+    // The MCP SDK answers invalid input with a message per bad value, each repeating its key path (#207).
+    let reached = 0;
+    const checked = withJsonBodyCheck(async () => { reached++; return new Response("ok"); });
+    const send = (body: unknown) =>
+      checked(
+        new Request("http://localhost/mcp", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        })
+      );
+    const zeros = (n: number) => Array<number>(n).fill(0);
+    const members = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`k${i}`, 0]));
+    const half = MAX_JSON_ELEMENTS / 2;
+
+    const passedOn: Array<[string, unknown]> = [
+      ["an array at the limit", zeros(MAX_JSON_ELEMENTS)],
+      ["an object at the limit", members(MAX_JSON_ELEMENTS)],
+      ["1,000 keyterms", { params: { arguments: { keyterms_prompt: Array<string>(1000).fill("term") } } }],
+      ["one long string full of commas", { note: ",".repeat(1_000_000) }],
+      ["a key at the length limit", { ["k".repeat(MAX_JSON_KEY_CHARS)]: 0 }],
+    ];
+    for (const [label, body] of passedOn) {
+      const before = reached;
+      const res = await send(body);
+      assert(`#207 ${label} is passed on`, res.status === 200 && reached === before + 1, `status=${res.status}`);
+    }
+
+    const before = reached;
+    const refused: Array<[string, unknown]> = [
+      ["an array one past the limit", zeros(MAX_JSON_ELEMENTS + 1)],
+      ["an object one past the limit", members(MAX_JSON_ELEMENTS + 1)],
+      ["values split between nested objects and arrays", { a: members(half), b: [[zeros(half)]] }],
+      ["values spread across a batch", Array.from({ length: 100 }, () => ({ x: zeros(MAX_JSON_ELEMENTS / 100) }))],
+      ["many empty containers", Array.from({ length: MAX_JSON_ELEMENTS + 1 }, () => ({}))],
+      ["a key one past the length limit", { ["k".repeat(MAX_JSON_KEY_CHARS + 1)]: 0 }],
+      ["a long key nested in an array", [{ a: [{ ["k".repeat(MAX_JSON_KEY_CHARS + 1)]: [] }] }]],
+    ];
+    for (const [label, body] of refused) {
+      const res = await send(body);
+      const text = await res.text();
+      assert(
+        `#207 ${label} gets 400 -32600, not passed to the handler`,
+        res.status === 400 && text.includes('"code":-32600') && reached === before,
+        `status=${res.status} reached=${reached - before} body=${text.slice(0, 200)}`
+      );
     }
   }
 

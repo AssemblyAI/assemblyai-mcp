@@ -54,6 +54,33 @@ function exceedsJsonDepth(text: string, limit: number): boolean {
   return false;
 }
 
+// The MCP SDK answers invalid input with one message per bad value, each repeating the object keys that lead to it.
+export const MAX_JSON_ELEMENTS = 10_000;
+export const MAX_JSON_KEY_CHARS = 128;
+
+const tooLargeToValidate = () =>
+  rpcError(
+    400,
+    -32600,
+    `Invalid Request: the request body is limited to ${MAX_JSON_ELEMENTS} array items and object members, ` +
+      `and object keys to ${MAX_JSON_KEY_CHARS} characters.`,
+  );
+
+function exceedsJsonLimits(body: unknown): boolean {
+  let count = 0;
+  const pending = [body];
+  while (pending.length > 0) {
+    const node = pending.pop();
+    if (node === null || typeof node !== "object") continue;
+    const keys = Array.isArray(node) ? [] : Object.keys(node);
+    const children: unknown[] = Array.isArray(node) ? node : Object.values(node);
+    count += children.length;
+    if (count > MAX_JSON_ELEMENTS || keys.some((key) => key.length > MAX_JSON_KEY_CHARS)) return true;
+    for (const child of children) pending.push(child);
+  }
+  return false;
+}
+
 const selfCancelling = () =>
   rpcError(400, -32600, "Invalid Request: a batch cannot cancel one of its own requests.");
 
@@ -129,6 +156,7 @@ export function withJsonBodyCheck(
       } catch {
         return rpcError(400, -32700, "Parse error: the request body is not valid JSON.");
       }
+      if (exceedsJsonLimits(body)) return tooLargeToValidate();
       if (cancelsOwnRequest(body)) return selfCancelling();
     }
     return handler(req);
