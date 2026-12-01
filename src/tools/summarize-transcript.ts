@@ -81,7 +81,7 @@ export function registerSummarizeTranscript(server: McpServer): void {
           structuredContent: {
             transcript_id: args.transcript_id,
             summary,
-            style: args.style,
+            style: customPrompt ? "custom" : args.style,
             model: LLM_GATEWAY_MODEL,
           },
         };
