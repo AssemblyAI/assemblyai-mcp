@@ -2864,6 +2864,25 @@ async function run() {
     }
   }
 
+  // 66. structuredContent.style says "custom" whenever custom_prompt replaced the style prompt (issue #217)
+  for (const [label, args, expected] of [
+    ["only custom_prompt", { custom_prompt: "List every price." }, "custom"],
+    ["style=headline with custom_prompt", { style: "headline", custom_prompt: "List every price." }, "custom"],
+    ["style=custom with custom_prompt", { style: "custom", custom_prompt: "List every price." }, "custom"],
+    ["style=headline with a blank custom_prompt", { style: "headline", custom_prompt: "   " }, "headline"],
+    ["no style and no custom_prompt", {}, "bullets"],
+  ] as const) {
+    await withClientServer(async (client) => {
+      resetMock([jsonResponse(200, { choices: [{ message: { content: "- $40" } }] })]);
+      const result = await callTool(client, "summarize_transcript", { transcript_id: "txn-ai", ...args }, "k");
+      assert(
+        `66. ${label} reports style "${expected}"`,
+        !result.isError && result.structuredContent?.style === expected,
+        JSON.stringify(result.structuredContent)
+      );
+    });
+  }
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);
