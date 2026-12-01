@@ -79,6 +79,53 @@ async function runCase() {
   assert.match(answer, /"code":-32600/, `self-cancelling batch: HTTP ${selfCancel.status}, ${answer}`);
   assert.equal(selfCancel.status, 400);
 
+  // Many invalid values must not become a response many times the size of the request (#207).
+  const realFetch = globalThis.fetch;
+  let upstreamCalls = 0;
+  globalThis.fetch = async () => {
+    upstreamCalls++;
+    return Response.json({ id: "route-test-transcript", status: "queued" });
+  };
+  const rpc = (method: string, params: unknown) =>
+    POST(new Request("http://localhost/mcp", {
+      method: "POST",
+      headers: { ...headers, accept: "application/json, text/event-stream", "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    }));
+  const submit = (keyterms: unknown[]) =>
+    rpc("tools/call", {
+      name: "submit_transcript",
+      arguments: { audio_url: "https://example.com/a.mp3", keyterms_prompt: keyterms },
+    });
+  const invalid = Array<number>(100_000).fill(0);
+  const floods: Array<[string, () => Promise<Response>]> = [
+    ["tools/call", () => submit(invalid)],
+    ["one long key", () => rpc("tools/call", {
+      name: "submit_transcript",
+      arguments: {
+        audio_url: "https://example.com/a.mp3",
+        redact_pii: true,
+        redact_static_entities: { ["k".repeat(10_000)]: Array<number>(9_000).fill(0) },
+      },
+    })],
+    ["initialize", () => rpc("initialize", {
+      protocolVersion: "2025-03-26",
+      capabilities: {},
+      clientInfo: { name: "route-test", version: "1", icons: invalid },
+    })],
+  ];
+  for (const [label, flood] of floods) {
+    const flooded = await flood();
+    const size = (await flooded.text()).length;
+    assert.ok(size < 1000, `${label} with many invalid values: HTTP ${flooded.status}, ${size} bytes`);
+    assert.equal(flooded.status, 400);
+  }
+  assert.equal(upstreamCalls, 0);
+  const manyTerms = await submit(Array<string>(1000).fill("term"));
+  assert.match(await manyTerms.text(), /route-test-transcript/, "1,000 keyterms still reach AssemblyAI");
+  assert.equal(upstreamCalls, 1);
+  globalThis.fetch = realFetch;
+
   // Legacy SSE endpoints are gone: a clean 404, not a stream or a Redis error.
   const sse = await GET(new Request("http://localhost/mcp/sse", {
     headers: { ...headers, accept: "text/event-stream" },
