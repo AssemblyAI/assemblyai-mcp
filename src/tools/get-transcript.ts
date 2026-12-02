@@ -66,7 +66,10 @@ export function registerGetTranscript(server: McpServer): void {
         if (record.status === "completed" && record.redact_pii_audio === true) {
           try {
             const audio = await getRedactedAudio(apiKey, args.transcript_id);
-            redactedAudioUrl = audio.redacted_audio_url;
+            redactedAudioUrl =
+              typeof audio.redacted_audio_url === "string" && audio.redacted_audio_url.length > 0
+                ? audio.redacted_audio_url
+                : undefined;
             redactedAudioPending = redactedAudioUrl === undefined;
           } catch (err) {
             // 400, 200 with no URL, or 504 from our own deadline means not ready yet; any other failure means unavailable (the link expires after ~24h).
@@ -115,6 +118,8 @@ export function registerGetTranscript(server: McpServer): void {
           apiKey,
           start,
           transcriptId: args.transcript_id,
+          rateLimitMessage:
+            "Rate limited by AssemblyAI. Wait ~60 seconds before calling get_transcript again — much longer than the usual ~3 seconds.",
           errorEvent: "tool_error",
         });
       }
@@ -150,7 +155,7 @@ interface ShapedTranscript {
   redacted_audio_error?: string;
   /** Claude Code shows the model only structuredContent. */
   next_step?: string;
-  metadata?: { domain_used?: string | null; warnings?: Array<{ message: string }> };
+  metadata?: { domain_used?: string | null; warnings?: Array<string | { message: string }> };
 }
 
 function shape(record: TranscriptRecord, redactedAudioUrl?: string, includeWords = false): ShapedTranscript {

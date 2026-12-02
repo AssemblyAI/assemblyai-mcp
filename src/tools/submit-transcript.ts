@@ -3,7 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { submitTranscript } from "../assemblyai";
 import { log, keyHash } from "../log";
-import { publicOrigin } from "../origin";
+import { allowedHostnames, LOCAL_HOSTNAMES, publicOrigin } from "../origin";
 import { speechUnderstandingSchema } from "../speech-understanding-schema";
 import { handleToolError, requireApiKey } from "../tool-errors";
 import { uploadsConfigured } from "../upload-token";
@@ -68,6 +68,7 @@ function validateAudioUrl(audioUrl: string): void {
 }
 
 const UPLOAD_LINK_PATH = /^\/upload\/[^/]+\/?$/i;
+const TRAILING_DOTS = /(?<!\.)\.+$/;
 /** Division slash, fraction slash, big solidus and big reverse solidus. */
 const SLASH_LOOKALIKES = /[\u2044\u2215\u29F8\u29F9]/g;
 
@@ -106,10 +107,10 @@ function routedPath(rawPath: string): string | undefined {
 function isOwnUploadLink(audioUrl: string, ownHosts: ReadonlySet<string>): boolean {
   try {
     const parsed = new URL(audioUrl);
-    const hostname = parsed.hostname.replace(/\.+$/, "").toLowerCase();
+    const hostname = parsed.hostname.replace(TRAILING_DOTS, "").toLowerCase();
     let ours = false;
     for (const own of ownHosts) {
-      if (hostname === own.replace(/:\d+$/, "").replace(/\.+$/, "")) ours = true;
+      if (hostname === own.replace(/:\d+$/, "").replace(TRAILING_DOTS, "")) ours = true;
     }
     if (!ours) return false;
     const path = routedPath(parsed.pathname);
@@ -131,7 +132,7 @@ function header(headers: Headers, name: string): string | undefined {
 
 function ownHostsOf(headers: Headers): Set<string> {
   const requestHost = new URL(publicOrigin(header(headers, "x-forwarded-host"), header(headers, "host"))).host;
-  return new Set(["mcp.assemblyai.com", requestHost.toLowerCase()]);
+  return new Set([...allowedHostnames(), ...LOCAL_HOSTNAMES, requestHost.toLowerCase()]);
 }
 
 function pickAudioUrl(
