@@ -451,6 +451,28 @@ async function run() {
     }
   });
 
+  // 14b. summarize_transcript appends truncation notice when finish_reason is length
+  await withClientServer(async (client) => {
+    resetMock([
+      jsonResponse(200, {
+        choices: [
+          {
+            message: { content: "- point one\n- point two" },
+            finish_reason: "length",
+          },
+        ],
+      }),
+    ]);
+    const result = await callTool(client, "summarize_transcript", { transcript_id: "txn-ai" }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "14b. truncation notice appended when finish_reason is length",
+      text.includes("[Note: Summary truncated because output reached token limit]"),
+      text
+    );
+  });
+
+  // 15. summarize_transcript with style=custom but no custom_prompt → error, no gateway call
   await withClientServer(async (client) => {
     resetMock([]);
     const result = await callTool(
