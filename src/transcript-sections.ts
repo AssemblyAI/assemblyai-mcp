@@ -248,7 +248,7 @@ export function renderSpeechUnderstanding(response: SpeechUnderstandingResponse)
   return lines;
 }
 
-function formatScore(value: unknown): string {
+export function formatScore(value: unknown): string {
   return typeof value === "number" ? value.toFixed(2) : String(value);
 }
 
