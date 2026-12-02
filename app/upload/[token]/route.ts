@@ -1,8 +1,9 @@
-import { AssemblyAIError, uploadFile } from "../../../src/assemblyai";
+import { AssemblyAIError, UPLOAD_TIMEOUT_MS, uploadFile } from "../../../src/assemblyai";
 import { log, logError, keyHash } from "../../../src/log";
 import { MAX_UPLOAD_BYTES, readUploadToken, uploadsConfigured } from "../../../src/upload-token";
 
 export const maxDuration = 60;
+const UPLOAD_RETURN_RESERVE_MS = 5_000;
 
 function json(status: number, body: unknown): Response {
   return Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
@@ -39,7 +40,8 @@ async function handle(req: Request, { params }: { params: Promise<{ token: strin
   }
 
   try {
-    const { upload_url } = await uploadFile(apiKey, data);
+    const budgetMs = Math.min(UPLOAD_TIMEOUT_MS, maxDuration * 1000 - (Date.now() - start) - UPLOAD_RETURN_RESERVE_MS);
+    const { upload_url } = await uploadFile(apiKey, data, budgetMs);
     log({
       event: "upload",
       keyHash: keyHash(apiKey),
