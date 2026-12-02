@@ -519,6 +519,31 @@ export function registerSubmitTranscript(server: McpServer): void {
         throw err;
       }
 
+      if (args.webhook_url) {
+        const reason = !isHttpUrl(args.webhook_url)
+          ? "bad_url"
+          : isOwnUploadLink(args.webhook_url, ownHostsOf(extra.requestInfo?.headers))
+            ? "upload_link"
+            : undefined;
+        if (reason) {
+          log({
+            event: "bad_webhook_url",
+            tool: "submit_transcript",
+            keyHash: keyHash(apiKey),
+            latencyMs: Date.now() - start,
+            status: "error",
+            reason,
+          });
+          throw new Error(
+            reason === "bad_url"
+              ? "webhook_url must be an http:// or https:// URL."
+              : "webhook_url is the upload link from create_upload_url, not a webhook receiver: it uploads " +
+                  "into the user's account. Leave webhook_url out and poll get_transcript, or pass the " +
+                  "user's own webhook URL."
+          );
+        }
+      }
+
       try {
         const needsRedactPii = (
           [

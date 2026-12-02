@@ -2137,6 +2137,79 @@ async function run() {
       manyDots.isError !== true && calls.length === 1 && dotsMs < 1000,
       `isError=${manyDots.isError} calls=${calls.length} elapsedMs=${dotsMs}`
     );
+
+    // Issue #215: webhook_url gets the same upload-link guard as audio_url.
+    const webhookLines: string[] = [];
+    console.log = (line: string) => webhookLines.push(line);
+    let viaWebhook;
+    try {
+      resetMock([]);
+      viaWebhook = await callTool(
+        client,
+        "submit_transcript",
+        { audio_url: "https://assembly.ai/wildfires.mp3", webhook_url: link },
+        "k"
+      );
+    } finally {
+      console.log = originalLog;
+    }
+    const webhookText = viaWebhook.content?.[0]?.text ?? "";
+    assert(
+      "55b. the upload link in webhook_url is refused without calling AssemblyAI",
+      viaWebhook.isError === true && calls.length === 0 && webhookText.includes("webhook_url"),
+      JSON.stringify(viaWebhook)
+    );
+    assert("55b. the webhook_url refusal does not echo the token", !webhookText.includes("tok-SECRET"), webhookText);
+    assert(
+      "55b. the webhook_url refusal is logged as reason upload_link, without the link",
+      webhookLines.some((l) => l.includes('"event":"bad_webhook_url"') && l.includes('"reason":"upload_link"')) &&
+        !webhookLines.join("\n").includes("tok-SECRET"),
+      webhookLines.join("\n")
+    );
+    for (const [label, variant] of [
+      ["trailing-dot host", "https://mcp.assemblyai.com./upload/tok-SECRET-abc123"],
+      ["encoded slash", "https://mcp.assemblyai.com/upload%2Ftok-SECRET-abc123"],
+      ["fullwidth solidus", "https://mcp.assemblyai.com/upload\uFF0Ftok-SECRET-abc123"],
+    ]) {
+      resetMock([]);
+      const res = await callTool(
+        client,
+        "submit_transcript",
+        { audio_url: "https://assembly.ai/wildfires.mp3", webhook_url: variant },
+        "k"
+      );
+      assert(
+        `55b. the ${label} variant of the upload link in webhook_url is refused`,
+        res.isError === true && calls.length === 0 && !(res.content?.[0]?.text ?? "").includes("tok-SECRET"),
+        `isError=${res.isError} calls=${calls.length}`
+      );
+    }
+    resetMock([]);
+    const notHttp = await callTool(
+      client,
+      "submit_transcript",
+      { audio_url: "https://assembly.ai/wildfires.mp3", webhook_url: "ftp://example.com/hook" },
+      "k"
+    );
+    assert(
+      "55b. a webhook_url that is not http(s) is refused without calling AssemblyAI",
+      notHttp.isError === true && calls.length === 0 && (notHttp.content?.[0]?.text ?? "").includes("webhook_url"),
+      JSON.stringify(notHttp)
+    );
+    resetMock([jsonResponse(200, { id: "txn-hook", status: "queued" })]);
+    const otherHostHook = await callTool(
+      client,
+      "submit_transcript",
+      { audio_url: "https://assembly.ai/wildfires.mp3", webhook_url: "https://example.com/upload/hook" },
+      "k"
+    );
+    assert(
+      "55b. another host's /upload/ webhook_url is still sent",
+      otherHostHook.isError !== true &&
+        calls.length === 1 &&
+        JSON.parse(calls[0]?.body ?? "{}").webhook_url === "https://example.com/upload/hook",
+      JSON.stringify(otherHostHook)
+    );
   });
 
   await withClientServer(async (client) => {
