@@ -95,21 +95,34 @@ function numberHeader(response: Response, name: string): number | undefined {
   return Number.isFinite(value) ? value : undefined;
 }
 
+async function safeErrorText(response: Response): Promise<{ text: string; readFailed: boolean }> {
+  try {
+    return { text: await readErrorText(response), readFailed: false };
+  } catch {
+    await response.body?.cancel().catch(() => {});
+    return { text: "", readFailed: true };
+  }
+}
+
 async function ttsError(response: Response): Promise<TtsError> {
-  const text = await readErrorText(response);
+  const retryAfter = numberHeader(response, "retry-after");
+  const { text, readFailed } = await safeErrorText(response);
+  if (readFailed) {
+    return new TtsError(`HTTP ${response.status}: failed to read error response`, response.status, undefined, retryAfter);
+  }
   let code: string | undefined;
   let message = text.slice(0, 500);
-  let retryAfter = numberHeader(response, "retry-after");
+  let effectiveRetryAfter = retryAfter;
   try {
     const body = JSON.parse(text);
     if (body && typeof body === "object") {
       if (typeof body.code === "string") code = body.code;
       if (typeof body.message === "string") message = body.message;
-      if (typeof body.retry_after_seconds === "number") retryAfter = body.retry_after_seconds;
+      if (typeof body.retry_after_seconds === "number") effectiveRetryAfter = body.retry_after_seconds;
     }
   } catch {
   }
-  return new TtsError(`HTTP ${response.status}: ${message}`, response.status, code, retryAfter);
+  return new TtsError(`HTTP ${response.status}: ${message}`, response.status, code, effectiveRetryAfter);
 }
 
 /** The speech was already synthesized, so it was billed. */
@@ -183,7 +196,12 @@ export async function createSpeech(
         ? Buffer.from(await response.arrayBuffer())
         : await readCapped(response, limits.maxBytes);
   } catch (err) {
-    if (err instanceof AudioTooLargeError || signal.aborted) throw err;
+    if (err instanceof AudioTooLargeError) throw err;
+    if (signal.aborted) {
+      if (err instanceof Error && err.name === "TimeoutError") throw err;
+      if (signal.reason instanceof Error && signal.reason.name === "TimeoutError") throw signal.reason;
+      throw Object.assign(new Error("The speech service timed out."), { name: "TimeoutError" });
+    }
     throw new AudioCutOffError(numberHeader(response, "x-tts-billed-characters"), err);
   }
   return {
@@ -251,7 +269,8 @@ export async function createTtsToken(
 }
 
 async function errorMessage(response: Response): Promise<string> {
-  const text = await readErrorText(response);
+  const { text, readFailed } = await safeErrorText(response);
+  if (readFailed) return `HTTP ${response.status}: failed to read error response`;
   try {
     const body = JSON.parse(text);
     for (const key of ["error", "message", "detail"] as const) {

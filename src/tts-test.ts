@@ -955,6 +955,105 @@ async function run() {
     );
   });
 
+  {
+    const brokenStream = () =>
+      new ReadableStream<Uint8Array>({
+        pull() {
+          throw new TypeError("terminated");
+        },
+      });
+
+    await withClient(async (client) => {
+      resetMock([new Response(brokenStream(), { status: 401 })]);
+      const authDrop = await speak(client, { text: "Hello.", delivery: "inline" });
+      assert(
+        "23. 401 with dropped error body still returns the standard rejected-key message",
+        authDrop.isError === true &&
+          textOf(authDrop).includes("rejected the API key") &&
+          textOf(authDrop).includes("re-authenticate"),
+        textOf(authDrop)
+      );
+
+      resetMock([new Response(brokenStream(), { status: 500 })]);
+      const err500Drop = await speak(client, { text: "Hello.", delivery: "inline" });
+      assert(
+        "23. 500 with dropped error body still returns a temporary TtsError, not raw stream error",
+        err500Drop.isError === true &&
+          textOf(err500Drop).includes("HTTP 500") &&
+          textOf(err500Drop).includes("temporary"),
+        textOf(err500Drop)
+      );
+    });
+
+    resetMock([
+      new Response(brokenStream(), { status: 401 }),
+      json(200, { token: "unexpected-retry" }),
+    ]);
+    let tokenErr: unknown;
+    try {
+      await createTtsToken(KEY, 300, 1000);
+    } catch (e) {
+      tokenErr = e;
+    }
+    assert(
+      "23. createTtsToken preserves 401 without retrying when error body drops",
+      tokenErr instanceof AssemblyAIError && tokenErr.status === 401 && calls.length === 1,
+      `status=${(tokenErr as { status?: unknown })?.status} calls=${calls.length} err=${String(tokenErr)}`
+    );
+
+    const realFetch = globalThis.fetch;
+    const keepAlive = setInterval(() => {}, 1_000);
+    try {
+      globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const signal = init?.signal;
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            signal?.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+          },
+        });
+        return new Response(body, { status: 500 });
+      }) as typeof fetch;
+      let errBodyTimeout: unknown;
+      try {
+        await createSpeech(KEY, { text: "Hello.", format: "mp3" }, { timeoutMs: 150 });
+      } catch (e) {
+        errBodyTimeout = e;
+      }
+      assert(
+        "23. stalled 500 error body returns TtsError(500), not billed TimeoutError",
+        errBodyTimeout instanceof AssemblyAIError &&
+          errBodyTimeout.status === 500 &&
+          errBodyTimeout.name !== "TimeoutError",
+        `${(errBodyTimeout as Error)?.name} status=${(errBodyTimeout as { status?: unknown })?.status} ${String(errBodyTimeout)}`
+      );
+
+      globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const signal = init?.signal;
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array(100));
+            signal?.addEventListener("abort", () => controller.error(new Error("aborted non-timeout")), { once: true });
+          },
+        });
+        return new Response(body, { status: 200, headers: { "Content-Type": "audio/mpeg" } });
+      }) as typeof fetch;
+      let audioTimeout: unknown;
+      try {
+        await createSpeech(KEY, { text: "Hello.", format: "mp3" }, { timeoutMs: 150, maxBytes: MAX_INLINE_AUDIO_BYTES });
+      } catch (e) {
+        audioTimeout = e;
+      }
+      assert(
+        "23. 200 audio stream abort normalizes to TimeoutError so create_speech warns about billing",
+        audioTimeout instanceof Error && audioTimeout.name === "TimeoutError",
+        `${(audioTimeout as Error)?.name}: ${String(audioTimeout)}`
+      );
+    } finally {
+      globalThis.fetch = realFetch;
+      clearInterval(keepAlive);
+    }
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   finished = true;
   process.exit(failed === 0 ? 0 : 1);
