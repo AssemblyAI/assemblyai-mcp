@@ -169,12 +169,21 @@ export async function createSpeech(
   limits: SpeechLimits = {}
 ): Promise<SpeechResult> {
   const signal = AbortSignal.timeout(limits.timeoutMs ?? SPEECH_TIMEOUT_MS);
-  const response = await fetch(`${ttsBaseUrl()}/v1/speech`, {
-    method: "POST",
-    headers: { Authorization: apiKey, "Content-Type": "application/json" },
-    body: JSON.stringify(speechRequestBody(options)),
-    signal,
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${ttsBaseUrl()}/v1/speech`, {
+      method: "POST",
+      headers: { Authorization: apiKey, "Content-Type": "application/json" },
+      body: JSON.stringify(speechRequestBody(options)),
+      signal,
+    });
+  } catch (err) {
+    if (signal.aborted || (err instanceof Error && err.name === "TimeoutError")) throw err;
+    throw new TtsError(
+      `The speech service could not be reached: ${err instanceof Error ? err.message : String(err)}`,
+      502
+    );
+  }
   if (!response.ok) throw await ttsError(response);
   let audio: Buffer;
   try {
