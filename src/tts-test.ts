@@ -953,6 +953,48 @@ async function run() {
       isAscii(command) && isAscii(ps) && bashJson.text === sample && psJson.text === sample,
       `${command} | ${ps}`
     );
+
+    const savedFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = (async () => {
+        throw new TypeError("fetch failed");
+      }) as typeof fetch;
+      let directErr: unknown;
+      try {
+        await createSpeech(KEY, { text: "Hello.", format: "mp3" });
+      } catch (err) {
+        directErr = err;
+      }
+      assert(
+        "23. createSpeech wraps pre-response network errors as 502 AssemblyAIError",
+        directErr instanceof AssemblyAIError &&
+          directErr.status === 502 &&
+          directErr.message.includes("could not be reached"),
+        String(directErr)
+      );
+
+      const inlineErr = await speak(client, { text: "Hello.", delivery: "inline" });
+      const inlineMsg = textOf(inlineErr);
+      assert(
+        "23. create_speech inline surfaces 502 and retry hint on pre-response network error",
+        inlineErr.isError === true &&
+          inlineMsg.includes("could not be reached") &&
+          inlineMsg.includes("This is temporary."),
+        inlineMsg
+      );
+
+      globalThis.fetch = (async () => {
+        throw Object.assign(new Error("timed out"), { name: "TimeoutError" });
+      }) as typeof fetch;
+      const timeoutErr = await speak(client, { text: "Hello.", delivery: "inline" });
+      assert(
+        "23. pre-response TimeoutError stays speech_timeout instead of becoming 502",
+        timeoutErr.isError === true && textOf(timeoutErr).includes("did not finish within"),
+        textOf(timeoutErr)
+      );
+    } finally {
+      globalThis.fetch = savedFetch;
+    }
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);
