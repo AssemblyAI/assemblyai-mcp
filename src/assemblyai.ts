@@ -452,15 +452,37 @@ async function errorFromResponse(response: Response): Promise<AssemblyAIError> {
   return errorFromText(response.status, text);
 }
 
+function errorFieldText(value: unknown, depth = 0): string | undefined {
+  if (typeof value === "string") return value.trim() || undefined;
+  if (depth >= 2 || value === null || typeof value !== "object") return undefined;
+  if (Array.isArray(value)) {
+    const parts = value.map((item) => errorFieldText(item, depth + 1)).filter((v): v is string => Boolean(v));
+    return parts.length > 0 ? parts.slice(0, 10).join("; ") : undefined;
+  }
+  const obj = value as Record<string, unknown>;
+  const msg =
+    errorFieldText(obj.msg, depth + 1) ??
+    errorFieldText(obj.message, depth + 1) ??
+    errorFieldText(obj.error, depth + 1) ??
+    errorFieldText(obj.detail, depth + 1);
+  if (!msg) return undefined;
+  const loc = Array.isArray(obj.loc)
+    ? obj.loc.filter((part): part is string | number => typeof part === "string" || typeof part === "number").join(".")
+    : "";
+  return loc ? `${loc}: ${msg}` : msg;
+}
+
 function errorFromText(status: number, text: string): AssemblyAIError {
   try {
     const body = JSON.parse(text);
     for (const key of ["error", "message", "detail"] as const) {
       if (body && typeof body === "object" && body[key]) {
+        const message = errorFieldText(body[key]);
+        if (!message) continue;
         // The LLM Gateway puts the real reason in metadata.errors; message is only "invalid request body".
         const reasons = gatewayErrorReasons(body);
         return new AssemblyAIError(
-          `HTTP ${status}: ${body[key]}`,
+          `HTTP ${status}: ${message}`,
           status,
           undefined,
           reasons.length > 0 ? reasons.join("; ") : undefined

@@ -108,6 +108,40 @@ async function run() {
     );
   }
 
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({ detail: [{ loc: ["body", "speech_models"], msg: "Input should be a valid list", type: "list_type" }] }),
+      { status: 422, headers: { "Content-Type": "application/json" } }
+    )) as typeof fetch;
+  try {
+    await requestWithRetry("test-key", "POST", "/v2/transcript", {}, 1);
+    assert("array detail validation error throws", false);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    assert(
+      "validation array detail is formatted without [object Object]",
+      !message.includes("[object Object]") && message.includes("speech_models") && message.includes("Input should be a valid list"),
+      message
+    );
+  }
+
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({ error: { code: "bad_request", message: "Invalid audio_url scheme" } }),
+      { status: 400, headers: { "Content-Type": "application/json" } }
+    )) as typeof fetch;
+  try {
+    await requestWithRetry("test-key", "POST", "/v2/transcript", {}, 1);
+    assert("nested object error throws", false);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    assert(
+      "nested error object extracts message without [object Object]",
+      !message.includes("[object Object]") && message.includes("Invalid audio_url scheme"),
+      message
+    );
+  }
+
   globalThis.fetch = originalFetch;
   console.log(`\n${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
