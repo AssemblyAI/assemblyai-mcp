@@ -196,15 +196,24 @@ async function run() {
           JSON.stringify({
             product: "tts",
             expires_in_seconds: SPEECH_TOKEN_TTL_SECONDS,
-            access: { tts: { enabled: true }, llm_gateway: { enabled: false } },
+            access: {
+              tts: { enabled: true },
+              streaming: { enabled: false },
+              speech_to_speech: { enabled: false },
+              sync: { enabled: false },
+              dictation: { enabled: false },
+              llm_gateway: { enabled: false },
+            },
           }),
       JSON.stringify(call)
     );
     const access = (JSON.parse(call?.body ?? "{}") as { access?: Record<string, { enabled?: unknown }> }).access;
     assert(
-      "3. the token request denies the LLM Gateway and allows only TTS (#108)",
-      access?.llm_gateway?.enabled === false &&
-        access?.tts?.enabled === true &&
+      "3. the token request denies all non-TTS products and allows only TTS (#108, #240)",
+      access?.tts?.enabled === true &&
+        ["streaming", "speech_to_speech", "sync", "dictation", "llm_gateway"].every(
+          (product) => access?.[product]?.enabled === false
+        ) &&
         Object.entries(access ?? {}).every(([product, rule]) => product === "tts" || rule.enabled === false),
       JSON.stringify(access)
     );
