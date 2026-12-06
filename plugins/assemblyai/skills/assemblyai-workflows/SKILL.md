@@ -9,7 +9,7 @@ Use the connected AssemblyAI MCP tools and their current schemas. Authenticate t
 
 ## Choose the source and output
 
-Determine the source and requested result before submitting a job. Reuse a completed transcript when its existing features support the request. Ask for a missing transcript ID; do not imply that listing or searching the account is available unless a connected tool supports it.
+Determine the source and requested result before submitting a job. Reuse a completed transcript when its existing features support the request. Use `list_transcripts` to find recent transcript IDs when an ID is missing or for compliance cleanup.
 
 For an accessible audio/video URL, pass it as `audio_url` to `submit_transcript`. A web page containing a player is not necessarily a downloadable media URL. If a link is inaccessible, ask for an accessible direct media link rather than repeatedly submitting it.
 
