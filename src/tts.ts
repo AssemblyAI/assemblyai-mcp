@@ -196,11 +196,21 @@ export async function createSpeech(
   };
 }
 
-// product: "tts" alone does not keep the token off the LLM Gateway, so deny it explicitly.
-export const TTS_TOKEN_ACCESS = {
-  tts: { enabled: true },
-  llm_gateway: { enabled: false },
-} as const;
+// product: "tts" alone does not keep the token off other products, so deny every other one explicitly.
+export const TOKEN_PRODUCTS = [
+  "tts",
+  "streaming",
+  "speech_to_speech",
+  "sync",
+  "dictation",
+  "llm_gateway",
+] as const;
+
+export const TTS_TOKEN_ACCESS: Readonly<Record<(typeof TOKEN_PRODUCTS)[number], { readonly enabled: boolean }>> =
+  Object.fromEntries(TOKEN_PRODUCTS.map((product) => [product, { enabled: product === "tts" }])) as Record<
+    (typeof TOKEN_PRODUCTS)[number],
+    { readonly enabled: boolean }
+  >;
 
 export async function createTtsToken(
   apiKey: string,
