@@ -2880,6 +2880,37 @@ async function run() {
     }
   });
 
+  // #250. Features the transcript never requested don't read as failed models.
+  await withClientServer(async (client) => {
+    const id = "55517222-f677-48a6-9287-39c0aafd9ac1";
+    const unavailable = {
+      content_safety_labels: { status: "unavailable", summary: {} },
+      iab_categories_result: { status: "unavailable", summary: {} },
+      auto_highlights_result: { status: "unavailable", results: [] },
+    };
+    resetMock([jsonResponse(200, {
+      id, status: "completed", content_safety: false, iab_categories: false, auto_highlights: false, ...unavailable,
+    })]);
+    const unrequested = await callTool(client, "get_transcript", { transcript_id: id }, "k");
+    const unrequestedText = unrequested.content?.[0]?.text ?? "";
+    assert("#250 unrequested features print no unavailable notes",
+      !unrequested.isError && !unrequestedText.includes("(content_safety:") &&
+        !unrequestedText.includes("(topics:") && !unrequestedText.includes("(highlights:"), unrequestedText);
+    assert("#250 unrequested feature data is unchanged in structuredContent",
+      Object.entries(unavailable).every(([key, value]) =>
+        JSON.stringify(unrequested.structuredContent?.[key]) === JSON.stringify(value)));
+
+    resetMock([jsonResponse(200, {
+      id, status: "completed", content_safety: true, iab_categories: true, auto_highlights: true, ...unavailable,
+    })]);
+    const requested = await callTool(client, "get_transcript", { transcript_id: id }, "k");
+    const requestedText = requested.content?.[0]?.text ?? "";
+    assert("#250 requested unavailable features keep their notes",
+      !requested.isError && requestedText.includes("(content_safety: unavailable)") &&
+        requestedText.includes("(topics: unavailable)") && requestedText.includes("(highlights: unavailable)"),
+      requestedText);
+  });
+
   // #82. The formatted utterance word gate applies through the real handler,
   // and must not mutate an API record reused by another caller.
   await withClientServer(async (client) => {
