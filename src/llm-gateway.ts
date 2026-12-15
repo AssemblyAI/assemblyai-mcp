@@ -49,7 +49,7 @@ export async function summarizeViaLlmGateway(
   );
   const choice = data.choices?.[0];
   const content = choice?.message?.content;
-  if (!content) {
+  if (!content || content.trim().length === 0) {
     throw new Error("LLM Gateway returned no summary content.");
   }
   if (choice?.finish_reason === "length") {
