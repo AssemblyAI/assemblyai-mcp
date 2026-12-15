@@ -99,6 +99,56 @@ async function runCase() {
   assert.match(answer, /"code":-32600/, `self-cancelling batch: HTTP ${selfCancel.status}, ${answer}`);
   assert.equal(selfCancel.status, 400);
 
+  const originalFetch = globalThis.fetch;
+  let upstreamCalls = 0;
+  globalThis.fetch = async () => {
+    upstreamCalls++;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    return Response.json({ id: "5551722f-ffff-4f8e-9e8b-7d0d0b2f1a3c", status: "queued" });
+  };
+  try {
+    for (const id of [1, "a", 0, ""]) {
+      const duplicate = await POST(new Request("http://localhost/mcp", {
+        method: "POST",
+        headers: { ...headers, accept: "application/json, text/event-stream", "content-type": "application/json" },
+        body: JSON.stringify([
+          { jsonrpc: "2.0", id, method: "ping" },
+          { jsonrpc: "2.0", id, method: "tools/call", params: {
+            name: "submit_transcript", arguments: { audio_url: "https://example.com/audio.mp3" },
+          } },
+        ]),
+      }));
+      const text = await duplicate.text();
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      assert.equal(duplicate.status, 400, `duplicate ID ${JSON.stringify(id)}: ${text}; upstreamCalls=${upstreamCalls}`);
+      assert.equal(upstreamCalls, 0, "invalid batch must not start billable work");
+      const body = JSON.parse(text);
+      assert.equal(body.error.code, -32600);
+      assert.match(body.error.message, /duplicate/i);
+      assert.equal(body.id, null);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  for (const ids of [[1, 2], [1, "1"]]) {
+    const unique = await POST(new Request("http://localhost/mcp", {
+      method: "POST",
+      headers: { ...headers, accept: "application/json, text/event-stream", "content-type": "application/json" },
+      body: JSON.stringify([
+        ...ids.map((id) => ({ jsonrpc: "2.0", id, method: "ping" })),
+        { jsonrpc: "2.0", method: "notifications/initialized" },
+        { jsonrpc: "2.0", method: "notifications/initialized" },
+      ]),
+    }));
+    assert.equal(unique.status, 200);
+    const results = (await unique.text()).split("\n")
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => JSON.parse(line.slice(5)));
+    assert.equal(results.length, 2, "unique IDs and repeated notifications keep both responses");
+    assert.deepEqual(new Set(results.map((result) => result.id)), new Set(ids));
+  }
+
   // Legacy SSE endpoints are gone: a clean 404, not a stream or a Redis error.
   const sse = await GET(new Request("http://localhost/mcp/sse", {
     headers: { ...headers, accept: "text/event-stream" },
