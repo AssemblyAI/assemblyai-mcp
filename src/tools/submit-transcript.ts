@@ -545,6 +545,15 @@ export function registerSubmitTranscript(server: McpServer): void {
       }
 
       try {
+        if (
+          args.audio_start_from !== undefined &&
+          args.audio_end_at !== undefined &&
+          args.audio_end_at < args.audio_start_from
+        ) {
+          throw new Error(
+            "audio_end_at must not be earlier than audio_start_from. Adjust or omit one of the audio offsets."
+          );
+        }
         const needsRedactPii = (
           [
             "redact_pii_policies",
