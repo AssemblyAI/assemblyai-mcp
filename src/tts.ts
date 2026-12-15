@@ -33,10 +33,11 @@ export type SpeechLanguage = (typeof SPEECH_LANGUAGES)[number];
 /** Not the whole catalog: the API has no endpoint to list voices, so an unknown voice ID only gets a warning. */
 export const KNOWN_VOICES: Readonly<Record<string, SpeechLanguage>> = {
   "aai-aaliyah": "english", "aai-abdiel": "english", "aai-annabelle": "english", "aai-april": "english",
-  "aai-audrey": "english", "aai-buford": "english", "aai-carrie": "english", "aai-cloyd": "english",
-  "aai-dorsey": "english", "aai-ernest": "english", "aai-ewald": "english", "aai-gunnar": "english",
-  "aai-hailey": "english", "aai-kyla": "english", "aai-lilla": "english", "aai-nancy": "english",
-  "aai-percival": "english", "aai-peter": "english", "aai-sara": "english", "aai-steven": "english",
+  "aai-arno": "english", "aai-audrey": "english", "aai-buford": "english", "aai-carrie": "english",
+  "aai-charlotte": "english", "aai-cloyd": "english", "aai-dorsey": "english", "aai-ernest": "english",
+  "aai-ewald": "english", "aai-gunnar": "english", "aai-hailey": "english", "aai-kyla": "english",
+  "aai-lilla": "english", "aai-montgomery": "english", "aai-nancy": "english", "aai-percival": "english",
+  "aai-peter": "english", "aai-sara": "english", "aai-selena": "english", "aai-steven": "english",
   "aai-titus": "english", "aai-troy": "english", "aai-yasmin": "english",
   "aai-antonioluis": "spanish", "aai-constanza": "spanish", "aai-malvina": "spanish", "aai-oriol": "spanish",
   "aai-gunther": "german", "aai-jorg": "german", "aai-magdalena": "german",

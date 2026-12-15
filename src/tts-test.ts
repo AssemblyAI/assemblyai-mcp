@@ -732,6 +732,16 @@ async function run() {
     res = await speak(client, { text: "Hallo.", voice_id: "aai-magdalena", language: "german" });
     next = String(res.structuredContent?.next_step ?? "");
     assert("16. a known library voice has no warning", res.isError !== true && !next.includes("not one of the voices"), next);
+    for (const voice_id of ["aai-montgomery", "aai-selena", "aai-charlotte", "aai-arno"]) {
+      resetMock([tokenOk()]);
+      res = await speak(client, { text: "Hello.", voice_id });
+      next = String(res.structuredContent?.next_step ?? "");
+      assert(
+        `16. ${voice_id}, an American English voice the voice_id description names, has no warning`,
+        res.isError !== true && calls.length === 1 && !next.includes("not one of the voices"),
+        next
+      );
+    }
   });
 
   await withClient(async (client) => {

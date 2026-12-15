@@ -135,8 +135,8 @@ export function registerCreateSpeech(server: McpServer): void {
           .regex(/^[A-Za-z0-9_-]+$/, "A voice ID is letters, digits, '-' and '_' only.")
           .optional()
           .describe(
-            "The voice. Leave out for the default voice of the language (English: aai-kyla). " +
-              "Some library voices: aai-kyla, aai-sara, aai-peter, aai-titus (American English); aai-carrie, aai-buford (British English); " +
+            "The voice. Leave out for the default voice of the language. " +
+              "Some library voices: aai-montgomery, aai-selena, aai-charlotte, aai-arno (American English); aai-carrie, aai-buford (British English); " +
               "aai-steven (Australian English); aai-constanza, aai-antonioluis (Spanish); aai-magdalena, aai-jorg (German); " +
               "aai-giada (Italian); aai-donatien (French); aai-benicio, aai-nelson (Portuguese). " +
               `The full catalog, and the user's own cloned voices, are at ${VOICE_CATALOG}. ` +
