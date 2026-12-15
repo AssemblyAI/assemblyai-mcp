@@ -218,6 +218,27 @@ async function run() {
 
   await withClientServer(async (client) => {
     resetMock([
+      jsonResponse(200, { id: "txn-null-duration", status: "completed", text: "hello", audio_duration: null }),
+      jsonResponse(200, { id: "txn-zero-duration", status: "completed", text: "hello", audio_duration: 0 }),
+    ]);
+    const nullDuration = await callTool(client, "get_transcript", { transcript_id: "txn-null-duration" }, "k");
+    const zeroDuration = await callTool(client, "get_transcript", { transcript_id: "txn-zero-duration" }, "k");
+    const nullText = nullDuration.content?.[0]?.text ?? "";
+    const zeroText = zeroDuration.content?.[0]?.text ?? "";
+    assert(
+      "5a. null audio_duration is omitted from text output",
+      !nullText.includes("audio_duration="),
+      `payload: ${nullText}`
+    );
+    assert(
+      "5a. zero audio_duration still renders in text output",
+      zeroText.includes("audio_duration=0s"),
+      `payload: ${zeroText}`
+    );
+  });
+
+  await withClientServer(async (client) => {
+    resetMock([
       jsonResponse(200, {
         id: "txn-d",
         status: "completed",
