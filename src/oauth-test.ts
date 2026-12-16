@@ -772,6 +772,48 @@ async function run() {
     );
   }
 
+  // 17. /.well-known/oauth-protected-resource matches WWW-Authenticate behind reverse proxies
+  {
+    const proxied = await resourceMetadata(
+      new Request("http://127.0.0.1:3000/.well-known/oauth-protected-resource", {
+        headers: {
+          "x-forwarded-host": "mcp.example.com, internal.proxy",
+          "x-forwarded-proto": "https, http",
+        },
+      })
+    );
+    const proxiedBody = (await proxied.json()) as Record<string, unknown>;
+    assert(
+      "17. root discovery uses x-forwarded-host/proto when behind a proxy",
+      proxiedBody.resource === "https://mcp.example.com/mcp",
+      String(proxiedBody.resource)
+    );
+
+    const pathAware = await pathAwareResourceRoute.GET(
+      new Request("http://127.0.0.1:3000/.well-known/oauth-protected-resource/mcp", {
+        headers: { forwarded: 'for=1.2.3.4;host="alt.example.com";proto=https' },
+      })
+    );
+    const pathAwareBody = (await pathAware.json()) as Record<string, unknown>;
+    assert(
+      "17. path-aware discovery honors Forwarded header host and proto",
+      pathAwareBody.resource === "https://alt.example.com/mcp",
+      String(pathAwareBody.resource)
+    );
+
+    const badProto = await resourceMetadata(
+      new Request("https://mcp.example.com/.well-known/oauth-protected-resource", {
+        headers: { "x-forwarded-host": "evil.example/path", "x-forwarded-proto": "javascript" },
+      })
+    );
+    const badProtoBody = (await badProto.json()) as Record<string, unknown>;
+    assert(
+      "17. invalid forwarded host or scheme falls back to request URL origin",
+      badProtoBody.resource === "https://mcp.example.com/mcp",
+      String(badProtoBody.resource)
+    );
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 }
