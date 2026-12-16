@@ -48,11 +48,16 @@ export async function summarizeViaLlmGateway(
     LLM_GATEWAY_TIMEOUT_MS
   );
   const choice = data.choices?.[0];
+  // Claude and Gemini models report truncation as "max_tokens", other models as "length".
+  const truncated = choice?.finish_reason === "length" || choice?.finish_reason === "max_tokens";
+  if (truncated && !choice?.message?.content) {
+    throw new Error("LLM Gateway reached the output token limit before writing any summary text.");
+  }
   const content = choice?.message?.content;
   if (!content) {
     throw new Error("LLM Gateway returned no summary content.");
   }
-  if (choice?.finish_reason === "length") {
+  if (truncated) {
     return `${content}\n\n[Note: Summary truncated because output reached token limit]`;
   }
   return content;
