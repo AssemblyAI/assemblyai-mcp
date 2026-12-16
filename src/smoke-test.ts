@@ -2249,6 +2249,31 @@ async function run() {
       "57. a body over the limit gets 413 before it reaches the handler",
       declared.status === 413 && (await declared.json())?.error?.code === -32000 && reached === 3
     );
+    // A body that sends one byte and then goes quiet: no close, no abort, nothing to catch.
+    // Without a deadline on the read this holds the function for the whole platform limit.
+    const stalled = new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new TextEncoder().encode("{")); },
+      pull() { return new Promise<void>(() => {}); },
+    });
+    const beforeStall = Date.now();
+    const stalledRes = await withJsonBodyCheck(inner, 250)(
+      new Request("http://localhost/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: stalled,
+        duplex: "half",
+      } as RequestInit)
+    );
+    const stalledBody = await stalledRes.json();
+    assert(
+      "57. a stalled body gets 408 within the body-read budget, without reaching the handler",
+      stalledRes.status === 408 &&
+        stalledBody?.error?.code === -32000 &&
+        stalledBody?.id === null &&
+        reached === 3 &&
+        Date.now() - beforeStall < 5_000,
+      `${stalledRes.status} after ${Date.now() - beforeStall} ms: ${JSON.stringify(stalledBody)}`
+    );
     let pulled = 0;
     const chunk = new Uint8Array(1024 * 1024).fill(120);
     const endless = new ReadableStream<Uint8Array>({
