@@ -43,12 +43,11 @@ function powershellQuote(value: string): string {
   return `'${value.replace(/['\u2018\u2019\u201A\u201B]/g, "$&$&")}'`;
 }
 
-/** Escape non-ASCII code units so shell-embedded JSON stays 7-bit ASCII across locales. */
+/** Escape non-ASCII code units and backslashes so shell-embedded JSON stays 7-bit ASCII and survives Windows argv, which halves backslash pairs. */
 function asciiJsonStringify(value: unknown): string {
-  return JSON.stringify(value).replace(
-    /[\u0080-\uffff]/g,
-    (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`
-  );
+  return JSON.stringify(value)
+    .replaceAll("\\\\", "\\u005c")
+    .replace(/[\u0080-\uffff]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 
 function knownVoiceLanguage(voiceId: string): SpeechLanguage | undefined {
