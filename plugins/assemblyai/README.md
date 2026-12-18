@@ -1,6 +1,6 @@
 # AssemblyAI
 
-![AssemblyAI](./assets/logo.png)
+![AssemblyAI](./.claude-plugin/icon.png)
 
 Transcribe audio and video and turn completed transcripts into useful results in Claude. This plugin bundles an AssemblyAI workflow skill with the hosted AssemblyAI MCP connector. It supports speaker labels, summaries, translation, action items, PII redaction, transcript retrieval, and explicitly requested deletion through the tools available on the connected server.
 
@@ -33,6 +33,10 @@ The plugin files are instructions and connector configuration; they do not run a
 - [Privacy policy](https://www.assemblyai.com/legal/privacy-policy)
 - [Terms of service](https://www.assemblyai.com/legal/terms-of-service)
 - [Security](https://www.assemblyai.com/security)
+
+## Version 1.0.2
+
+Move the approved square logo to `.claude-plugin/icon.png` and update its manifest and README references to match the directory's recommended location. The image itself is unchanged.
 
 ## Version 1.0.1
 
