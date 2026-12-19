@@ -42,7 +42,8 @@ export function registerCreateUploadUrl(server: McpServer): void {
       const uploadLink = `${origin}/upload/${token}`;
       // No --fail-with-body: it needs curl 7.76+.
       // Without Content-Type curl sends form-urlencoded, and Vercel rejects most binary bodies of that type over ~270 KB.
-      const command = `curl -sS -X POST -H 'Content-Type: application/octet-stream' --data-binary @"/path/to/file" '${uploadLink.replaceAll("'", "'\\''")}'`;
+      // Single quotes: inside double quotes a shell runs $(...) and backticks found in a file name.
+      const command = `curl -sS -X POST -H 'Content-Type: application/octet-stream' --data-binary @'/path/to/file' '${uploadLink.replaceAll("'", "'\\''")}'`;
       // PowerShell aliases curl to Invoke-WebRequest and reads @" as a here-string; cmd.exe keeps single quotes literally.
       const windowsCommand = `curl.exe -sS -X POST -H "Content-Type: application/octet-stream" --data-binary "@C:\\path\\to\\file" "${uploadLink.replaceAll('"', '\\"')}"`;
       log({
@@ -52,6 +53,11 @@ export function registerCreateUploadUrl(server: McpServer): void {
         status: "success",
         latencyMs: Date.now() - start,
       });
+      const quoting =
+        `Use the file's full path, not ~ or a variable such as $HOME. In command, keep the single quotes and ` +
+        `write each ' in the path as '\\''. In windows_command, keep the double quotes only in Command Prompt, and ` +
+        `use PowerShell if the path has a %. In PowerShell, always put single quotes around the @ and path instead, ` +
+        `and double each single quote in the path, curly ones included.`;
       // Claude Code shows the model only structuredContent.
       const guidance =
         `It prints {"upload_url": "..."}. Pass that printed upload_url (not this link) as audio_url to submit_transcript. ` +
@@ -75,6 +81,7 @@ export function registerCreateUploadUrl(server: McpServer): void {
               `Upload link created (expires in ${UPLOAD_TTL_MS / 60000} minutes, files up to 4.5 MB).\n\n` +
               `On macOS/Linux, replace /path/to/file and run:\n${command}\n\n` +
               `On Windows (PowerShell or Command Prompt), replace C:\\path\\to\\file and run:\n${windowsCommand}\n\n` +
+              `${quoting}\n\n` +
               guidance,
           },
         ],
@@ -85,7 +92,7 @@ export function registerCreateUploadUrl(server: McpServer): void {
           max_bytes: MAX_UPLOAD_BYTES,
           command,
           windows_command: windowsCommand,
-          next_step: `Replace /path/to/file in command (or C:\\path\\to\\file in windows_command on Windows) with the file path and run it. ${guidance}`,
+          next_step: `Replace /path/to/file in command (or C:\\path\\to\\file in windows_command on Windows) with the file path and run it. ${quoting} ${guidance}`,
         },
       };
     }

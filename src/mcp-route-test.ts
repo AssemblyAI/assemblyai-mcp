@@ -43,6 +43,26 @@ async function runCase() {
   assert.equal(unauthorized.status, 401, "auth still runs before routing");
   assert.match(unauthorized.headers.get("www-authenticate") ?? "", /oauth-protected-resource/);
 
+  // Next.js sends HEAD to the GET export, and it must get an answer (#208).
+  const head = async (path: string, init: Record<string, string>) => {
+    const answer = await Promise.race([
+      GET(new Request(`http://localhost${path}`, { method: "HEAD", headers: init })),
+      new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 1000)),
+    ]);
+    assert.ok(answer, `HEAD ${path}: no response within 1 s`);
+    return answer;
+  };
+  for (const path of ["/mcp", "/mcp/sse", "/mcp/anything"]) {
+    const refused = await head(path, headers);
+    assert.equal(refused.status, 405, `HEAD ${path} with a token`);
+    assert.equal(refused.headers.get("allow"), "POST, OPTIONS");
+    assert.equal(refused.headers.get("access-control-allow-origin"), "*");
+    assert.equal(await refused.text(), "");
+  }
+  const anonymous = await head("/mcp", {});
+  assert.equal(anonymous.status, 401, "auth still runs before the method check");
+  assert.match(anonymous.headers.get("www-authenticate") ?? "", /oauth-protected-resource/);
+
   // Exercise the actual streamable HTTP POST endpoint, not a mocked handler.
   const response = await POST(new Request("http://localhost/mcp", {
     method: "POST",
@@ -63,6 +83,22 @@ async function runCase() {
   assert.equal(initialized.result.protocolVersion, "2025-03-26");
   assert.ok(initialized.result.capabilities.tools);
 
+  // A batch that cancels its own request must still get a complete response (#204).
+  const selfCancel = await POST(new Request("http://localhost/mcp", {
+    method: "POST",
+    headers: { ...headers, accept: "application/json, text/event-stream", "content-type": "application/json" },
+    body: JSON.stringify([
+      { jsonrpc: "2.0", id: 1, method: "ping" },
+      { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 1 } },
+    ]),
+  }));
+  const answer = await Promise.race([
+    selfCancel.text(),
+    new Promise<string>((resolve) => setTimeout(() => resolve("no complete response within 1 s"), 1000)),
+  ]);
+  assert.match(answer, /"code":-32600/, `self-cancelling batch: HTTP ${selfCancel.status}, ${answer}`);
+  assert.equal(selfCancel.status, 400);
+
   // Legacy SSE endpoints are gone: a clean 404, not a stream or a Redis error.
   const sse = await GET(new Request("http://localhost/mcp/sse", {
     headers: { ...headers, accept: "text/event-stream" },
@@ -74,6 +110,25 @@ async function runCase() {
     body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
   }));
   assert.equal(message.status, 404, "POST /mcp/message is not served");
+
+  const abortedStream = new ReadableStream<Uint8Array>({
+    start(c) {
+      c.enqueue(new TextEncoder().encode('{"jsonrpc":"2.0"'));
+    },
+    pull(c) {
+      c.error(new TypeError("terminated"));
+    },
+  });
+  const aborted = await POST(new Request("http://localhost/mcp", {
+    method: "POST",
+    headers: { ...headers, "content-type": "application/json" },
+    body: abortedStream,
+    duplex: "half",
+  } as RequestInit));
+  assert.equal(aborted.status, 400, "POST /mcp with aborted body answers 400");
+  const abortedBody = await aborted.json() as { error?: { code?: number }; id?: unknown };
+  assert.equal(abortedBody.error?.code, -32700, "POST /mcp aborted body returns JSON-RPC -32700");
+  assert.equal(abortedBody.id, null, "POST /mcp aborted body returns id: null");
 
   assert.deepEqual(urls, [], "no request path connects to Redis");
   redisMock.restore();
