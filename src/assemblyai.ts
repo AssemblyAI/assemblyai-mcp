@@ -184,6 +184,51 @@ export async function getTranscript(
   );
 }
 
+export type TranscriptStatus = "queued" | "processing" | "completed" | "error";
+
+export interface ListTranscriptsOptions {
+  limit?: number;
+  status?: TranscriptStatus;
+  created_on?: string;
+  before_id?: string;
+}
+
+export interface TranscriptListItem {
+  id: string;
+  status: TranscriptStatus;
+  created?: string;
+  audio_duration?: number | null;
+}
+
+export interface TranscriptListResponse {
+  page_details?: {
+    prev_url?: string | null;
+  };
+  transcripts?: TranscriptListItem[];
+}
+
+export async function listTranscripts(
+  apiKey: string,
+  options: ListTranscriptsOptions = {}
+): Promise<TranscriptListResponse> {
+  const params = new URLSearchParams();
+  if (options.limit !== undefined) params.set("limit", String(options.limit));
+  if (options.status !== undefined) params.set("status", options.status);
+  if (options.created_on !== undefined) params.set("created_on", options.created_on);
+  if (options.before_id !== undefined) {
+    if (!isValidTranscriptId(options.before_id)) {
+      throw new AssemblyAIError("Invalid before_id: use a transcript id from AssemblyAI.", 400);
+    }
+    params.set("before_id", options.before_id);
+  }
+  const query = params.toString();
+  return requestWithRetry<TranscriptListResponse>(
+    apiKey,
+    "GET",
+    query ? `/v2/transcript?${query}` : "/v2/transcript"
+  );
+}
+
 interface RedactedAudioResponse {
   status: string;
   redacted_audio_url?: string;

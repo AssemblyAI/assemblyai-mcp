@@ -66,6 +66,7 @@ https://assembly.ai/wildfires.mp3"*.
 |---|---|
 | `submit_transcript(audio_url \| file, ...)` | Start an async transcription of a public audio/video URL (`audio_url`). In ChatGPT only, a file the user attached can go in `file` instead (ChatGPT fills it in through `_meta["openai/fileParams"]`; other clients ignore it). Returns `{ transcript_id, status }` immediately. |
 | `get_transcript(transcript_id, include_words?)` | Fetch the current state; full results once `status` is `completed`. Agents poll this ~every 3s. Per-word timestamps only with `include_words: true`. |
+| `list_transcripts(limit?, status?, created_on?, before_id?)` | List recent transcripts (newest first, up to 30 days) as compact rows (`id`, `status`, `created`, `audio_duration`) with `next_before_id` for paging, without transcript text. |
 | `understand_transcript(transcript_id, speech_understanding)` | Run Speech Understanding on an already-completed transcript — translation, speaker identification, custom formatting, chaptered summarization, action items — without re-submitting the audio (LLM Gateway `/v1/understanding`). |
 | `summarize_transcript(transcript_id, style?, custom_prompt?)` | Freeform or custom-prompt summary of a completed transcript via the LLM Gateway. `style`: `bullets` (default), `paragraph`, `headline`, `action_items`, or `custom`. |
 | `delete_transcript(transcript_id)` | Permanently delete a transcript and its data. Irreversible — only on explicit user request. |
@@ -289,6 +290,7 @@ One row per feature. A PR names the rows it changes (see `.github/pull_request_t
 |---|---|---|---|---|
 | Submit a transcript | `submit_transcript` | `src/tools/submit-transcript.ts`, `src/assemblyai.ts` | `smoke-test.ts` | |
 | Read a transcript | `get_transcript` | `src/tools/get-transcript.ts`, `src/transcript-sections.ts` | `smoke-test.ts` | |
+| List transcripts | `list_transcripts` | `src/tools/list-transcripts.ts`, `src/assemblyai.ts` | `smoke-test.ts` | |
 | Summarize | `summarize_transcript` | `src/tools/summarize-transcript.ts`, `src/llm-gateway.ts` | `smoke-test.ts` | |
 | Speech Understanding | `understand_transcript` | `src/tools/understand-transcript.ts`, `src/llm-gateway.ts`, `src/speech-understanding-schema.ts` | `smoke-test.ts` | |
 | Delete a transcript | `delete_transcript` | `src/tools/delete-transcript.ts` | `smoke-test.ts` | |

@@ -1458,6 +1458,11 @@ async function run() {
       byName.get_transcript?.annotations?.readOnlyHint === true && byName.get_transcript?.annotations?.destructiveHint === false,
       JSON.stringify(byName.get_transcript?.annotations)
     );
+    assert(
+      "43. list_transcripts is read-only and explicitly non-destructive",
+      byName.list_transcripts?.annotations?.readOnlyHint === true && byName.list_transcripts?.annotations?.destructiveHint === false,
+      JSON.stringify(byName.list_transcripts?.annotations)
+    );
     // Billable LLM Gateway calls must not claim read-only, or clients run them without asking (issue #100).
     for (const name of ["summarize_transcript", "understand_transcript"]) {
       assert(
@@ -3038,6 +3043,103 @@ async function run() {
       );
     });
   }
+
+  // 67. list_transcripts: query mapping, compact rows + paging, empty list, 401, and input validation (issue #241)
+  await withClientServer(async (client) => {
+    resetMock([
+      jsonResponse(200, {
+        page_details: {
+          limit: 5,
+          result_count: 2,
+          prev_url: "https://api.assemblyai.com/v2/transcript?limit=5&status=completed&before_id=txn-older",
+        },
+        transcripts: [
+          {
+            id: "txn-2",
+            status: "completed",
+            created: "2026-12-01T10:00:00.000Z",
+            audio_duration: 42,
+            text: "should not be returned",
+          },
+          {
+            id: "txn-1",
+            status: "completed",
+            created: "2026-12-01T09:00:00.000Z",
+            audio_duration: null,
+          },
+        ],
+      }),
+    ]);
+    const res = await callTool(
+      client,
+      "list_transcripts",
+      { limit: 5, status: "completed", created_on: "2026-12-01", before_id: "txn-cursor" },
+      "k"
+    );
+    const reqUrl = new URL(calls[0]?.url ?? "https://invalid/");
+    assert(
+      "67. list_transcripts sends GET /v2/transcript with query params",
+      calls[0]?.method === "GET" &&
+        reqUrl.pathname === "/v2/transcript" &&
+        reqUrl.searchParams.get("limit") === "5" &&
+        reqUrl.searchParams.get("status") === "completed" &&
+        reqUrl.searchParams.get("created_on") === "2026-12-01" &&
+        reqUrl.searchParams.get("before_id") === "txn-cursor",
+      `${calls[0]?.method} ${calls[0]?.url}`
+    );
+    const rows = res.structuredContent?.transcripts as Array<Record<string, unknown>> | undefined;
+    const text = res.content?.[0]?.text ?? "";
+    assert(
+      "67. list_transcripts returns compact rows without text and extracts next_before_id",
+      res.isError !== true &&
+        Array.isArray(rows) &&
+        rows.length === 2 &&
+        rows[0]?.id === "txn-2" &&
+        rows[0]?.audio_duration === 42 &&
+        !("text" in (rows[0] ?? {})) &&
+        !("audio_duration" in (rows[1] ?? {})) &&
+        res.structuredContent?.next_before_id === "txn-older" &&
+        text.includes("txn-2") &&
+        text.includes("next_before_id=txn-older"),
+      JSON.stringify({ structuredContent: res.structuredContent, text })
+    );
+
+    resetMock([jsonResponse(200, { page_details: { prev_url: null }, transcripts: [] })]);
+    const empty = await callTool(client, "list_transcripts", {}, "k");
+    const emptyUrl = new URL(calls[0]?.url ?? "https://invalid/");
+    assert(
+      "67. list_transcripts defaults limit=10 and handles empty list",
+      empty.isError !== true &&
+        emptyUrl.searchParams.get("limit") === "10" &&
+        Array.isArray(empty.structuredContent?.transcripts) &&
+        (empty.structuredContent?.transcripts as unknown[]).length === 0 &&
+        empty.structuredContent?.next_before_id === undefined &&
+        (empty.content?.[0]?.text ?? "").includes("No transcripts found."),
+      JSON.stringify({ url: calls[0]?.url, structuredContent: empty.structuredContent, content: empty.content })
+    );
+
+    resetMock([jsonResponse(401, { error: "Invalid API key" })]);
+    const unauth = await callTool(client, "list_transcripts", {}, "bad-key");
+    assert(
+      "67. list_transcripts surfaces 401 guidance",
+      unauth.isError === true && (unauth.content?.[0]?.text ?? "").includes("401"),
+      JSON.stringify(unauth)
+    );
+
+    resetMock([]);
+    let rejectedInvalid = false;
+    try {
+      const invalid = await callTool(client, "list_transcripts", { before_id: "../etc" }, "k");
+      rejectedInvalid = invalid.isError === true;
+    } catch {
+      rejectedInvalid = true;
+    }
+    assert(
+      "67. list_transcripts rejects invalid before_id before calling AssemblyAI",
+      rejectedInvalid && calls.length === 0,
+      `rejectedInvalid=${rejectedInvalid} calls=${calls.length}`
+    );
+  });
 
   globalThis.fetch = originalFetch;
 
