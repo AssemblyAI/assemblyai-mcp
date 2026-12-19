@@ -1,7 +1,7 @@
 {
   "name": "assemblyai",
   "displayName": "AssemblyAI",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Transcribe audio and video, identify speakers, summarize and translate transcripts, and redact sensitive information with AssemblyAI.",
   "author": {
     "name": "AssemblyAI",
