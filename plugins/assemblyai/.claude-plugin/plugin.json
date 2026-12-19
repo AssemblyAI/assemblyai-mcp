@@ -2,7 +2,7 @@
   "name": "assemblyai",
   "displayName": "AssemblyAI",
   "version": "1.0.4",
-  "description": "AssemblyAI transcribes audio and video files or URLs you provide. It does not record meetings. Notify speakers and obtain any required consent.",
+  "description": "Transcribe audio and video files or URLs you provide, label speakers, summarize, translate, and redact sensitive information with AssemblyAI. It does not record audio or join meetings. Notify the people in a recording and get any consent the law requires.",
   "author": {
     "name": "AssemblyAI",
     "url": "https://www.assemblyai.com"

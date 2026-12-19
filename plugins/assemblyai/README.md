@@ -40,7 +40,7 @@ You are responsible for your use of the media you submit. Before you submit a re
 
 ## Version 1.0.4
 
-Clarify in the listing that the plugin only transcribes media you provide and does not record meetings. Remove the icon path from the earlier release notes.
+Clarify in the listing that the plugin only transcribes media you provide and does not record audio or join meetings. Remove the icon path from the earlier release notes.
 
 ## Version 1.0.3
 
