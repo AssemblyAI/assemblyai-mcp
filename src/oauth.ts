@@ -6,6 +6,7 @@ import { getVercelOidcToken } from "@vercel/oidc";
 import { getPublicOrigin } from "mcp-handler";
 
 import { keyHash, log, scrubForLog } from "./log";
+import { readErrorText } from "./assemblyai";
 
 export const OAUTH_ISSUER = (
   process.env.ASSEMBLYAI_OAUTH_ISSUER ?? "https://auth.assemblyai.com"
@@ -123,7 +124,7 @@ function tokenExpiry(accessToken: string): number | undefined {
 }
 
 async function jsonBody(response: Response): Promise<unknown> {
-  const text = await response.text();
+  const text = await readErrorText(response);
   try {
     return JSON.parse(text);
   } catch {
@@ -373,7 +374,12 @@ export function withOAuthExchange(
 ): (req: Request) => Promise<Response> {
   return async (req) => {
     const bearer = bearerOf(req);
-    if (!bearer || !looksLikeAccessToken(bearer)) return handler(req);
+    if (!bearer) return handler(req);
+    if (!looksLikeAccessToken(bearer)) {
+      // withMcpAuth (mcp-handler) splits the header on exactly one space.
+      const canonical = /^bearer \S+$/i.test(req.headers.get("Authorization") ?? "");
+      return handler(canonical ? req : withBearer(req, bearer));
+    }
 
     const outcome = await exchangeAccessToken(bearer, deps, clientIpOf(req));
     switch (outcome.kind) {

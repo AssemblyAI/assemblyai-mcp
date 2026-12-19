@@ -1,4 +1,4 @@
-import { AssemblyAIError } from "./assemblyai";
+import { AssemblyAIError, readErrorText } from "./assemblyai";
 
 export function ttsEnabled(): boolean {
   return process.env.TTS_ENABLED === "1";
@@ -33,10 +33,11 @@ export type SpeechLanguage = (typeof SPEECH_LANGUAGES)[number];
 /** Not the whole catalog: the API has no endpoint to list voices, so an unknown voice ID only gets a warning. */
 export const KNOWN_VOICES: Readonly<Record<string, SpeechLanguage>> = {
   "aai-aaliyah": "english", "aai-abdiel": "english", "aai-annabelle": "english", "aai-april": "english",
-  "aai-audrey": "english", "aai-buford": "english", "aai-carrie": "english", "aai-cloyd": "english",
-  "aai-dorsey": "english", "aai-ernest": "english", "aai-ewald": "english", "aai-gunnar": "english",
-  "aai-hailey": "english", "aai-kyla": "english", "aai-lilla": "english", "aai-nancy": "english",
-  "aai-percival": "english", "aai-peter": "english", "aai-sara": "english", "aai-steven": "english",
+  "aai-arno": "english", "aai-audrey": "english", "aai-buford": "english", "aai-carrie": "english",
+  "aai-charlotte": "english", "aai-cloyd": "english", "aai-dorsey": "english", "aai-ernest": "english",
+  "aai-ewald": "english", "aai-gunnar": "english", "aai-hailey": "english", "aai-kyla": "english",
+  "aai-lilla": "english", "aai-montgomery": "english", "aai-nancy": "english", "aai-percival": "english",
+  "aai-peter": "english", "aai-sara": "english", "aai-selena": "english", "aai-steven": "english",
   "aai-titus": "english", "aai-troy": "english", "aai-yasmin": "english",
   "aai-antonioluis": "spanish", "aai-constanza": "spanish", "aai-malvina": "spanish", "aai-oriol": "spanish",
   "aai-gunther": "german", "aai-jorg": "german", "aai-magdalena": "german",
@@ -96,7 +97,7 @@ function numberHeader(response: Response, name: string): number | undefined {
 }
 
 async function ttsError(response: Response): Promise<TtsError> {
-  const text = await response.text();
+  const text = await readErrorText(response);
   let code: string | undefined;
   let message = text.slice(0, 500);
   let retryAfter = numberHeader(response, "retry-after");
@@ -120,6 +121,17 @@ export class AudioTooLargeError extends Error {
   ) {
     super(`The audio is ${exact ? "" : "more than "}${bytes} bytes.`);
     this.name = "AudioTooLargeError";
+  }
+}
+
+/** The API answered 200, so the speech was synthesized and may have been billed. */
+export class AudioCutOffError extends Error {
+  constructor(
+    readonly billedCharacters: number | undefined,
+    cause: unknown
+  ) {
+    super(`The audio was cut off before it arrived: ${String(cause)}`);
+    this.name = "AudioCutOffError";
   }
 }
 
@@ -157,18 +169,26 @@ export async function createSpeech(
   options: SpeechOptions,
   limits: SpeechLimits = {}
 ): Promise<SpeechResult> {
+  const signal = AbortSignal.timeout(limits.timeoutMs ?? SPEECH_TIMEOUT_MS);
   const response = await fetch(`${ttsBaseUrl()}/v1/speech`, {
     method: "POST",
     headers: { Authorization: apiKey, "Content-Type": "application/json" },
     body: JSON.stringify(speechRequestBody(options)),
-    signal: AbortSignal.timeout(limits.timeoutMs ?? SPEECH_TIMEOUT_MS),
+    signal,
   });
   if (!response.ok) throw await ttsError(response);
-  return {
-    audio:
+  let audio: Buffer;
+  try {
+    audio =
       limits.maxBytes === undefined
         ? Buffer.from(await response.arrayBuffer())
-        : await readCapped(response, limits.maxBytes),
+        : await readCapped(response, limits.maxBytes);
+  } catch (err) {
+    if (err instanceof AudioTooLargeError || signal.aborted) throw err;
+    throw new AudioCutOffError(numberHeader(response, "x-tts-billed-characters"), err);
+  }
+  return {
+    audio,
     mimeType: ((response.headers.get("content-type") ?? "audio/mpeg").split(";")[0] ?? "audio/mpeg").trim(),
     voiceId: response.headers.get("x-tts-voice-id") ?? undefined,
     language: response.headers.get("x-tts-language") ?? undefined,
@@ -232,7 +252,7 @@ export async function createTtsToken(
 }
 
 async function errorMessage(response: Response): Promise<string> {
-  const text = await response.text();
+  const text = await readErrorText(response);
   try {
     const body = JSON.parse(text);
     for (const key of ["error", "message", "detail"] as const) {
