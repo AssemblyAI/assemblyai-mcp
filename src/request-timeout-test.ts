@@ -402,6 +402,50 @@ async function run() {
         } finally {
           Date.now = realNow;
         }
+
+        let cancelled = false;
+        let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+        const stalled = new ReadableStream<Uint8Array>({
+          start(c) {
+            controller = c;
+            c.enqueue(new Uint8Array([1]));
+          },
+          cancel() {
+            cancelled = true;
+          },
+        });
+        nowCalls = 0;
+        const stalledStart = realNow();
+        Date.now = () => (nowCalls++ === 0 ? stalledStart : realNow() + 54_750);
+        let watchdog: ReturnType<typeof setTimeout> | undefined;
+        const pending = uploadPost(
+          new realReq(`https://mcp.example.com/upload/${token}`, {
+            method: "POST",
+            headers: { "content-type": "application/octet-stream" },
+            body: stalled,
+            duplex: "half",
+          } as RequestInit),
+          { params: Promise.resolve({ token }) }
+        );
+        try {
+          const timedOut = await Promise.race([
+            pending,
+            new Promise<undefined>(resolve => { watchdog = setTimeout(() => resolve(undefined), 1_500); }),
+          ]);
+          const body = timedOut ? await timedOut.json() as { error?: string } : undefined;
+          assert(
+            "14. stalled upload body returns 408 within the remaining budget, cancels the stream and skips fetch",
+            timedOut?.status === 408 && Boolean(body?.error?.includes("not fully received")) && cancelled && !fetchCalled,
+            `status=${timedOut?.status ?? "no response"} cancelled=${cancelled} fetchCalled=${fetchCalled}`
+          );
+          if (!timedOut) {
+            controller?.error(new Error("test watchdog expired"));
+            await pending;
+          }
+        } finally {
+          Date.now = realNow;
+          if (watchdog !== undefined) clearTimeout(watchdog);
+        }
       } finally {
         globalThis.fetch = oldFetch;
       }

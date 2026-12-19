@@ -11,6 +11,7 @@ function json(status: number, body: unknown): Response {
 
 async function handle(req: Request, { params }: { params: Promise<{ token: string }> }) {
   const start = Date.now();
+  const deadline = start + maxDuration * 1000 - UPLOAD_RETURN_RESERVE_MS;
   if (!uploadsConfigured()) return json(404, { error: "Local file uploads are not enabled on this server." });
   const { token } = await params;
   const apiKey = readUploadToken(token);
@@ -22,12 +23,16 @@ async function handle(req: Request, { params }: { params: Promise<{ token: strin
 
   // Vercel caps bodies at 4.5 MB, but other hosts don't.
   if (Number(req.headers.get("content-length")) > MAX_UPLOAD_BYTES) return tooLarge();
-  let data: ArrayBuffer | undefined;
+  let data: ArrayBuffer | undefined | null;
   try {
-    data = await readCapped(req, MAX_UPLOAD_BYTES);
+    data = await readCapped(req, MAX_UPLOAD_BYTES, deadline - Date.now());
   } catch (err) {
     logError({ event: "upload_read_error", keyHash: keyHash(apiKey), status: "error" }, err);
     return json(400, { error: "Upload interrupted or aborted by client." });
+  }
+  if (data === null) {
+    log({ event: "upload_read_timeout", level: "warn", keyHash: keyHash(apiKey), status: "error" });
+    return json(408, { error: "The upload body was not fully received in time. Try again." });
   }
   if (!data) return tooLarge();
   if (data.byteLength === 0) {
@@ -40,7 +45,7 @@ async function handle(req: Request, { params }: { params: Promise<{ token: strin
   }
 
   try {
-    const budgetMs = Math.min(UPLOAD_TIMEOUT_MS, maxDuration * 1000 - (Date.now() - start) - UPLOAD_RETURN_RESERVE_MS);
+    const budgetMs = Math.min(UPLOAD_TIMEOUT_MS, deadline - Date.now());
     const { upload_url } = await uploadFile(apiKey, data, budgetMs);
     log({
       event: "upload",
@@ -64,9 +69,24 @@ function tooLarge(): Response {
   });
 }
 
-async function readCapped(req: Request, max: number): Promise<ArrayBuffer | undefined> {
+async function readCapped(req: Request, max: number, timeoutMs: number): Promise<ArrayBuffer | undefined | null> {
   if (!req.body) return new ArrayBuffer(0);
   const reader = req.body.getReader();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<null>(resolve => {
+    timer = setTimeout(() => {
+      resolve(null);
+      void reader.cancel().catch(() => {});
+    }, Math.max(0, timeoutMs));
+  });
+  try {
+    return await Promise.race([readCappedBody(reader, max), timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function readCappedBody(reader: ReadableStreamDefaultReader<Uint8Array>, max: number): Promise<ArrayBuffer | undefined> {
   const chunks: Uint8Array[] = [];
   let total = 0;
   for (;;) {
