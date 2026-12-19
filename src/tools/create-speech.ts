@@ -8,6 +8,7 @@ import { AssemblyAIError } from "../assemblyai";
 import { remainingMs, RETURN_RESERVE_MS } from "../deadline";
 import { log, logError, keyHash } from "../log";
 import {
+  AudioCutOffError,
   AudioTooLargeError,
   createSpeech,
   createTtsToken,
@@ -40,6 +41,14 @@ function shellQuote(value: string): string {
 /** A PowerShell literal. PowerShell also reads the Unicode single quotes as quote marks. */
 function powershellQuote(value: string): string {
   return `'${value.replace(/['\u2018\u2019\u201A\u201B]/g, "$&$&")}'`;
+}
+
+/** Escape non-ASCII code units so shell-embedded JSON stays 7-bit ASCII across locales. */
+function asciiJsonStringify(value: unknown): string {
+  return JSON.stringify(value).replace(
+    /[\u0080-\uffff]/g,
+    (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`
+  );
 }
 
 function knownVoiceLanguage(voiceId: string): SpeechLanguage | undefined {
@@ -126,8 +135,8 @@ export function registerCreateSpeech(server: McpServer): void {
           .regex(/^[A-Za-z0-9_-]+$/, "A voice ID is letters, digits, '-' and '_' only.")
           .optional()
           .describe(
-            "The voice. Leave out for the default voice of the language (English: aai-kyla). " +
-              "Some library voices: aai-kyla, aai-sara, aai-peter, aai-titus (American English); aai-carrie, aai-buford (British English); " +
+            "The voice. Leave out for the default voice of the language. " +
+              "Some library voices: aai-montgomery, aai-selena, aai-charlotte, aai-arno (American English); aai-carrie, aai-buford (British English); " +
               "aai-steven (Australian English); aai-constanza, aai-antonioluis (Spanish); aai-magdalena, aai-jorg (German); " +
               "aai-giada (Italian); aai-donatien (French); aai-benicio, aai-nelson (Portuguese). " +
               `The full catalog, and the user's own cloned voices, are at ${VOICE_CATALOG}. ` +
@@ -240,6 +249,15 @@ export function registerCreateSpeech(server: McpServer): void {
                   "It may have been billed. Do not retry the same text; use shorter parts, or delivery \"file\"."
               );
             }
+            if (err instanceof AudioCutOffError) {
+              refuse(
+                "audio_cut_off",
+                (err.billedCharacters !== undefined
+                  ? `The speech was created and ${err.billedCharacters} characters were billed, but the audio was cut off before it arrived. `
+                  : "The speech service answered, but the audio was cut off before it arrived. It may have been billed. ") +
+                  "Do not retry the same text; use shorter parts, or delivery \"file\"."
+              );
+            }
             throw err;
           }
           if (speech.audio.byteLength === 0) {
@@ -285,7 +303,7 @@ export function registerCreateSpeech(server: McpServer): void {
 
         const token = await createTtsToken(apiKey, SPEECH_TOKEN_TTL_SECONDS, Math.min(TOKEN_DEADLINE_MS, budget));
         const outputFile = `speech-${randomBytes(4).toString("hex")}.${format}`;
-        const body = JSON.stringify(
+        const body = asciiJsonStringify(
           speechRequestBody({ text: args.text, voice_id: args.voice_id, language: args.language, format })
         );
         // No --fail-with-body: it needs curl 7.76+.

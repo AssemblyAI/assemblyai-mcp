@@ -1,4 +1,9 @@
 
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -426,6 +431,48 @@ async function run() {
     );
   });
 
+  await withClientServer(async (client) => {
+    for (const customPrompt of ["Extract dates from {{transcript}}.", "Summarize:\n{{  Transcript  }}"]) {
+      resetMock([jsonResponse(200, { choices: [{ message: { content: "ok" } }] })]);
+      await callTool(
+        client,
+        "summarize_transcript",
+        { transcript_id: "txn-ai", style: "custom", custom_prompt: customPrompt },
+        "k"
+      );
+      const body = JSON.parse(calls[0]?.body ?? "{}");
+      const content = body.messages?.[0]?.content ?? "";
+      const occurrences = (content.match(/\{\{ transcript \}\}/g) ?? []).length;
+      assert(
+        `14c. #164 normalizes ${JSON.stringify(customPrompt)} to {{ transcript }} without duplicating`,
+        occurrences === 1 && !/\{\{(?! transcript \}\})/i.test(content),
+        content
+      );
+    }
+  });
+
+  // 14b. summarize_transcript appends truncation notice when finish_reason is length
+  await withClientServer(async (client) => {
+    resetMock([
+      jsonResponse(200, {
+        choices: [
+          {
+            message: { content: "- point one\n- point two" },
+            finish_reason: "length",
+          },
+        ],
+      }),
+    ]);
+    const result = await callTool(client, "summarize_transcript", { transcript_id: "txn-ai" }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "14b. truncation notice appended when finish_reason is length",
+      text.includes("[Note: Summary truncated because output reached token limit]"),
+      text
+    );
+  });
+
+  // 15. summarize_transcript with style=custom but no custom_prompt → error, no gateway call
   await withClientServer(async (client) => {
     resetMock([]);
     const result = await callTool(
@@ -1353,6 +1400,33 @@ async function run() {
   });
 
   await withClientServer(async (client) => {
+    resetMock([
+      jsonResponse(200, {
+        id: "txn-sent-null",
+        status: "completed",
+        text: "hi",
+        audio_duration: 3,
+        sentiment_analysis_results: [
+          {
+            text: "great job",
+            start: 0,
+            end: null as unknown as number,
+            sentiment: "POSITIVE",
+            confidence: null,
+          },
+        ],
+      }),
+    ]);
+    const result = await callTool(client, "get_transcript", { transcript_id: "txn-sent-null" }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "41b. sentiment renders without throwing when confidence or timestamps are null",
+      result.isError !== true && text.includes("--- sentiment") && text.includes("[POSITIVE] 0:00–0:00: great job"),
+      text
+    );
+  });
+
+  await withClientServer(async (client) => {
     resetMock([jsonResponse(429, { error: "rate limit exceeded" })]);
     const result = await callTool(client, "summarize_transcript", { transcript_id: "txn-ai" }, "k");
     const text = (result.content?.[0]?.text ?? "").toLowerCase();
@@ -1468,10 +1542,58 @@ async function run() {
       String(res.structuredContent?.command ?? "").endsWith(`'${url}'`),
       String(res.structuredContent?.command)
     );
+    const command = String(res.structuredContent?.command ?? "");
+    const nextStep = String(res.structuredContent?.next_step ?? "");
+    assert(
+      "46. the curl command single-quotes the file path (#209)",
+      command.includes("--data-binary @'/path/to/file' "),
+      command
+    );
+    for (const [where, guidance] of [["text", text], ["next_step", nextStep]] as const) {
+      assert(
+        `46. ${where} says how to fill in a path with quotes or $ (#209)`,
+        guidance.includes("write each ' in the path as '\\''") && guidance.includes("not ~ or a variable such as $HOME") &&
+          guidance.includes("In PowerShell, always put single quotes") && guidance.includes("double each single quote") &&
+          guidance.includes("use PowerShell if the path has a %"),
+        guidance
+      );
+    }
+    if (process.platform !== "win32") {
+      const dir = mkdtempSync(join(tmpdir(), "upload-quoting-"));
+      const names = [
+        "plain.mp3", "two words.mp3", "call $5M review.mp3", "memo $(touch PWNED).mp3", "tick `touch PWNED`.mp3",
+        "Sam's call.mp3", "'; touch PWNED; '.mp3", 'say "hi".mp3', "back\\slash.mp3", "bang!.mp3", "\u2018curly\u2019.mp3",
+      ];
+      for (const shell of ["sh", "bash"]) {
+        for (const name of names) {
+          const path = `${dir}/${name}`;
+          const filled = command.replace("/path/to/file", () => path.replaceAll("'", "'\\''"));
+          rmSync(`${dir}/PWNED`, { force: true });
+          const run = spawnSync(
+            shell,
+            ["-c", `curl() { for a; do case "$a" in @*) printf %s "\${a#@}";; esac; done; }\n${filled}`],
+            { cwd: dir, encoding: "utf8" }
+          );
+          assert(
+            `46. ${shell}: the command reads exactly the file named ${JSON.stringify(name)} and runs nothing else (#209)`,
+            run.status === 0 && run.stdout === path && !existsSync(`${dir}/PWNED`),
+            JSON.stringify({ status: run.status, stdout: run.stdout, stderr: run.stderr })
+          );
+        }
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
     assert(
       "46. the curl command works on curl < 7.76 (no --fail-with-body)",
       !String(res.structuredContent?.command ?? "").includes("--fail-with-body"),
       String(res.structuredContent?.command)
+    );
+    assert(
+      "46. windows_command uses curl.exe, double quotes, and windows path",
+      String(res.structuredContent?.windows_command ?? "").startsWith("curl.exe") &&
+        String(res.structuredContent?.windows_command ?? "").endsWith(`"${url}"`) &&
+        String(res.structuredContent?.windows_command ?? "").includes(`--data-binary "@C:\\path\\to\\file"`),
+      String(res.structuredContent?.windows_command)
     );
   });
 
@@ -1516,7 +1638,11 @@ async function run() {
 
     resetMock([]);
     const empty = await POST(new Request("https://mcp.assemblyai.com/upload/x", { method: "POST" }), ctx(uploadToken));
+    const emptyError = ((await empty.clone().json().catch(() => ({}))) as { error?: string }).error ?? "";
     assert("48. an empty body answers 400 without calling AssemblyAI", empty.status === 400 && calls.length === 0, String(empty.status));
+    assert("48. the empty-body error gives the Windows command too", emptyError.includes('curl.exe --data-binary "@C:\\path\\to\\file"'), emptyError);
+    assert("48. the empty-body error single-quotes the file path (#209)", emptyError.includes("curl --data-binary @'/path/to/file'"), emptyError);
+    assert("48. the empty-body error gives PowerShell a single-quoted path (#209)", emptyError.includes("curl.exe --data-binary '@C:\\path\\to\\file'"), emptyError);
 
     resetMock([jsonResponse(401, { error: "Invalid API key" })]);
     const rejected = await POST(new Request("https://mcp.assemblyai.com/upload/x", { method: "POST", body }), ctx(uploadToken));
@@ -1936,6 +2062,7 @@ async function run() {
     }
     for (const [label, variant] of [
       ["trailing-dot host", "https://mcp.assemblyai.com./upload/tok-SECRET-abc123"],
+      ["several-trailing-dots host", "https://mcp.assemblyai.com.../upload/tok-SECRET-abc123"],
       ["doubled leading slash", "https://mcp.assemblyai.com//upload/tok-SECRET-abc123"],
       ["empty path segment", "https://mcp.assemblyai.com/upload//tok-SECRET-abc123"],
       ["uppercase path", "https://mcp.assemblyai.com/UPLOAD/tok-SECRET-abc123"],
@@ -1994,6 +2121,94 @@ async function run() {
         calls.length === 0 &&
         !(viaFileLookalike.content?.[0]?.text ?? "").includes("tok-SECRET"),
       `isError=${viaFileLookalike.isError} calls=${calls.length}`
+    );
+    // Trimming trailing dots must stay linear on a long run that does not end the hostname (issue #203).
+    resetMock([jsonResponse(200, { id: "txn-dots", status: "queued" })]);
+    const dotsStart = Date.now();
+    const manyDots = await callTool(
+      client,
+      "submit_transcript",
+      { audio_url: `https://${".".repeat(160_000)}a/x.mp3` },
+      "k"
+    );
+    const dotsMs = Date.now() - dotsStart;
+    assert(
+      "55. a hostname holding 160,000 dots is checked in under a second",
+      manyDots.isError !== true && calls.length === 1 && dotsMs < 1000,
+      `isError=${manyDots.isError} calls=${calls.length} elapsedMs=${dotsMs}`
+    );
+
+    // Issue #215: webhook_url gets the same upload-link guard as audio_url.
+    const webhookLines: string[] = [];
+    console.log = (line: string) => webhookLines.push(line);
+    let viaWebhook;
+    try {
+      resetMock([]);
+      viaWebhook = await callTool(
+        client,
+        "submit_transcript",
+        { audio_url: "https://assembly.ai/wildfires.mp3", webhook_url: link },
+        "k"
+      );
+    } finally {
+      console.log = originalLog;
+    }
+    const webhookText = viaWebhook.content?.[0]?.text ?? "";
+    assert(
+      "55b. the upload link in webhook_url is refused without calling AssemblyAI",
+      viaWebhook.isError === true && calls.length === 0 && webhookText.includes("webhook_url"),
+      JSON.stringify(viaWebhook)
+    );
+    assert("55b. the webhook_url refusal does not echo the token", !webhookText.includes("tok-SECRET"), webhookText);
+    assert(
+      "55b. the webhook_url refusal is logged as reason upload_link, without the link",
+      webhookLines.some((l) => l.includes('"event":"bad_webhook_url"') && l.includes('"reason":"upload_link"')) &&
+        !webhookLines.join("\n").includes("tok-SECRET"),
+      webhookLines.join("\n")
+    );
+    for (const [label, variant] of [
+      ["trailing-dot host", "https://mcp.assemblyai.com./upload/tok-SECRET-abc123"],
+      ["encoded slash", "https://mcp.assemblyai.com/upload%2Ftok-SECRET-abc123"],
+      ["fullwidth solidus", "https://mcp.assemblyai.com/upload\uFF0Ftok-SECRET-abc123"],
+    ]) {
+      resetMock([]);
+      const res = await callTool(
+        client,
+        "submit_transcript",
+        { audio_url: "https://assembly.ai/wildfires.mp3", webhook_url: variant },
+        "k"
+      );
+      assert(
+        `55b. the ${label} variant of the upload link in webhook_url is refused`,
+        res.isError === true && calls.length === 0 && !(res.content?.[0]?.text ?? "").includes("tok-SECRET"),
+        `isError=${res.isError} calls=${calls.length}`
+      );
+    }
+    resetMock([]);
+    const notHttp = await callTool(
+      client,
+      "submit_transcript",
+      { audio_url: "https://assembly.ai/wildfires.mp3", webhook_url: "ftp://example.com/hook" },
+      "k"
+    );
+    assert(
+      "55b. a webhook_url that is not http(s) is refused without calling AssemblyAI",
+      notHttp.isError === true && calls.length === 0 && (notHttp.content?.[0]?.text ?? "").includes("webhook_url"),
+      JSON.stringify(notHttp)
+    );
+    resetMock([jsonResponse(200, { id: "txn-hook", status: "queued" })]);
+    const otherHostHook = await callTool(
+      client,
+      "submit_transcript",
+      { audio_url: "https://assembly.ai/wildfires.mp3", webhook_url: "https://example.com/upload/hook" },
+      "k"
+    );
+    assert(
+      "55b. another host's /upload/ webhook_url is still sent",
+      otherHostHook.isError !== true &&
+        calls.length === 1 &&
+        JSON.parse(calls[0]?.body ?? "{}").webhook_url === "https://example.com/upload/hook",
+      JSON.stringify(otherHostHook)
     );
   });
 
@@ -2136,6 +2351,151 @@ async function run() {
       "57. a non-JSON body just under the limit is still passed on, unparsed",
       atLimitNonJson.status === 200 && reached === 7
     );
+
+    const logLines: string[] = [];
+    const origLog = console.log;
+    let abortedJson: Response;
+    let abortedNonJson: Response;
+    console.log = (line: string) => logLines.push(line);
+    try {
+      const abortedJsonStream = new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(new TextEncoder().encode('{"jsonrpc":"2.0"'));
+        },
+        pull(c) {
+          c.error(new DOMException("The user aborted a request.", "AbortError"));
+        },
+      });
+      abortedJson = await checked(
+        new Request("http://localhost/mcp", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: abortedJsonStream,
+          duplex: "half",
+        } as RequestInit)
+      );
+
+      const abortedNonJsonStream = new ReadableStream<Uint8Array>({
+        pull() {
+          throw new TypeError("terminated");
+        },
+      });
+      abortedNonJson = await checked(
+        new Request("http://localhost/mcp", {
+          method: "POST",
+          headers: { "content-type": "text/plain" },
+          body: abortedNonJsonStream,
+          duplex: "half",
+        } as RequestInit)
+      );
+    } finally {
+      console.log = origLog;
+    }
+    const abortedJsonBody = await abortedJson.json();
+    assert(
+      "57. an aborted client stream answers 400 with JSON-RPC error -32700 (#159)",
+      abortedJson.status === 400 &&
+        abortedJsonBody?.error?.code === -32700 &&
+        abortedJsonBody?.id === null &&
+        reached === 7,
+      JSON.stringify({ status: abortedJson.status, body: abortedJsonBody, reached })
+    );
+    assert(
+      "57. an aborted non-JSON client stream also answers 400 (#159)",
+      abortedNonJson.status === 400 && reached === 7,
+      `status=${abortedNonJson.status}`
+    );
+    const parsedLogs = logLines.map((l) => JSON.parse(l));
+    assert(
+      "57. aborted streams log mcp_read_error without echoing request payload",
+      parsedLogs.length === 2 &&
+        parsedLogs.every((e) => e.event === "mcp_read_error" && e.level === "error") &&
+        !logLines.some((l) => l.includes("jsonrpc")),
+      JSON.stringify(logLines)
+    );
+    // Issue #188: req.json(), which mcp-handler reads the body with, ignores
+    // one leading UTF-8 BOM, so the guard must not refuse that body.
+    const parsedByHandler: unknown[] = [];
+    const parsing = withJsonBodyCheck(async (req) => {
+      parsedByHandler.push(await req.json());
+      return new Response("ok");
+    });
+    const initialize = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "bom", version: "1" } },
+    });
+    const withBom = await parsing(post("\uFEFF" + initialize));
+    assert(
+      "57. a JSON body with a leading UTF-8 BOM (#188) is passed on, and the handler parses it",
+      withBom.status === 200 && parsedByHandler.length === 1 &&
+        (parsedByHandler[0] as { method?: string })?.method === "initialize",
+      `status=${withBom.status} parsed=${JSON.stringify(parsedByHandler)}`
+    );
+    const refusedBeforeHandler = async (body: string) => {
+      const before = parsedByHandler.length;
+      const res = await parsing(post(body));
+      return res.status === 400 && (await res.json())?.error?.code === -32700 && parsedByHandler.length === before;
+    };
+    assert("57. a BOM followed by invalid JSON still gets 400 with -32700", await refusedBeforeHandler("\uFEFFnot json"));
+    assert(
+      "57. only one leading BOM is ignored, as req.json() does: two get 400",
+      await refusedBeforeHandler("\uFEFF\uFEFF" + initialize)
+    );
+    assert(
+      "57. a BOM does not skip the depth limit",
+      await refusedBeforeHandler("\uFEFF" + "[".repeat(MAX_JSON_DEPTH + 1) + "]".repeat(MAX_JSON_DEPTH + 1))
+    );
+  }
+
+  {
+    let reached = 0;
+    const checked = withJsonBodyCheck(async () => { reached++; return new Response("ok"); });
+    const send = (body: unknown) =>
+      checked(
+        new Request("http://localhost/mcp", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        })
+      );
+    const ping = (id: number | string) => ({ jsonrpc: "2.0", id, method: "ping" });
+    const cancel = (requestId: number | string) => ({
+      jsonrpc: "2.0",
+      method: "notifications/cancelled",
+      params: { requestId },
+    });
+
+    const refused: Array<[string, unknown]> = [
+      ["after the request", [ping(1), cancel(1)]],
+      ["before the request", [cancel(1), ping(1)]],
+      ["with a string id", [ping("a"), cancel("a")]],
+      ["among other requests", [ping(1), ping(2), cancel(2)]],
+    ];
+    for (const [label, body] of refused) {
+      const res = await send(body);
+      const text = await res.text();
+      assert(
+        `#204 a batch cancelling its own request ${label} gets 400 -32600, not passed to the handler`,
+        res.status === 400 && text.includes('"code":-32600') && reached === 0,
+        `status=${res.status} reached=${reached} body=${text}`
+      );
+    }
+
+    const passedOn: Array<[string, unknown]> = [
+      ["a lone cancellation", cancel(1)],
+      ["a batch of requests", [ping(1), ping(2)]],
+      ["a batch cancelling another id", [ping(1), cancel(2)]],
+      ["a cancellation whose id differs only in type", [ping(1), cancel("1")]],
+      ["a client response beside a cancellation of its id", [{ jsonrpc: "2.0", id: 1, result: {} }, cancel(1)]],
+      ["a batch of malformed entries", [null, 5, "x", [], { method: "notifications/cancelled", params: null }]],
+    ];
+    for (const [label, body] of passedOn) {
+      const before = reached;
+      const res = await send(body);
+      assert(`#204 ${label} is passed on`, res.status === 200 && reached === before + 1, `status=${res.status}`);
+    }
   }
 
   {
@@ -2202,7 +2562,7 @@ async function run() {
     );
     assert(
       "60. the guidance says what to do on \"Bad request\"",
-      text.includes('"Bad request"') && text.includes("Content-Type"),
+      text.includes('"Bad request"') && text.includes("Content-Type") && text.includes("double quotes in windows_command"),
       text
     );
   });
@@ -2604,6 +2964,77 @@ async function run() {
         `65. style=custom with custom_prompt=${JSON.stringify(blank)} errors before calling the gateway`,
         result.isError === true && calls.length === 0,
         `isError=${result.isError} calls=${calls.length}`
+      );
+    });
+  }
+
+  // 66. redacted_audio_url null or empty string is treated as pending, not silently dropped
+  for (const redactedAudioUrl of [null, ""]) {
+    await withClientServer(async (client) => {
+      resetMock([
+        jsonResponse(200, { id: "txn-redacted-null", status: "completed", text: "hi", redact_pii_audio: true }),
+        jsonResponse(200, { status: "processing", redacted_audio_url: redactedAudioUrl }),
+      ]);
+      const result = await callTool(client, "get_transcript", { transcript_id: "txn-redacted-null" }, "k");
+      const text = result.content?.[0]?.text ?? "";
+      assert(
+        `66. redacted_audio_url=${JSON.stringify(redactedAudioUrl)} reports redacted_audio_pending and next_step`,
+        result.isError !== true &&
+          result.structuredContent?.redacted_audio_pending === true &&
+          result.structuredContent?.redacted_audio_url === undefined &&
+          typeof result.structuredContent?.next_step === "string" &&
+          text.includes("redacted audio not ready yet"),
+        `structured=${JSON.stringify(result.structuredContent)} text=${text}`
+      );
+    });
+  }
+
+  // 66. isOwnUploadLink blocks upload links on other PUBLIC_HOSTS, Vercel, and loopback hosts
+  {
+    const prevPublic = process.env.PUBLIC_HOSTS;
+    const prevVercel = process.env.VERCEL_URL;
+    process.env.PUBLIC_HOSTS = "custom-mcp.example.com";
+    process.env.VERCEL_URL = "preview-123.vercel.app";
+    try {
+      await withClientServer(async (client) => {
+        for (const uploadUrl of [
+          "https://custom-mcp.example.com/upload/tok123",
+          "https://preview-123.vercel.app/upload/tok123",
+          "http://127.0.0.1:3000/upload/tok123",
+        ]) {
+          resetMock([]);
+          const res = await callTool(client, "submit_transcript", { audio_url: uploadUrl }, "k");
+          const text = res.content?.[0]?.text ?? "";
+          assert(
+            `66. upload link on ${new URL(uploadUrl).host} is refused before calling AssemblyAI`,
+            res.isError === true && text.includes("create_upload_url") && calls.length === 0,
+            `isError=${res.isError} calls=${calls.length} text=${text}`
+          );
+        }
+      });
+    } finally {
+      if (prevPublic === undefined) delete process.env.PUBLIC_HOSTS;
+      else process.env.PUBLIC_HOSTS = prevPublic;
+      if (prevVercel === undefined) delete process.env.VERCEL_URL;
+      else process.env.VERCEL_URL = prevVercel;
+    }
+  }
+
+  // 66. structuredContent.style says "custom" whenever custom_prompt replaced the style prompt (issue #217)
+  for (const [label, args, expected] of [
+    ["only custom_prompt", { custom_prompt: "List every price." }, "custom"],
+    ["style=headline with custom_prompt", { style: "headline", custom_prompt: "List every price." }, "custom"],
+    ["style=custom with custom_prompt", { style: "custom", custom_prompt: "List every price." }, "custom"],
+    ["style=headline with a blank custom_prompt", { style: "headline", custom_prompt: "   " }, "headline"],
+    ["no style and no custom_prompt", {}, "bullets"],
+  ] as const) {
+    await withClientServer(async (client) => {
+      resetMock([jsonResponse(200, { choices: [{ message: { content: "- $40" } }] })]);
+      const result = await callTool(client, "summarize_transcript", { transcript_id: "txn-ai", ...args }, "k");
+      assert(
+        `66. ${label} reports style "${expected}"`,
+        !result.isError && result.structuredContent?.style === expected,
+        JSON.stringify(result.structuredContent)
       );
     });
   }

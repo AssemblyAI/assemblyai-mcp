@@ -3,7 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { submitTranscript } from "../assemblyai";
 import { log, keyHash } from "../log";
-import { publicOrigin } from "../origin";
+import { allowedHostnames, LOCAL_HOSTNAMES, publicOrigin } from "../origin";
 import { speechUnderstandingSchema } from "../speech-understanding-schema";
 import { handleToolError, requireApiKey } from "../tool-errors";
 import { uploadsConfigured } from "../upload-token";
@@ -68,6 +68,7 @@ function validateAudioUrl(audioUrl: string): void {
 }
 
 const UPLOAD_LINK_PATH = /^\/upload\/[^/]+\/?$/i;
+const TRAILING_DOTS = /(?<!\.)\.+$/;
 /** Division slash, fraction slash, big solidus and big reverse solidus. */
 const SLASH_LOOKALIKES = /[\u2044\u2215\u29F8\u29F9]/g;
 
@@ -106,10 +107,10 @@ function routedPath(rawPath: string): string | undefined {
 function isOwnUploadLink(audioUrl: string, ownHosts: ReadonlySet<string>): boolean {
   try {
     const parsed = new URL(audioUrl);
-    const hostname = parsed.hostname.replace(/\.+$/, "").toLowerCase();
+    const hostname = parsed.hostname.replace(TRAILING_DOTS, "").toLowerCase();
     let ours = false;
     for (const own of ownHosts) {
-      if (hostname === own.replace(/:\d+$/, "").replace(/\.+$/, "")) ours = true;
+      if (hostname === own.replace(/:\d+$/, "").replace(TRAILING_DOTS, "")) ours = true;
     }
     if (!ours) return false;
     const path = routedPath(parsed.pathname);
@@ -131,7 +132,7 @@ function header(headers: Headers, name: string): string | undefined {
 
 function ownHostsOf(headers: Headers): Set<string> {
   const requestHost = new URL(publicOrigin(header(headers, "x-forwarded-host"), header(headers, "host"))).host;
-  return new Set(["mcp.assemblyai.com", requestHost.toLowerCase()]);
+  return new Set([...allowedHostnames(), ...LOCAL_HOSTNAMES, requestHost.toLowerCase()]);
 }
 
 function pickAudioUrl(
@@ -516,6 +517,31 @@ export function registerSubmitTranscript(server: McpServer): void {
           reason: err instanceof AudioSourceError ? err.reason : "unknown",
         });
         throw err;
+      }
+
+      if (args.webhook_url) {
+        const reason = !isHttpUrl(args.webhook_url)
+          ? "bad_url"
+          : isOwnUploadLink(args.webhook_url, ownHostsOf(extra.requestInfo?.headers))
+            ? "upload_link"
+            : undefined;
+        if (reason) {
+          log({
+            event: "bad_webhook_url",
+            tool: "submit_transcript",
+            keyHash: keyHash(apiKey),
+            latencyMs: Date.now() - start,
+            status: "error",
+            reason,
+          });
+          throw new Error(
+            reason === "bad_url"
+              ? "webhook_url must be an http:// or https:// URL."
+              : "webhook_url is the upload link from create_upload_url, not a webhook receiver: it uploads " +
+                  "into the user's account. Leave webhook_url out and poll get_transcript, or pass the " +
+                  "user's own webhook URL."
+          );
+        }
       }
 
       try {

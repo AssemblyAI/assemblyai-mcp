@@ -1,5 +1,7 @@
 /** AssemblyAI expects the raw API key in `Authorization`, with no `Bearer ` prefix. */
 
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import type {
   SpeechUnderstandingResponse,
   ContentSafetyLabels,
@@ -112,7 +114,7 @@ export interface TranscriptRecord {
   sentiment_analysis_results?: Array<{
     text: string;
     sentiment: string;
-    confidence: number;
+    confidence?: number | null;
     start: number;
     end: number;
     speaker: string | null;
@@ -214,27 +216,53 @@ export async function deleteTranscript(
   );
 }
 
-const UPLOAD_TIMEOUT_MS = 50_000;
+export const UPLOAD_TIMEOUT_MS = 50_000;
+
+/** Below this much time left, do not start an attempt or retry: it could not finish. */
+const MIN_ATTEMPT_MS = 1_000;
 
 /** Not retried: the body is a one-shot upload, and a retry after a slow success stores the file twice. */
 export async function uploadFile(
   apiKey: string,
-  data: ArrayBuffer
+  data: ArrayBuffer,
+  timeoutMs: number = UPLOAD_TIMEOUT_MS
 ): Promise<{ upload_url: string }> {
-  const response = await fetch(`${DEFAULT_BASE_URL}/v2/upload`, {
-    method: "POST",
-    headers: { Authorization: apiKey, "Content-Type": "application/octet-stream" },
-    body: data,
-    signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
-  });
-  if (!response.ok) {
-    throw await errorFromResponse(response);
+  if (!(timeoutMs >= MIN_ATTEMPT_MS)) {
+    throw new AssemblyAIError(
+      "Not enough time left in this request to upload the file to AssemblyAI. Try again.",
+      504
+    );
   }
-  return (await response.json()) as { upload_url: string };
+  const signal = AbortSignal.timeout(timeoutMs);
+  let response: Response;
+  let body: unknown;
+  try {
+    response = await fetch(`${DEFAULT_BASE_URL}/v2/upload`, {
+      method: "POST",
+      headers: { Authorization: apiKey, "Content-Type": "application/octet-stream" },
+      body: data,
+      signal,
+    });
+    if (!response.ok) {
+      throw await errorFromResponse(response);
+    }
+    body = await response.json();
+  } catch (err) {
+    if (err instanceof AssemblyAIError) throw err;
+    if (signal.aborted || (err instanceof Error && err.name === "TimeoutError")) {
+      throw new AssemblyAIError(
+        `AssemblyAI upload did not finish within ${Math.round(timeoutMs / 1000)} s. Try again shortly.`,
+        504
+      );
+    }
+    throw err;
+  }
+  const uploadUrl = (body as { upload_url?: unknown } | null)?.upload_url;
+  if (typeof uploadUrl !== "string" || uploadUrl.length === 0) {
+    throw new AssemblyAIError("AssemblyAI upload returned no upload_url.", 502);
+  }
+  return { upload_url: uploadUrl };
 }
-
-/** Below this much time left, do not start an attempt or retry: it could not finish. */
-const MIN_ATTEMPT_MS = 1_000;
 
 function timeoutError(method: "GET" | "POST" | "DELETE", timeoutMs: number): AssemblyAIError {
   return new AssemblyAIError(
@@ -253,14 +281,15 @@ function timeoutError(method: "GET" | "POST" | "DELETE", timeoutMs: number): Ass
  * no retry: the deadline is spent. There is no backoff after the last attempt
  * or when it would leave less than MIN_ATTEMPT_MS for the next attempt.
  */
-export async function requestWithRetry<T>(
+async function attemptRequest<T>(
   apiKey: string,
   method: "GET" | "POST" | "DELETE",
   path: string,
   body?: unknown,
   retries = 3,
   baseUrl: string = DEFAULT_BASE_URL,
-  timeoutMs: number = remainingMs() - RETURN_RESERVE_MS
+  timeoutMs: number = remainingMs() - RETURN_RESERVE_MS,
+  onStatus?: (status: number) => void
 ): Promise<T> {
   if (!(timeoutMs >= MIN_ATTEMPT_MS)) {
     throw new AssemblyAIError(
@@ -292,12 +321,20 @@ export async function requestWithRetry<T>(
         body: body ? JSON.stringify(body) : undefined,
         signal,
       });
+      onStatus?.(response.status);
       // fetch resolves at the headers, so a dropped connection can still fail while the body is read.
-      text = await response.text();
+      text = response.status >= 400 ? await readErrorText(response) : await response.text();
     } catch (err) {
       if (signal.aborted) throw timeoutError(method, timeoutMs);
       if (response && response.status >= 400 && response.status < 500) {
         throw new AssemblyAIError(`HTTP ${response.status}: failed to read AssemblyAI error response: ${String(err)}`, 502);
+      }
+      if (response?.ok && method !== "GET") {
+        throw new AssemblyAIError(
+          `AssemblyAI accepted the request (HTTP ${response.status}), but the response was cut off: ${String(err)}. ` +
+            "The request may still have gone through, so repeating it could run it twice.",
+          502
+        );
       }
       lastError = err;
       continue;
@@ -318,8 +355,100 @@ export async function requestWithRetry<T>(
   );
 }
 
+export const MAX_ERROR_BODY_BYTES = 16384;
+
+export async function readErrorText(response: Response, maxBytes = MAX_ERROR_BODY_BYTES): Promise<string> {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      const keep = Math.max(0, maxBytes - (total - value.byteLength));
+      if (keep > 0) chunks.push(value.slice(0, keep));
+      // Cancelling one tee branch can wait for its unread sibling indefinitely.
+      void reader.cancel().catch(() => {});
+      total = maxBytes;
+      break;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks, total).toString("utf8");
+}
+
+interface KeyProbe {
+  result: Promise<boolean>;
+  rejected?: boolean;
+}
+
+const requestKeyProbes = new AsyncLocalStorage<Map<string, KeyProbe>>();
+const MAX_KEY_PROBE_WAIT_MS = 250;
+
+export function withRequestKeyProbes<Req, Res>(
+  handler: (req: Req) => Promise<Res>
+): (req: Req) => Promise<Res> {
+  return (req) => requestKeyProbes.run(new Map(), () => handler(req));
+}
+
+async function probeRejected(probe: KeyProbe, timeoutMs: number): Promise<boolean> {
+  if (probe.rejected !== undefined) return probe.rejected;
+  if (timeoutMs <= 0) return false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      probe.result,
+      new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), timeoutMs); }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+export async function requestWithRetry<T>(
+  apiKey: string,
+  method: "GET" | "POST" | "DELETE",
+  path: string,
+  body?: unknown,
+  retries = 3,
+  baseUrl: string = DEFAULT_BASE_URL,
+  timeoutMs?: number
+): Promise<T> {
+  const probes = requestKeyProbes.getStore();
+  if (!probes) return attemptRequest<T>(apiKey, method, path, body, retries, baseUrl, timeoutMs);
+
+  const existing = probes.get(apiKey);
+  if (existing) {
+    const spareMs = (timeoutMs ?? remainingMs() - RETURN_RESERVE_MS) - MIN_ATTEMPT_MS;
+    if (await probeRejected(existing, Math.min(MAX_KEY_PROBE_WAIT_MS, spareMs))) {
+      throw new AssemblyAIError("AssemblyAI rejected the API key (401).", 401);
+    }
+    return attemptRequest<T>(apiKey, method, path, body, retries, baseUrl, timeoutMs);
+  }
+
+  let resolve!: (rejected: boolean) => void;
+  const probe: KeyProbe = { result: new Promise<boolean>(r => { resolve = r; }) };
+  probes.set(apiKey, probe);
+  const settle = (rejected: boolean) => {
+    if (probe.rejected !== undefined) return;
+    probe.rejected = rejected;
+    resolve(rejected);
+  };
+  try {
+    const result = await attemptRequest<T>(apiKey, method, path, body, retries, baseUrl, timeoutMs,
+      status => settle(status === 401));
+    settle(false);
+    return result;
+  } catch (error) {
+    settle(error instanceof AssemblyAIError && error.status === 401);
+    throw error;
+  }
+}
+
 async function errorFromResponse(response: Response): Promise<AssemblyAIError> {
-  const text = await response.text();
+  const text = await readErrorText(response);
   return errorFromText(response.status, text);
 }
 

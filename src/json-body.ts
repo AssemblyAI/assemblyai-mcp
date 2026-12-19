@@ -1,3 +1,5 @@
+import { logError } from "./log";
+
 /** The MCP SDK's own body limit: it answers 413 above this. */
 export const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
@@ -54,6 +56,28 @@ function exceedsJsonDepth(text: string, limit: number): boolean {
   return false;
 }
 
+const selfCancelling = () =>
+  rpcError(400, -32600, "Invalid Request: a batch cannot cancel one of its own requests.");
+
+interface BatchEntry {
+  id?: unknown;
+  method?: unknown;
+  params?: { requestId?: unknown } | null;
+}
+
+// The MCP SDK never answers a cancelled request, so the batch's response stream would stay open and held in memory.
+function cancelsOwnRequest(body: unknown): boolean {
+  if (!Array.isArray(body)) return false;
+  const entries = body as Array<BatchEntry | null>;
+  const requestIds = new Set<unknown>();
+  for (const entry of entries) {
+    if (typeof entry?.method === "string" && entry.id !== undefined) requestIds.add(entry.id);
+  }
+  return entries.some(
+    (entry) => entry?.method === "notifications/cancelled" && requestIds.has(entry.params?.requestId),
+  );
+}
+
 /**
  * Reads a request body, stopping as soon as it's bigger than MAX_BODY_BYTES.
  * Returns the raw bytes: the body only needs UTF-8 decoding when it's
@@ -94,18 +118,29 @@ export function withJsonBodyCheck(
   handler: (req: Request) => Promise<Response>,
 ): (req: Request) => Promise<Response> {
   return async (req) => {
+    // mcp-handler never answers HEAD, which Next.js sends to the GET export.
+    if (req.method === "HEAD") return new Response(null, { status: 405, headers: { Allow: "POST, OPTIONS" } });
     if (req.method !== "POST") return handler(req);
-    const bytes = await readCappedBytes(req.clone());
+    let bytes: Buffer | undefined;
+    try {
+      bytes = await readCappedBytes(req.clone());
+    } catch (err) {
+      logError({ event: "mcp_read_error", status: "error" }, err);
+      return rpcError(400, -32700, "Parse error: the request body stream was interrupted or aborted.");
+    }
     if (bytes === undefined) return tooLarge();
     const contentType = req.headers.get("content-type") ?? "";
     if (contentType.includes("application/json")) {
-      const text = bytes.toString("utf8");
+      // req.json(), which mcp-handler reads the body with, ignores one leading UTF-8 BOM.
+      const text = bytes.toString("utf8").replace(/^\uFEFF/, "");
       if (exceedsJsonDepth(text, MAX_JSON_DEPTH)) return tooDeep();
+      let body: unknown;
       try {
-        JSON.parse(text);
+        body = JSON.parse(text);
       } catch {
         return rpcError(400, -32700, "Parse error: the request body is not valid JSON.");
       }
+      if (cancelsOwnRequest(body)) return selfCancelling();
     }
     return handler(req);
   };
