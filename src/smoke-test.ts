@@ -3039,6 +3039,57 @@ async function run() {
     });
   }
 
+  // 67. 2xx responses that aren't valid records (issue #239)
+  await withClientServer(async (client) => {
+    resetMock([new Response("<html>proxy</html>", { status: 200 })]);
+    const htmlSubmit = await callTool(client, "submit_transcript", { audio_url: "https://example.com/a.mp3" }, "k");
+    const htmlText = htmlSubmit.content?.[0]?.text ?? "";
+    assert(
+      "67. submit_transcript 200 HTML warns it may have gone through instead of raw SyntaxError",
+      htmlSubmit.isError === true &&
+        htmlText.includes("may still have gone through") &&
+        !htmlText.includes("Unexpected token"),
+      htmlText
+    );
+
+    resetMock([jsonResponse(200, {})]);
+    const emptySubmit = await callTool(client, "submit_transcript", { audio_url: "https://example.com/a.mp3" }, "k");
+    const emptySubmitText = emptySubmit.content?.[0]?.text ?? "";
+    assert(
+      "67. submit_transcript 200 {} is an error, never transcript_id=undefined",
+      emptySubmit.isError === true &&
+        emptySubmitText.includes("may still have gone through") &&
+        !emptySubmitText.includes("transcript_id=undefined"),
+      emptySubmitText
+    );
+
+    resetMock([new Response("<html>deleted</html>", { status: 200 })]);
+    const nonJsonDelete = await callTool(client, "delete_transcript", { transcript_id: "txn-del" }, "k");
+    assert(
+      "67. delete_transcript treats any 2xx non-JSON body as deleted",
+      nonJsonDelete.isError !== true && nonJsonDelete.structuredContent?.deleted === true,
+      JSON.stringify(nonJsonDelete)
+    );
+
+    resetMock([new Response("", { status: 200 })]);
+    const emptyGet = await callTool(client, "get_transcript", { transcript_id: "txn-1" }, "k");
+    const emptyGetText = emptyGet.content?.[0]?.text ?? "";
+    assert(
+      "67. get_transcript 200 empty body returns clean error instead of Unexpected end of JSON input",
+      emptyGet.isError === true && !emptyGetText.includes("Unexpected end of JSON input"),
+      emptyGetText
+    );
+
+    resetMock([jsonResponse(200, null)]);
+    const nullGet = await callTool(client, "get_transcript", { transcript_id: "txn-1" }, "k");
+    const nullGetText = nullGet.content?.[0]?.text ?? "";
+    assert(
+      "67. get_transcript 200 null returns clean error instead of TypeError",
+      nullGet.isError === true && !nullGetText.includes("Cannot read properties of null"),
+      nullGetText
+    );
+  });
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);

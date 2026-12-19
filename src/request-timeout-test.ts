@@ -228,8 +228,8 @@ async function run() {
       isError(result.error, 404) && count(missing) === 1, detail(result.error, result.ms, missing));
     const invalid = "/v2/transcript/invalid-json";
     result = await timedError(() => requestWithRetry(KEY, "GET", invalid));
-    assert("10. invalid successful JSON propagates SyntaxError",
-      result.error instanceof SyntaxError && !(result.error instanceof AssemblyAIError) && count(invalid) === 1,
+    assert("10. invalid successful JSON fails with 502 without retry",
+      isError(result.error, 502, "invalid JSON") && count(invalid) === 1,
       detail(result.error, result.ms, invalid));
     const broken = "/v2/transcript/broken-body";
     result = await timedError(() => requestWithRetry(KEY, "GET", broken));

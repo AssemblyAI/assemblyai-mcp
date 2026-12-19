@@ -163,7 +163,15 @@ export async function submitTranscript(
     if (value !== undefined) payload[key] = value;
   }
   // retries=1: POST /v2/transcript is billable and non-idempotent; a retry on 5xx could double-charge.
-  return requestWithRetry<TranscriptRecord>(apiKey, "POST", "/v2/transcript", payload, 1);
+  const record = await requestWithRetry<TranscriptRecord>(apiKey, "POST", "/v2/transcript", payload, 1);
+  if (!isRecord(record) || typeof record.id !== "string" || record.id.length === 0) {
+    throw new AssemblyAIError(
+      "AssemblyAI accepted the request, but did not return a transcript id. " +
+        "The request may still have gone through, so repeating it could run it twice.",
+      502
+    );
+  }
+  return record;
 }
 
 function transcriptPath(transcriptId: string): string {
@@ -177,11 +185,15 @@ export async function getTranscript(
   apiKey: string,
   transcriptId: string
 ): Promise<TranscriptRecord> {
-  return requestWithRetry<TranscriptRecord>(
+  const record = await requestWithRetry<TranscriptRecord>(
     apiKey,
     "GET",
     transcriptPath(transcriptId)
   );
+  if (!isRecord(record) || typeof record.status !== "string") {
+    throw new AssemblyAIError("AssemblyAI returned an invalid transcript record.", 502);
+  }
+  return record;
 }
 
 interface RedactedAudioResponse {
@@ -205,14 +217,17 @@ export async function getRedactedAudio(
 export async function deleteTranscript(
   apiKey: string,
   transcriptId: string
-): Promise<TranscriptRecord> {
+): Promise<void> {
   // retries=1: a retried DELETE after a slow success 404s and reports a successful deletion as a failure.
-  return requestWithRetry<TranscriptRecord>(
+  await requestWithRetry<void>(
     apiKey,
     "DELETE",
     transcriptPath(transcriptId),
     undefined,
-    1
+    1,
+    DEFAULT_BASE_URL,
+    undefined,
+    true
   );
 }
 
@@ -289,7 +304,8 @@ async function attemptRequest<T>(
   retries = 3,
   baseUrl: string = DEFAULT_BASE_URL,
   timeoutMs: number = remainingMs() - RETURN_RESERVE_MS,
-  onStatus?: (status: number) => void
+  onStatus?: (status: number) => void,
+  allowNonJsonSuccess = false
 ): Promise<T> {
   if (!(timeoutMs >= MIN_ATTEMPT_MS)) {
     throw new AssemblyAIError(
@@ -345,7 +361,22 @@ async function attemptRequest<T>(
       continue;
     }
     if (response.status >= 400) throw errorFromText(response.status, text);
-    return JSON.parse(text) as T;
+    if (allowNonJsonSuccess) return undefined as T;
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      if (method !== "GET") {
+        throw new AssemblyAIError(
+          `AssemblyAI accepted the request (HTTP ${response.status}), but the response was not valid JSON. ` +
+            "The request may still have gone through, so repeating it could run it twice.",
+          502
+        );
+      }
+      throw new AssemblyAIError(
+        `AssemblyAI returned an invalid JSON response (HTTP ${response.status}).`,
+        502
+      );
+    }
   }
 
   if (lastError instanceof AssemblyAIError) throw lastError;
@@ -414,10 +445,13 @@ export async function requestWithRetry<T>(
   body?: unknown,
   retries = 3,
   baseUrl: string = DEFAULT_BASE_URL,
-  timeoutMs?: number
+  timeoutMs?: number,
+  allowNonJsonSuccess = false
 ): Promise<T> {
   const probes = requestKeyProbes.getStore();
-  if (!probes) return attemptRequest<T>(apiKey, method, path, body, retries, baseUrl, timeoutMs);
+  if (!probes) {
+    return attemptRequest<T>(apiKey, method, path, body, retries, baseUrl, timeoutMs, undefined, allowNonJsonSuccess);
+  }
 
   const existing = probes.get(apiKey);
   if (existing) {
@@ -425,7 +459,7 @@ export async function requestWithRetry<T>(
     if (await probeRejected(existing, Math.min(MAX_KEY_PROBE_WAIT_MS, spareMs))) {
       throw new AssemblyAIError("AssemblyAI rejected the API key (401).", 401);
     }
-    return attemptRequest<T>(apiKey, method, path, body, retries, baseUrl, timeoutMs);
+    return attemptRequest<T>(apiKey, method, path, body, retries, baseUrl, timeoutMs, undefined, allowNonJsonSuccess);
   }
 
   let resolve!: (rejected: boolean) => void;
@@ -438,13 +472,17 @@ export async function requestWithRetry<T>(
   };
   try {
     const result = await attemptRequest<T>(apiKey, method, path, body, retries, baseUrl, timeoutMs,
-      status => settle(status === 401));
+      status => settle(status === 401), allowNonJsonSuccess);
     settle(false);
     return result;
   } catch (error) {
     settle(error instanceof AssemblyAIError && error.status === 401);
     throw error;
   }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 async function errorFromResponse(response: Response): Promise<AssemblyAIError> {
