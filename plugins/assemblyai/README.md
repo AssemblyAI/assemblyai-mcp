@@ -38,13 +38,17 @@ You are responsible for your use of the media you submit. Before you submit a re
 - [Terms of service](https://www.assemblyai.com/legal/terms-of-service)
 - [Security](https://www.assemblyai.com/security)
 
+## Version 1.0.4
+
+Clarify in the listing that the plugin only transcribes media you provide and does not record meetings. Remove the icon path from the earlier release notes.
+
 ## Version 1.0.3
 
 Add a Recording consent section that explains that the plugin does not record anyone and that users must notify participants and get any required consent before they submit media. Remove the inline logo image from this README; the directory shows the icon from the manifest.
 
 ## Version 1.0.2
 
-Move the approved square logo to `.claude-plugin/icon.png` and update its manifest and README references to match the directory's recommended location. The image itself is unchanged.
+Move the approved square logo to the directory's recommended location and update the manifest and README references. The image itself is unchanged.
 
 ## Version 1.0.1
 
