@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { summarizeViaLlmGateway, LLM_GATEWAY_MODEL } from "../llm-gateway";
 import { log, keyHash } from "../log";
+import { withProgress } from "../progress";
 import { handleToolError, requireApiKey } from "../tool-errors";
 import { transcriptIdSchema } from "../transcript-id";
 
@@ -64,10 +65,12 @@ export function registerSummarizeTranscript(server: McpServer): void {
       const prompt = customPrompt ?? STYLE_PROMPTS[args.style === "custom" ? "bullets" : args.style];
 
       try {
-        const summary = await summarizeViaLlmGateway(apiKey, {
-          transcript_id: args.transcript_id,
-          prompt,
-        });
+        const summary = await withProgress(extra, "Waiting for the LLM Gateway summary", () =>
+          summarizeViaLlmGateway(apiKey, {
+            transcript_id: args.transcript_id,
+            prompt,
+          })
+        );
         log({
           event: "tool_call",
           tool: "summarize_transcript",
