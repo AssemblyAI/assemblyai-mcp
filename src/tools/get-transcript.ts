@@ -6,6 +6,7 @@ import { log, logError, keyHash } from "../log";
 import { handleToolError, requireApiKey } from "../tool-errors";
 import {
   formatMs,
+  formatScore,
   renderTranslations,
   renderTranslatedUtterances,
   renderSpeechUnderstanding,
@@ -66,7 +67,10 @@ export function registerGetTranscript(server: McpServer): void {
         if (record.status === "completed" && record.redact_pii_audio === true) {
           try {
             const audio = await getRedactedAudio(apiKey, args.transcript_id);
-            redactedAudioUrl = audio.redacted_audio_url;
+            redactedAudioUrl =
+              typeof audio.redacted_audio_url === "string" && audio.redacted_audio_url.length > 0
+                ? audio.redacted_audio_url
+                : undefined;
             redactedAudioPending = redactedAudioUrl === undefined;
           } catch (err) {
             // 400, 200 with no URL, or 504 from our own deadline means not ready yet; any other failure means unavailable (the link expires after ~24h).
@@ -139,7 +143,7 @@ interface ShapedTranscript {
   words?: WordTiming[];
   summary?: string;
   error?: string;
-  sentiment?: Array<{ text: string; sentiment: string; confidence: number; start: number; end: number; speaker: string | null }>;
+  sentiment?: TranscriptRecord["sentiment_analysis_results"];
   entities?: Array<{ text: string; entity_type: string; start: number; end: number }>;
   translated_texts?: Record<string, string>;
   speech_understanding?: { request?: unknown; response?: SpeechUnderstandingResponse };
@@ -253,7 +257,8 @@ function formatTranscript(s: ShapedTranscript): string {
     lines.push("--- sentiment (per-sentence; start/end are mm:ss) ---");
     for (const r of s.sentiment) {
       const who = r.speaker ? ` (Speaker ${r.speaker})` : "";
-      lines.push(`[${r.sentiment} ${r.confidence.toFixed(2)}] ${formatMs(r.start)}–${formatMs(r.end)}${who}: ${r.text}`);
+      const conf = r.confidence !== undefined && r.confidence !== null ? ` ${formatScore(r.confidence)}` : "";
+      lines.push(`[${r.sentiment}${conf}] ${formatMs(r.start)}–${formatMs(r.end)}${who}: ${r.text}`);
     }
   }
 
