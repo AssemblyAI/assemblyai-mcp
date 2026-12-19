@@ -1,8 +1,8 @@
 {
   "name": "assemblyai",
   "displayName": "AssemblyAI",
-  "version": "1.0.3",
-  "description": "Transcribe audio and video, identify speakers, summarize and translate transcripts, and redact sensitive information with AssemblyAI.",
+  "version": "1.0.4",
+  "description": "Transcribe audio and video files or URLs you provide, label speakers, summarize, translate, and redact sensitive information with AssemblyAI. It does not record audio or join meetings. Notify the people in a recording and get any consent the law requires.",
   "author": {
     "name": "AssemblyAI",
     "url": "https://www.assemblyai.com"
