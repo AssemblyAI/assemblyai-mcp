@@ -134,6 +134,7 @@ interface ShapedTranscript {
   transcript_id: string;
   status: TranscriptRecord["status"];
   text?: string;
+  confidence?: number;
   language_code?: string;
   language_confidence?: number;
   language_detection?: boolean;
@@ -165,6 +166,7 @@ function shape(record: TranscriptRecord, redactedAudioUrl?: string, includeWords
     status: record.status,
   };
   if (record.text !== undefined) out.text = record.text;
+  if (typeof record.confidence === "number") out.confidence = record.confidence;
   if (record.language_code != null) out.language_code = record.language_code;
   if (record.language_confidence != null) out.language_confidence = record.language_confidence;
   if (record.language_detection != null) out.language_detection = record.language_detection;
@@ -222,6 +224,7 @@ function formatTranscript(s: ShapedTranscript): string {
   const lines: string[] = [];
   lines.push(`status=completed transcript_id=${s.transcript_id}${s.speech_model_used ? ` speech_model_used=${s.speech_model_used}` : ""}${s.audio_duration !== undefined ? ` audio_duration=${s.audio_duration}s` : ""}`);
 
+  if (s.confidence !== undefined) lines.push(`confidence=${s.confidence}`);
   if (s.language_code !== undefined) lines.push(`language_code=${s.language_code}`);
   if (s.language_confidence !== undefined) lines.push(`language_confidence=${s.language_confidence}`);
   if (s.language_detection !== undefined) lines.push(`language_detection=${s.language_detection}`);

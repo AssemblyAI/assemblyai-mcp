@@ -111,6 +111,7 @@ export interface TranscriptRecord {
   id: string;
   status: "queued" | "processing" | "completed" | "error";
   text?: string;
+  confidence?: number | null;
   language_code?: string | null;
   language_confidence?: number | null;
   language_detection?: boolean | null;

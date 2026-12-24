@@ -243,28 +243,28 @@ async function run() {
     );
   });
 
-  for (const languageFields of [
-    { language_code: "es", language_confidence: 0.98, language_detection: true },
-    { language_code: "en", language_confidence: 0, language_detection: false },
+  for (const metadata of [
+    { confidence: 0.42, language_code: "es", language_confidence: 0.98, language_detection: true },
+    { confidence: 0, language_code: "en", language_confidence: 0, language_detection: false },
     {},
-    { language_code: null, language_confidence: null, language_detection: null },
+    { confidence: null, language_code: null, language_confidence: null, language_detection: null },
   ]) {
     await withClientServer(async (client) => {
       resetMock([jsonResponse(200, {
         id: "txn-language",
         status: "completed",
         text: "hello",
-        ...languageFields,
+        ...metadata,
       })]);
       const result = await callTool(client, "get_transcript", { transcript_id: "txn-language" }, "k");
-      const text = result.content?.[0]?.text ?? "";
-      for (const key of ["language_code", "language_confidence", "language_detection"] as const) {
-        const value = languageFields[key];
+      const lines = result.content?.[0]?.text?.split("\n") ?? [];
+      for (const key of ["confidence", "language_code", "language_confidence", "language_detection"] as const) {
+        const value = metadata[key];
         assert(
           `get_transcript preserves ${key}=${value} in structured and readable output`,
           value == null
-            ? !(key in (result.structuredContent ?? {})) && !text.includes(`${key}=`)
-            : result.structuredContent?.[key] === value && text.includes(`${key}=${value}`),
+            ? !(key in (result.structuredContent ?? {})) && !lines.some(line => line.startsWith(`${key}=`))
+            : result.structuredContent?.[key] === value && lines.includes(`${key}=${value}`),
           JSON.stringify(result)
         );
       }
