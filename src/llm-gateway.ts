@@ -54,7 +54,7 @@ export async function summarizeViaLlmGateway(
     throw new Error("LLM Gateway reached the output token limit before writing any summary text.");
   }
   const content = choice?.message?.content;
-  if (!content) {
+  if (!content || content.trim().length === 0) {
     throw new Error("LLM Gateway returned no summary content.");
   }
   if (truncated) {
