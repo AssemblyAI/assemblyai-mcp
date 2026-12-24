@@ -645,6 +645,58 @@ async function run() {
   });
 
   await withClientServer(async (client) => {
+    resetMock([]);
+    const result = await callTool(
+      client,
+      "submit_transcript",
+      {
+        audio_url: "https://example.com/x.mp3",
+        audio_start_from: 5000,
+        audio_end_at: 1000,
+      },
+      "k"
+    );
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "18b. inverted audio offsets error before calling AssemblyAI",
+      result.isError === true &&
+        text.includes("audio_start_from") &&
+        text.includes("audio_end_at") &&
+        calls.length === 0,
+      `isError=${result.isError} text=${text} calls=${calls.length}`
+    );
+  });
+
+  await withClientServer(async (client) => {
+    resetMock([
+      jsonResponse(200, { id: "txn-zero-start", status: "queued" }),
+      jsonResponse(200, { id: "txn-start-only", status: "queued" }),
+    ]);
+    await callTool(
+      client,
+      "submit_transcript",
+      { audio_url: "https://example.com/x.mp3", audio_start_from: 0, audio_end_at: 1000 },
+      "k"
+    );
+    await callTool(
+      client,
+      "submit_transcript",
+      { audio_url: "https://example.com/x.mp3", audio_start_from: 1000 },
+      "k"
+    );
+    const zeroStartBody = JSON.parse(calls[0]?.body ?? "{}");
+    const startOnlyBody = JSON.parse(calls[1]?.body ?? "{}");
+    assert(
+      "18c. valid and single-sided audio offsets still pass through",
+      zeroStartBody.audio_start_from === 0 &&
+        zeroStartBody.audio_end_at === 1000 &&
+        startOnlyBody.audio_start_from === 1000 &&
+        !("audio_end_at" in startOnlyBody),
+      `zero=${JSON.stringify(zeroStartBody)} single=${JSON.stringify(startOnlyBody)}`
+    );
+  });
+
+  await withClientServer(async (client) => {
     resetMock([jsonResponse(200, { id: "txn-n1", status: "queued" })]);
     await callTool(
       client,
