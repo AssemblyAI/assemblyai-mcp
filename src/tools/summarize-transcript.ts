@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { summarizeViaLlmGateway, LLM_GATEWAY_MODEL } from "../llm-gateway";
 import { log, keyHash } from "../log";
+import { withProgress } from "../progress";
 import { handleToolError, requireApiKey } from "../tool-errors";
 import { transcriptIdSchema } from "../transcript-id";
 
@@ -15,6 +16,19 @@ const STYLE_PROMPTS = {
   action_items:
     "List the action items mentioned in the transcript as bullet points. If there are none, say so.",
 };
+
+const LLM_GATEWAY_RATE_LIMITS_URL = "https://www.assemblyai.com/docs/llm-gateway/rate-limits";
+
+function llmGatewayRateLimitMessage(retryAfterSeconds: number | undefined): string {
+  const wait =
+    retryAfterSeconds !== undefined
+      ? `Wait ${retryAfterSeconds} second${retryAfterSeconds === 1 ? "" : "s"}, then retry once.`
+      : "Wait a moment, then retry once.";
+  return (
+    "LLM Gateway rate limit reached. It limits requests and tokens per minute, by account tier " +
+    `(${LLM_GATEWAY_RATE_LIMITS_URL}). ${wait}`
+  );
+}
 
 export function registerSummarizeTranscript(server: McpServer): void {
   server.registerTool(
@@ -64,10 +78,12 @@ export function registerSummarizeTranscript(server: McpServer): void {
       const prompt = customPrompt ?? STYLE_PROMPTS[args.style === "custom" ? "bullets" : args.style];
 
       try {
-        const summary = await summarizeViaLlmGateway(apiKey, {
-          transcript_id: args.transcript_id,
-          prompt,
-        });
+        const summary = await withProgress(extra, "Waiting for the LLM Gateway summary", () =>
+          summarizeViaLlmGateway(apiKey, {
+            transcript_id: args.transcript_id,
+            prompt,
+          })
+        );
         log({
           event: "tool_call",
           tool: "summarize_transcript",
@@ -92,8 +108,7 @@ export function registerSummarizeTranscript(server: McpServer): void {
           start,
           transcriptId: args.transcript_id,
           notFoundMessage: `LLM Gateway could not find transcript ${args.transcript_id} (404). Make sure it has completed and belongs to this API key.`,
-          rateLimitMessage:
-            "Speech Understanding rate limit reached (30 requests/min on paid accounts, 2/min free). Retry shortly.",
+          rateLimitMessage: llmGatewayRateLimitMessage,
           errorEvent: "llm_gateway_error",
         });
       }

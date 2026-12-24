@@ -110,7 +110,7 @@ export function registerGetTranscript(server: McpServer): void {
           latencyMs: Date.now() - start,
         });
         return {
-          content: [{ type: "text" as const, text: formatTranscript(shaped) }],
+          content: [{ type: "text" as const, text: formatTranscript(shaped, record) }],
           structuredContent: shaped as unknown as Record<string, unknown>,
         };
       } catch (err) {
@@ -134,6 +134,7 @@ interface ShapedTranscript {
   transcript_id: string;
   status: TranscriptRecord["status"];
   text?: string;
+  confidence?: number;
   language_code?: string;
   language_confidence?: number;
   language_detection?: boolean;
@@ -165,6 +166,7 @@ function shape(record: TranscriptRecord, redactedAudioUrl?: string, includeWords
     status: record.status,
   };
   if (record.text !== undefined) out.text = record.text;
+  if (typeof record.confidence === "number") out.confidence = record.confidence;
   if (record.language_code != null) out.language_code = record.language_code;
   if (record.language_confidence != null) out.language_confidence = record.language_confidence;
   if (record.language_detection != null) out.language_detection = record.language_detection;
@@ -210,8 +212,17 @@ function shape(record: TranscriptRecord, redactedAudioUrl?: string, includeWords
   return out;
 }
 
+function withoutStatus<T extends { status?: string }>(result: T): T {
+  const copy = { ...result };
+  delete copy.status;
+  return copy;
+}
+
 /** Some MCP clients show the model only content[].text, so everything the agent needs must appear here. */
-function formatTranscript(s: ShapedTranscript): string {
+function formatTranscript(
+  s: ShapedTranscript,
+  requested: Pick<TranscriptRecord, "content_safety" | "iab_categories" | "auto_highlights">
+): string {
   if (s.status === "error") {
     return `status=error transcript_id=${s.transcript_id} error="${s.error ?? ""}"`;
   }
@@ -222,6 +233,7 @@ function formatTranscript(s: ShapedTranscript): string {
   const lines: string[] = [];
   lines.push(`status=completed transcript_id=${s.transcript_id}${s.speech_model_used ? ` speech_model_used=${s.speech_model_used}` : ""}${s.audio_duration !== undefined ? ` audio_duration=${s.audio_duration}s` : ""}`);
 
+  if (s.confidence !== undefined) lines.push(`confidence=${s.confidence}`);
   if (s.language_code !== undefined) lines.push(`language_code=${s.language_code}`);
   if (s.language_confidence !== undefined) lines.push(`language_confidence=${s.language_confidence}`);
   if (s.language_detection !== undefined) lines.push(`language_detection=${s.language_detection}`);
@@ -286,26 +298,35 @@ function formatTranscript(s: ShapedTranscript): string {
   if (s.speech_understanding?.response) {
     lines.push(...renderSpeechUnderstanding(s.speech_understanding.response));
   }
-  if (s.content_safety_labels && (
-    (s.content_safety_labels.status !== undefined && s.content_safety_labels.status !== "success") ||
-    (s.content_safety_labels.summary && Object.keys(s.content_safety_labels.summary).length > 0)
+  const contentSafetyLabels = requested.content_safety === false && s.content_safety_labels
+    ? withoutStatus(s.content_safety_labels)
+    : s.content_safety_labels;
+  const iabCategoriesResult = requested.iab_categories === false && s.iab_categories_result
+    ? withoutStatus(s.iab_categories_result)
+    : s.iab_categories_result;
+  const autoHighlightsResult = requested.auto_highlights === false && s.auto_highlights_result
+    ? withoutStatus(s.auto_highlights_result)
+    : s.auto_highlights_result;
+  if (contentSafetyLabels && (
+    (contentSafetyLabels.status !== undefined && contentSafetyLabels.status !== "success") ||
+    (contentSafetyLabels.summary && Object.keys(contentSafetyLabels.summary).length > 0)
   )) {
-    lines.push(...renderContentSafety(s.content_safety_labels));
+    lines.push(...renderContentSafety(contentSafetyLabels));
   }
-  if (s.content_safety_labels) {
-    lines.push(...renderContentSafetyEvidence(s.content_safety_labels));
+  if (contentSafetyLabels) {
+    lines.push(...renderContentSafetyEvidence(contentSafetyLabels));
   }
-  if (s.iab_categories_result && (
-    (s.iab_categories_result.status !== undefined && s.iab_categories_result.status !== "success") ||
-    (s.iab_categories_result.summary && Object.keys(s.iab_categories_result.summary).length > 0)
+  if (iabCategoriesResult && (
+    (iabCategoriesResult.status !== undefined && iabCategoriesResult.status !== "success") ||
+    (iabCategoriesResult.summary && Object.keys(iabCategoriesResult.summary).length > 0)
   )) {
-    lines.push(...renderTopics(s.iab_categories_result));
+    lines.push(...renderTopics(iabCategoriesResult));
   }
-  if (s.auto_highlights_result && (
-    (s.auto_highlights_result.status !== undefined && s.auto_highlights_result.status !== "success") ||
-    (s.auto_highlights_result.results && s.auto_highlights_result.results.length > 0)
+  if (autoHighlightsResult && (
+    (autoHighlightsResult.status !== undefined && autoHighlightsResult.status !== "success") ||
+    (autoHighlightsResult.results && autoHighlightsResult.results.length > 0)
   )) {
-    lines.push(...renderHighlights(s.auto_highlights_result));
+    lines.push(...renderHighlights(autoHighlightsResult));
   }
   if (s.unredacted_text) {
     lines.push(...renderUnredactedText(s.unredacted_text));

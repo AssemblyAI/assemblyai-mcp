@@ -243,28 +243,28 @@ async function run() {
     );
   });
 
-  for (const languageFields of [
-    { language_code: "es", language_confidence: 0.98, language_detection: true },
-    { language_code: "en", language_confidence: 0, language_detection: false },
+  for (const metadata of [
+    { confidence: 0.42, language_code: "es", language_confidence: 0.98, language_detection: true },
+    { confidence: 0, language_code: "en", language_confidence: 0, language_detection: false },
     {},
-    { language_code: null, language_confidence: null, language_detection: null },
+    { confidence: null, language_code: null, language_confidence: null, language_detection: null },
   ]) {
     await withClientServer(async (client) => {
       resetMock([jsonResponse(200, {
         id: "txn-language",
         status: "completed",
         text: "hello",
-        ...languageFields,
+        ...metadata,
       })]);
       const result = await callTool(client, "get_transcript", { transcript_id: "txn-language" }, "k");
-      const text = result.content?.[0]?.text ?? "";
-      for (const key of ["language_code", "language_confidence", "language_detection"] as const) {
-        const value = languageFields[key];
+      const lines = result.content?.[0]?.text?.split("\n") ?? [];
+      for (const key of ["confidence", "language_code", "language_confidence", "language_detection"] as const) {
+        const value = metadata[key];
         assert(
           `get_transcript preserves ${key}=${value} in structured and readable output`,
           value == null
-            ? !(key in (result.structuredContent ?? {})) && !text.includes(`${key}=`)
-            : result.structuredContent?.[key] === value && text.includes(`${key}=${value}`),
+            ? !(key in (result.structuredContent ?? {})) && !lines.some(line => line.startsWith(`${key}=`))
+            : result.structuredContent?.[key] === value && lines.includes(`${key}=${value}`),
           JSON.stringify(result)
         );
       }
@@ -411,6 +411,17 @@ async function run() {
     );
     const text = result.content?.[0]?.text ?? "";
     assert("14. returns summary content", text.includes("point one"), text);
+  });
+
+  await withClientServer(async (client) => {
+    resetMock([jsonResponse(200, { choices: [{ message: { content: " \n\t" }, finish_reason: "stop" }] })]);
+    const result = await callTool(client, "summarize_transcript", { transcript_id: "txn-ai" }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "14d. whitespace-only gateway output errors as missing summary content",
+      result.isError === true && text.includes("LLM Gateway returned no summary content"),
+      `isError=${result.isError} text=${JSON.stringify(text)}`
+    );
   });
 
   await withClientServer(async (client) => {
@@ -694,6 +705,77 @@ async function run() {
       "19. custom_spelling passes through",
       JSON.stringify(body.custom_spelling) === JSON.stringify([{ from: ["gothe"], to: "Goethe" }]),
       JSON.stringify(body)
+    );
+  });
+
+  await withClientServer(async (client) => {
+    resetMock([]);
+    const result = await callTool(
+      client,
+      "submit_transcript",
+      {
+        audio_url: "https://example.com/x.mp3",
+        speaker_labels: true,
+        speaker_options: { min_speakers_expected: 5, max_speakers_expected: 2 },
+      },
+      "k"
+    );
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "19b. impossible speaker bounds error before calling AssemblyAI",
+      result.isError === true &&
+        text.includes("min_speakers_expected") &&
+        text.includes("max_speakers_expected") &&
+        calls.length === 0,
+      `isError=${result.isError} text=${text} calls=${calls.length}`
+    );
+  });
+
+  await withClientServer(async (client) => {
+    resetMock([
+      jsonResponse(200, { id: "txn-speakers-equal", status: "queued" }),
+      jsonResponse(200, { id: "txn-speakers-min", status: "queued" }),
+      jsonResponse(200, { id: "txn-speakers-max", status: "queued" }),
+    ]);
+    await callTool(
+      client,
+      "submit_transcript",
+      {
+        audio_url: "https://example.com/x.mp3",
+        speaker_labels: true,
+        speaker_options: { min_speakers_expected: 2, max_speakers_expected: 2 },
+      },
+      "k"
+    );
+    await callTool(
+      client,
+      "submit_transcript",
+      {
+        audio_url: "https://example.com/x.mp3",
+        speaker_labels: true,
+        speaker_options: { min_speakers_expected: 5 },
+      },
+      "k"
+    );
+    await callTool(
+      client,
+      "submit_transcript",
+      {
+        audio_url: "https://example.com/x.mp3",
+        speaker_labels: true,
+        speaker_options: { max_speakers_expected: 4 },
+      },
+      "k"
+    );
+    const equal = JSON.parse(calls[0]?.body ?? "{}");
+    const minOnly = JSON.parse(calls[1]?.body ?? "{}");
+    const maxOnly = JSON.parse(calls[2]?.body ?? "{}");
+    assert(
+      "19c. equal and single-sided speaker bounds still pass through",
+      JSON.stringify(equal.speaker_options) === JSON.stringify({ min_speakers_expected: 2, max_speakers_expected: 2 }) &&
+        JSON.stringify(minOnly.speaker_options) === JSON.stringify({ min_speakers_expected: 5 }) &&
+        JSON.stringify(maxOnly.speaker_options) === JSON.stringify({ max_speakers_expected: 4 }),
+      `equal=${JSON.stringify(equal)} min=${JSON.stringify(minOnly)} max=${JSON.stringify(maxOnly)}`
     );
   });
 
@@ -1024,6 +1106,22 @@ async function run() {
       "26. structuredContent carries the raw response",
       (result.structuredContent?.translated_texts as Record<string, string>)?.es === "hola",
       JSON.stringify(result.structuredContent)
+    );
+  });
+
+  await withClientServer(async (client) => {
+    resetMock([]);
+    const result = await callTool(
+      client,
+      "understand_transcript",
+      { transcript_id: "txn-u1", speech_understanding: { request: {} } },
+      "k"
+    );
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "26a. empty speech_understanding.request errors before the billable gateway call",
+      result.isError === true && text.includes("speech_understanding.request") && calls.length === 0,
+      `isError=${result.isError} text=${text} calls=${calls.length}`
     );
   });
 
@@ -2932,6 +3030,37 @@ async function run() {
     }
   });
 
+  // #250. Features the transcript never requested don't read as failed models.
+  await withClientServer(async (client) => {
+    const id = "55517222-f677-48a6-9287-39c0aafd9ac1";
+    const unavailable = {
+      content_safety_labels: { status: "unavailable", summary: {} },
+      iab_categories_result: { status: "unavailable", summary: {} },
+      auto_highlights_result: { status: "unavailable", results: [] },
+    };
+    resetMock([jsonResponse(200, {
+      id, status: "completed", content_safety: false, iab_categories: false, auto_highlights: false, ...unavailable,
+    })]);
+    const unrequested = await callTool(client, "get_transcript", { transcript_id: id }, "k");
+    const unrequestedText = unrequested.content?.[0]?.text ?? "";
+    assert("#250 unrequested features print no unavailable notes",
+      !unrequested.isError && !unrequestedText.includes("(content_safety:") &&
+        !unrequestedText.includes("(topics:") && !unrequestedText.includes("(highlights:"), unrequestedText);
+    assert("#250 unrequested feature data is unchanged in structuredContent",
+      Object.entries(unavailable).every(([key, value]) =>
+        JSON.stringify(unrequested.structuredContent?.[key]) === JSON.stringify(value)));
+
+    resetMock([jsonResponse(200, {
+      id, status: "completed", content_safety: true, iab_categories: true, auto_highlights: true, ...unavailable,
+    })]);
+    const requested = await callTool(client, "get_transcript", { transcript_id: id }, "k");
+    const requestedText = requested.content?.[0]?.text ?? "";
+    assert("#250 requested unavailable features keep their notes",
+      !requested.isError && requestedText.includes("(content_safety: unavailable)") &&
+        requestedText.includes("(topics: unavailable)") && requestedText.includes("(highlights: unavailable)"),
+      requestedText);
+  });
+
   // #82. The formatted utterance word gate applies through the real handler,
   // and must not mutate an API record reused by another caller.
   await withClientServer(async (client) => {
@@ -2986,6 +3115,64 @@ async function run() {
         !result.isError && JSON.stringify(result.structuredContent?.speech_understanding) === JSON.stringify(speech_understanding ?? undefined));
     }
   });
+  // #134. A Gateway 429 on summarize_transcript names the LLM Gateway's limits and passes on Retry-After.
+  await withClientServer(async (client) => {
+    const rateLimited = (retryAfter?: string) =>
+      new Response(JSON.stringify({ error: "rate limit exceeded" }), {
+        status: 429,
+        headers: { "Content-Type": "application/json", ...(retryAfter !== undefined ? { "Retry-After": retryAfter } : {}) },
+      });
+    const summarize = async (retryAfter?: string) => {
+      resetMock([rateLimited(retryAfter)]);
+      const result = await callTool(client, "summarize_transcript", { transcript_id: "txn-rl" }, "k");
+      return { result, text: result.content?.[0]?.text ?? "" };
+    };
+
+    const withHeader = await summarize("12");
+    assert(
+      "#134 summarize 429 names the LLM Gateway and its limits, not Speech Understanding's",
+      withHeader.result.isError === true &&
+        withHeader.text.includes("LLM Gateway") &&
+        withHeader.text.includes("https://www.assemblyai.com/docs/llm-gateway/rate-limits") &&
+        !withHeader.text.includes("Speech Understanding") &&
+        !withHeader.text.includes("2/min"),
+      withHeader.text
+    );
+    assert("#134 summarize 429 passes on Retry-After", withHeader.text.includes("Wait 12 seconds"), withHeader.text);
+    assert("#134 a 429 is not retried (billable POST)", calls.length === 1, String(calls.length));
+
+    const inThirty = new Date(Date.now() + 30_000).toUTCString();
+    const withDate = await summarize(inThirty);
+    assert("#134 an HTTP-date Retry-After becomes seconds", /Wait (29|30) seconds/.test(withDate.text), withDate.text);
+
+    for (const retryAfter of [undefined, "soon", "-5", ""]) {
+      const { result, text } = await summarize(retryAfter);
+      assert(
+        `#134 summarize 429 with Retry-After ${JSON.stringify(retryAfter)} still names the LLM Gateway, with no made-up wait`,
+        result.isError === true &&
+          text.includes("LLM Gateway") &&
+          text.toLowerCase().includes("retry") &&
+          !/Wait \S+ seconds/.test(text) &&
+          !text.includes("undefined") &&
+          !text.includes("NaN"),
+        text
+      );
+    }
+
+    resetMock([rateLimited("12")]);
+    const understand = await callTool(
+      client,
+      "understand_transcript",
+      { transcript_id: "txn-rl", speech_understanding: { request: { action_items: {} } } },
+      "k"
+    );
+    assert(
+      "#134 understand_transcript keeps its Speech Understanding message",
+      (understand.content?.[0]?.text ?? "").includes("Speech Understanding rate limit reached"),
+      understand.content?.[0]?.text
+    );
+  });
+
   delete process.env.UPLOAD_TOKEN_SECRET;
   // 65. a blank custom_prompt falls back to the style prompt instead of an empty instruction
   for (const blank of ["", "   "]) {
