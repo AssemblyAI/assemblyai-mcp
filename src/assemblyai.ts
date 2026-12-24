@@ -139,6 +139,9 @@ export interface TranscriptRecord {
   entities?: Array<{ text: string; entity_type: string; start: number; end: number }>;
   translated_texts?: Record<string, string>;
   speech_understanding?: { request?: unknown; response?: SpeechUnderstandingResponse };
+  content_safety?: boolean | null;
+  iab_categories?: boolean | null;
+  auto_highlights?: boolean | null;
   content_safety_labels?: ContentSafetyLabels;
   iab_categories_result?: IabCategoriesResult;
   auto_highlights_result?: AutoHighlightsResult;
