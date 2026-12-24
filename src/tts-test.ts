@@ -1013,6 +1013,38 @@ async function run() {
     );
   });
 
+  await withClient(async (client) => {
+    const sample = "Open C:\\Users\\x\\file.txt, read \\frac{a}{b}, match \\d+";
+    resetMock([tokenOk()]);
+    const res = await speak(client, { text: sample });
+    const command = String(res.structuredContent?.command ?? "");
+    const ps = String(res.structuredContent?.command_powershell ?? "");
+    assert(
+      "23. file commands carry no backslash pair, which the Windows argv boundary halves",
+      !command.includes("\\\\") && !ps.includes("\\\\"),
+      `${command} | ${ps}`
+    );
+    let printed = "";
+    try {
+      printed = execFileSync("sh", ["-c", command.replace(/^curl /, "printf '%s\\n' ")], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+    } catch {
+    }
+    const words = printed.split("\n");
+    let parsed: { text?: string } = {};
+    try {
+      parsed = JSON.parse(words[words.indexOf("-d") + 1] ?? "");
+    } catch {
+    }
+    assert(
+      "23. a backslash in the text reaches curl through sh -c as the exact text",
+      parsed.text === sample,
+      words[words.indexOf("-d") + 1]
+    );
+  });
+
   console.log(`\n${passed} passed, ${failed} failed`);
   finished = true;
   process.exit(failed === 0 ? 0 : 1);
