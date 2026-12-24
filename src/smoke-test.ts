@@ -1058,6 +1058,22 @@ async function run() {
   });
 
   await withClientServer(async (client) => {
+    resetMock([]);
+    const result = await callTool(
+      client,
+      "understand_transcript",
+      { transcript_id: "txn-u1", speech_understanding: { request: {} } },
+      "k"
+    );
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "26a. empty speech_understanding.request errors before the billable gateway call",
+      result.isError === true && text.includes("speech_understanding.request") && calls.length === 0,
+      `isError=${result.isError} text=${text} calls=${calls.length}`
+    );
+  });
+
+  await withClientServer(async (client) => {
     resetMock([jsonResponse(404, { error: "transcript not found" })]);
     const result = await callTool(
       client,

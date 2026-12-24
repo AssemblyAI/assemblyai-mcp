@@ -41,6 +41,9 @@ export function registerUnderstandTranscript(server: McpServer): void {
       const apiKey = requireApiKey(extra);
 
       try {
+        if (Object.keys(args.speech_understanding.request).length === 0) {
+          throw new Error("speech_understanding.request must name at least one feature.");
+        }
         const response = await withProgress(extra, "Waiting for Speech Understanding", () =>
           understandTranscript(apiKey, {
             transcript_id: args.transcript_id,
