@@ -244,7 +244,14 @@ export async function uploadFile(
       signal,
     });
     if (!response.ok) {
-      throw await errorFromResponse(response);
+      let err: AssemblyAIError;
+      try {
+        err = await errorFromResponse(response);
+      } catch {
+        await response.body?.cancel().catch(() => {});
+        err = new AssemblyAIError(`HTTP ${response.status}: failed to read AssemblyAI error response.`, response.status);
+      }
+      throw err;
     }
     body = await response.json();
   } catch (err) {

@@ -402,6 +402,74 @@ async function run() {
         } finally {
           Date.now = realNow;
         }
+
+        // 14. uploadFile preserves 401 when error body drops or stalls, and oversized upload cancel errors stay 413
+        globalThis.fetch = (async () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              pull() {
+                throw new TypeError("terminated");
+              },
+            }),
+            { status: 401 }
+          )) as typeof fetch;
+        const drop401 = await uploadPost(
+          new realReq(`https://mcp.example.com/upload/${token}`, {
+            method: "POST",
+            headers: { "content-type": "application/octet-stream" },
+            body: new Uint8Array([1, 2, 3]),
+          }),
+          { params: Promise.resolve({ token }) }
+        );
+        assert(
+          "14. upload route preserves 401 when AssemblyAI error body drops",
+          drop401.status === 401,
+          `status=${drop401.status} body=${await drop401.text()}`
+        );
+
+        globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+          const signal = init?.signal;
+          const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+              signal?.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+            },
+          });
+          return new Response(body, { status: 401 });
+        }) as typeof fetch;
+        let stalled401Err: unknown;
+        try {
+          await uploadFile("test-key", new Uint8Array([1]).buffer, 1000);
+        } catch (e) {
+          stalled401Err = e;
+        }
+        assert(
+          "14. uploadFile preserves 401 when error body stalls until timeout",
+          stalled401Err instanceof AssemblyAIError && stalled401Err.status === 401,
+          `status=${(stalled401Err as { status?: unknown })?.status} err=${String(stalled401Err)}`
+        );
+
+        const cancelRejectStream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array(5 * 1024 * 1024));
+          },
+          cancel() {
+            return Promise.reject(new Error("cancel rejected"));
+          },
+        });
+        const badCancelRes = await uploadPost(
+          new realReq(`https://mcp.example.com/upload/${token}`, {
+            method: "POST",
+            headers: { "content-type": "application/octet-stream" },
+            body: cancelRejectStream,
+            duplex: "half",
+          } as RequestInit),
+          { params: Promise.resolve({ token }) }
+        );
+        assert(
+          "14. oversized upload whose stream.cancel() rejects still returns 413, not 400",
+          badCancelRes.status === 413,
+          `status=${badCancelRes.status} body=${await badCancelRes.text()}`
+        );
       } finally {
         globalThis.fetch = oldFetch;
       }
