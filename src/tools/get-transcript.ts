@@ -138,6 +138,8 @@ interface ShapedTranscript {
   language_code?: string;
   language_confidence?: number;
   language_detection?: boolean;
+  webhook_status_code?: number;
+  webhook_auth?: boolean;
   speech_model_used?: string;
   audio_duration?: number;
   speakers?: Array<TranslatedUtterance & { words?: WordTiming[] }>;
@@ -170,6 +172,8 @@ function shape(record: TranscriptRecord, redactedAudioUrl?: string, includeWords
   if (record.language_code != null) out.language_code = record.language_code;
   if (record.language_confidence != null) out.language_confidence = record.language_confidence;
   if (record.language_detection != null) out.language_detection = record.language_detection;
+  if (record.webhook_status_code != null) out.webhook_status_code = record.webhook_status_code;
+  if (record.webhook_auth != null) out.webhook_auth = record.webhook_auth;
   if (record.speech_model_used !== undefined) out.speech_model_used = record.speech_model_used;
   if (record.audio_duration !== undefined) out.audio_duration = record.audio_duration;
   // The API sends explicit nulls for missing data.
@@ -223,11 +227,17 @@ function formatTranscript(
   s: ShapedTranscript,
   requested: Pick<TranscriptRecord, "content_safety" | "iab_categories" | "auto_highlights">
 ): string {
+  const webhookLines: string[] = [];
+  if (s.webhook_status_code !== undefined || s.webhook_auth !== undefined) {
+    webhookLines.push("", "--- webhook delivery (reported values) ---");
+    if (s.webhook_status_code !== undefined) webhookLines.push(`webhook_status_code=${s.webhook_status_code}`);
+    if (s.webhook_auth !== undefined) webhookLines.push(`webhook_auth=${s.webhook_auth}`);
+  }
   if (s.status === "error") {
-    return `status=error transcript_id=${s.transcript_id} error="${s.error ?? ""}"`;
+    return [`status=error transcript_id=${s.transcript_id} error="${s.error ?? ""}"`, ...webhookLines].join("\n");
   }
   if (s.status !== "completed") {
-    return `status=${s.status} transcript_id=${s.transcript_id}. Not finished yet — call get_transcript again with the same id in ~3 seconds.`;
+    return [`status=${s.status} transcript_id=${s.transcript_id}. Not finished yet — call get_transcript again with the same id in ~3 seconds.`, ...webhookLines].join("\n");
   }
 
   const lines: string[] = [];
@@ -345,5 +355,5 @@ function formatTranscript(
     lines.push("", "(redacted audio not ready yet — call get_transcript again shortly)");
   }
 
-  return lines.join("\n");
+  return [...lines, ...webhookLines].join("\n");
 }

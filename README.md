@@ -120,6 +120,12 @@ highlights, unredacted text, the redacted-audio URL, and processing
 warnings when requested/present. Raw fields are mirrored in
 `structuredContent`.
 
+When reported by the API, `webhook_status_code` (the receiver's HTTP status)
+and `webhook_auth` (whether an authentication header was used) appear in a
+labeled webhook-delivery section and in `structuredContent`. These diagnostics
+do not change the transcription status or establish the outcome of every
+delivery retry. Webhook authentication header values are not included.
+
 ## Auth
 
 Every request carries a Bearer token, which is one of two things.
@@ -288,7 +294,7 @@ One row per feature. A PR names the rows it changes (see `.github/pull_request_t
 | Feature | Entry point | Code | Tests | Flag |
 |---|---|---|---|---|
 | Submit a transcript | `submit_transcript` | `src/tools/submit-transcript.ts`, `src/assemblyai.ts` | `smoke-test.ts` | |
-| Read a transcript | `get_transcript` | `src/tools/get-transcript.ts`, `src/transcript-sections.ts` | `smoke-test.ts` | |
+| Read a transcript | `get_transcript` | `src/tools/get-transcript.ts`, `src/assemblyai.ts`, `src/transcript-sections.ts` | `smoke-test.ts` | |
 | Summarize | `summarize_transcript` | `src/tools/summarize-transcript.ts`, `src/llm-gateway.ts`, `src/progress.ts` | `smoke-test.ts`, `progress-test.ts` | |
 | Speech Understanding | `understand_transcript` | `src/tools/understand-transcript.ts`, `src/llm-gateway.ts`, `src/speech-understanding-schema.ts`, `src/progress.ts` | `smoke-test.ts`, `progress-test.ts` | |
 | Delete a transcript | `delete_transcript` | `src/tools/delete-transcript.ts` | `smoke-test.ts` | |

@@ -243,6 +243,63 @@ async function run() {
     );
   });
 
+  for (const status of ["completed", "queued", "processing", "error"]) {
+    for (const webhookFields of [
+      { webhook_status_code: 503, webhook_auth: true },
+      { webhook_status_code: 200, webhook_auth: false },
+      { webhook_status_code: 0, webhook_auth: false },
+      { webhook_status_code: 503 },
+      { webhook_auth: true },
+      {},
+      { webhook_status_code: null, webhook_auth: null },
+    ]) {
+      await withClientServer(async (client) => {
+        resetMock([jsonResponse(200, {
+          id: "txn-webhook",
+          status,
+          text: "Synthetic transcript.",
+          error: status === "error" ? "Synthetic failure." : undefined,
+          webhook_auth_header_name: "X-Webhook-Secret",
+          webhook_auth_header_value: "synthetic-webhook-secret",
+          ...webhookFields,
+        })]);
+        const result = await callTool(client, "get_transcript", { transcript_id: "txn-webhook" }, "k");
+        const text = result.content?.[0]?.text ?? "";
+        for (const key of ["webhook_status_code", "webhook_auth"] as const) {
+          const value = webhookFields[key];
+          assert(
+            `webhook ${status}: ${key}=${value} preserved in structured and readable output`,
+            value == null
+              ? !(key in (result.structuredContent ?? {})) && !text.includes(`${key}=`)
+              : result.structuredContent?.[key] === value && text.includes(`${key}=${value}`),
+            JSON.stringify(result)
+          );
+        }
+        assert(
+          `webhook ${status}: labeled section only when diagnostics are reported`,
+          text.includes("--- webhook delivery (reported values) ---") ===
+            (webhookFields.webhook_status_code != null || webhookFields.webhook_auth != null)
+        );
+        assert(
+          `webhook ${status}: transcript status and existing output preserved`,
+          result.structuredContent?.status === status && text.startsWith(`status=${status}`) &&
+            (status !== "completed" || text.includes("Synthetic transcript.")) &&
+            (status !== "error" || text.includes("Synthetic failure."))
+        );
+        const output = JSON.stringify(result);
+        assert(
+          `webhook ${status}: authentication header secrets excluded`,
+          !output.includes("webhook_auth_header_") && !output.includes("synthetic-webhook-secret") &&
+            !output.includes("X-Webhook-Secret")
+        );
+        assert(
+          `webhook ${status}: one read and no submission or retry`,
+          calls.length === 1 && calls[0]?.method === "GET"
+        );
+      });
+    }
+  }
+
   for (const metadata of [
     { confidence: 0.42, language_code: "es", language_confidence: 0.98, language_detection: true },
     { confidence: 0, language_code: "en", language_confidence: 0, language_detection: false },
