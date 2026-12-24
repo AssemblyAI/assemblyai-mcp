@@ -545,6 +545,9 @@ export function registerSubmitTranscript(server: McpServer): void {
       }
 
       try {
+        if (args.speech_understanding && Object.keys(args.speech_understanding.request).length === 0) {
+          throw new Error("speech_understanding.request must name at least one feature. Add a feature or omit speech_understanding.");
+        }
         if (
           args.audio_start_from !== undefined &&
           args.audio_end_at !== undefined &&

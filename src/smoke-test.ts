@@ -902,6 +902,20 @@ async function run() {
     );
   });
 
+  await withClientServer(async (client) => {
+    resetMock([jsonResponse(200, { id: "txn-empty-su", status: "queued" })]);
+    const result = await callTool(client, "submit_transcript", {
+      audio_url: "https://example.com/x.mp3",
+      speech_understanding: { request: {} },
+    }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "20a. empty inline Speech Understanding request fails before submission",
+      result.isError === true && text.includes("speech_understanding.request") && calls.length === 0,
+      `calls=${calls.length} text=${text}`
+    );
+  });
+
   // zod violations are rejected at the MCP protocol layer, so callTool throws instead of returning isError.
   await withClientServer(async (client) => {
     resetMock([]);
