@@ -509,6 +509,17 @@ async function run() {
     );
   });
 
+  await withClientServer(async (client) => {
+    resetMock([jsonResponse(200, { choices: [{ message: { content: "   \n\t  " }, finish_reason: "max_tokens" }] })]);
+    const result = await callTool(client, "summarize_transcript", { transcript_id: "txn-ai" }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "14g. whitespace-only content with finish_reason max_tokens errors as output token limit",
+      result.isError === true && text.includes("output token limit"),
+      `isError=${result.isError} text=${JSON.stringify(text)}`
+    );
+  });
+
   // 15. summarize_transcript with style=custom but no custom_prompt → error, no gateway call
   await withClientServer(async (client) => {
     resetMock([]);
