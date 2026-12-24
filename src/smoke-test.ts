@@ -414,6 +414,17 @@ async function run() {
   });
 
   await withClientServer(async (client) => {
+    resetMock([jsonResponse(200, { choices: [{ message: { content: " \n\t" }, finish_reason: "stop" }] })]);
+    const result = await callTool(client, "summarize_transcript", { transcript_id: "txn-ai" }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "14d. whitespace-only gateway output errors as missing summary content",
+      result.isError === true && text.includes("LLM Gateway returned no summary content"),
+      `isError=${result.isError} text=${JSON.stringify(text)}`
+    );
+  });
+
+  await withClientServer(async (client) => {
     resetMock([jsonResponse(200, { choices: [{ message: { content: "custom summary" } }] })]);
     await callTool(
       client,
