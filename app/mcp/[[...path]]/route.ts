@@ -56,12 +56,65 @@ export function OPTIONS() {
   });
 }
 
+function drainOnCancel(body: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
+  const reader = body.getReader();
+  let cancelled = false;
+  let pending: Promise<ReadableStreamReadResult<Uint8Array>> | null = null;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const read = reader.read();
+      pending = read;
+      try {
+        const { done, value } = await read;
+        if (pending === read) pending = null;
+        if (cancelled) return;
+        if (done) {
+          reader.releaseLock();
+          controller.close();
+          return;
+        }
+        controller.enqueue(value);
+      } catch (err) {
+        if (pending === read) pending = null;
+        if (!cancelled) controller.error(err);
+      }
+    },
+    cancel() {
+      // mcp-handler writes to its internal ReadableStream controller without checking closure, so keep draining until it ends.
+      cancelled = true;
+      void (async () => {
+        try {
+          const prev = pending ? await pending : null;
+          if (!prev?.done) {
+            while (!(await reader.read()).done) {}
+          }
+        } catch {
+          // Producer already terminated.
+        } finally {
+          try {
+            reader.releaseLock();
+          } catch {
+            // Stream still closing.
+          }
+        }
+      })();
+    },
+  });
+}
+
 async function wrapped(req: Request) {
   const res = await authed(req);
+  const out = res.body
+    ? new Response(drainOnCancel(res.body), {
+        status: res.status,
+        statusText: res.statusText,
+        headers: res.headers,
+      })
+    : res;
   for (const [key, value] of Object.entries(CORS_HEADERS)) {
-    res.headers.set(key, value);
+    out.headers.set(key, value);
   }
-  return res;
+  return out;
 }
 
 export { wrapped as GET, wrapped as POST, wrapped as DELETE };

@@ -295,13 +295,13 @@ One row per feature. A PR names the rows it changes (see `.github/pull_request_t
 |---|---|---|---|---|
 | Submit a transcript | `submit_transcript` | `src/tools/submit-transcript.ts`, `src/assemblyai.ts` | `smoke-test.ts` | |
 | Read a transcript | `get_transcript` | `src/tools/get-transcript.ts`, `src/assemblyai.ts`, `src/transcript-sections.ts` | `smoke-test.ts` | |
-| Summarize | `summarize_transcript` | `src/tools/summarize-transcript.ts`, `src/llm-gateway.ts` | `smoke-test.ts` | |
-| Speech Understanding | `understand_transcript` | `src/tools/understand-transcript.ts`, `src/llm-gateway.ts`, `src/speech-understanding-schema.ts` | `smoke-test.ts` | |
+| Summarize | `summarize_transcript` | `src/tools/summarize-transcript.ts`, `src/llm-gateway.ts`, `src/progress.ts` | `smoke-test.ts`, `progress-test.ts` | |
+| Speech Understanding | `understand_transcript` | `src/tools/understand-transcript.ts`, `src/llm-gateway.ts`, `src/speech-understanding-schema.ts`, `src/progress.ts` | `smoke-test.ts`, `progress-test.ts` | |
 | Delete a transcript | `delete_transcript` | `src/tools/delete-transcript.ts` | `smoke-test.ts` | |
 | Local file upload | `create_upload_url`, `POST /upload/<token>` | `src/tools/create-upload-url.ts`, `src/upload-token.ts`, `app/upload/[token]/route.ts`, `src/assemblyai.ts` | `smoke-test.ts`, `request-timeout-test.ts` | `UPLOAD_TOKEN_SECRET` |
 | Text to speech | `create_speech` | `src/tools/create-speech.ts`, `src/tts.ts` | `tts-test.ts` | `TTS_ENABLED=1` |
 | MCP endpoint | `/mcp` | `app/mcp/[[...path]]/route.ts`, `src/server.ts`, `src/json-body.ts`, `src/deadline.ts` | `smoke-test.ts`, `mcp-route-test.ts`, `oauth-test.ts` (CORS and browser retry guidance) | |
-| Claude plugin bundle | `plugins/assemblyai/` | `.claude-plugin/plugin.json`, `.mcp.json`, `skills/assemblyai-workflows/SKILL.md` within the plugin folder | `claude plugin validate --strict --profile directory plugins/assemblyai` | |
+| Claude plugin bundle | `plugins/assemblyai/` | `.claude-plugin/plugin.json`, `.claude-plugin/icon.png`, `.mcp.json`, `skills/assemblyai-workflows/SKILL.md` within the plugin folder | `claude plugin validate --strict --profile directory plugins/assemblyai` | |
 | OpenAI domain verification | `GET /.well-known/openai-apps-challenge` | `public/.well-known/openai-apps-challenge` | Unauthenticated HTTP check: 200 and exact portal token | |
 | Square submission logo | `GET /assemblyai-logo-square.png` | `public/assemblyai-logo-square.png` | Unauthenticated HTTP check: 200, PNG, 2048 × 2048, exact source bytes | |
 | Upstream error body limits | AssemblyAI, OAuth and TTS response bodies | `src/assemblyai.ts`, `src/oauth.ts`, `src/tts.ts` | `error-cap-test.ts` | |
@@ -313,7 +313,7 @@ One row per feature. A PR names the rows it changes (see `.github/pull_request_t
 | Batch amplification guard | every tool call in one `/mcp` request | `src/assemblyai.ts`, `app/mcp/[[...path]]/route.ts` | `batch-key-test.ts` | |
 | End-to-end | real API | | `npm run test:live` | `ASSEMBLYAI_API_KEY` |
 
-Within a JSON-RPC batch, sibling calls share the first upstream status for their API key. A known 401 is reused immediately. A pending probe delays siblings for at most 250 ms, and less when their request budget is nearly spent. If authentication takes longer, siblings proceed independently, so slow 401 responses can still produce multiple outbound calls. Response bodies and retries never hold up siblings after the first status arrives.
+Within a JSON-RPC batch, sibling calls share the first upstream status for their API key on the same service: the batch API and the LLM Gateway each keep their own. A known 401 is reused immediately. A pending probe delays siblings for at most 250 ms, and less when their request budget is nearly spent. If authentication takes longer, siblings proceed independently, so slow 401 responses can still produce multiple outbound calls. Response bodies and retries never hold up siblings after the first status arrives.
 
 Use `https://mcp.assemblyai.com/assemblyai-logo-square.png` for directory submission icon fields. This is the approved 2048 × 2048 square PNG, served without authentication.
 
