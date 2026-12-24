@@ -657,6 +657,77 @@ async function run() {
   });
 
   await withClientServer(async (client) => {
+    resetMock([]);
+    const result = await callTool(
+      client,
+      "submit_transcript",
+      {
+        audio_url: "https://example.com/x.mp3",
+        speaker_labels: true,
+        speaker_options: { min_speakers_expected: 5, max_speakers_expected: 2 },
+      },
+      "k"
+    );
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "19b. impossible speaker bounds error before calling AssemblyAI",
+      result.isError === true &&
+        text.includes("min_speakers_expected") &&
+        text.includes("max_speakers_expected") &&
+        calls.length === 0,
+      `isError=${result.isError} text=${text} calls=${calls.length}`
+    );
+  });
+
+  await withClientServer(async (client) => {
+    resetMock([
+      jsonResponse(200, { id: "txn-speakers-equal", status: "queued" }),
+      jsonResponse(200, { id: "txn-speakers-min", status: "queued" }),
+      jsonResponse(200, { id: "txn-speakers-max", status: "queued" }),
+    ]);
+    await callTool(
+      client,
+      "submit_transcript",
+      {
+        audio_url: "https://example.com/x.mp3",
+        speaker_labels: true,
+        speaker_options: { min_speakers_expected: 2, max_speakers_expected: 2 },
+      },
+      "k"
+    );
+    await callTool(
+      client,
+      "submit_transcript",
+      {
+        audio_url: "https://example.com/x.mp3",
+        speaker_labels: true,
+        speaker_options: { min_speakers_expected: 5 },
+      },
+      "k"
+    );
+    await callTool(
+      client,
+      "submit_transcript",
+      {
+        audio_url: "https://example.com/x.mp3",
+        speaker_labels: true,
+        speaker_options: { max_speakers_expected: 4 },
+      },
+      "k"
+    );
+    const equal = JSON.parse(calls[0]?.body ?? "{}");
+    const minOnly = JSON.parse(calls[1]?.body ?? "{}");
+    const maxOnly = JSON.parse(calls[2]?.body ?? "{}");
+    assert(
+      "19c. equal and single-sided speaker bounds still pass through",
+      JSON.stringify(equal.speaker_options) === JSON.stringify({ min_speakers_expected: 2, max_speakers_expected: 2 }) &&
+        JSON.stringify(minOnly.speaker_options) === JSON.stringify({ min_speakers_expected: 5 }) &&
+        JSON.stringify(maxOnly.speaker_options) === JSON.stringify({ max_speakers_expected: 4 }),
+      `equal=${JSON.stringify(equal)} min=${JSON.stringify(minOnly)} max=${JSON.stringify(maxOnly)}`
+    );
+  });
+
+  await withClientServer(async (client) => {
     resetMock([jsonResponse(200, { id: "txn-su", status: "queued" })]);
     await callTool(
       client,

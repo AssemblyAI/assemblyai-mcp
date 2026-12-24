@@ -545,6 +545,14 @@ export function registerSubmitTranscript(server: McpServer): void {
       }
 
       try {
+        const minSpeakers = args.speaker_options?.min_speakers_expected;
+        const maxSpeakers = args.speaker_options?.max_speakers_expected;
+        if (minSpeakers !== undefined && maxSpeakers !== undefined && minSpeakers > maxSpeakers) {
+          throw new Error(
+            `speaker_options.min_speakers_expected (${minSpeakers}) cannot be greater than ` +
+              `speaker_options.max_speakers_expected (${maxSpeakers}). Adjust the bounds or remove one.`
+          );
+        }
         const needsRedactPii = (
           [
             "redact_pii_policies",
