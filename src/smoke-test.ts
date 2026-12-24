@@ -577,6 +577,22 @@ async function run() {
     );
   });
 
+  for (const [content, finishReason, expected] of [
+    [[], "stop", "LLM Gateway returned no summary content"],
+    [{ text: "unexpected" }, "max_tokens", "output token limit"],
+  ] as const) {
+    await withClientServer(async (client) => {
+      resetMock([jsonResponse(200, { choices: [{ message: { content }, finish_reason: finishReason }] })]);
+      const result = await callTool(client, "summarize_transcript", { transcript_id: "txn-ai" }, "k");
+      const text = result.content?.[0]?.text ?? "";
+      assert(
+        `14h. non-string summary with ${finishReason} returns the expected error without retry`,
+        result.isError === true && text.includes(expected) && calls.length === 1,
+        `calls=${calls.length} text=${text}`
+      );
+    });
+  }
+
   // 15. summarize_transcript with style=custom but no custom_prompt → error, no gateway call
   await withClientServer(async (client) => {
     resetMock([]);
