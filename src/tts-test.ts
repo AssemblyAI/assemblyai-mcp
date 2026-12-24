@@ -169,6 +169,16 @@ async function run() {
       JSON.stringify(tool?.annotations)
     );
     const description = tool?.description ?? "";
+    const language = tool?.inputSchema.properties?.language as { enum?: string[] } | undefined;
+    const advertised = language?.enum ?? [];
+    const expected = [
+      "english", "spanish", "german", "italian", "portuguese", "french", "japanese", "vietnamese",
+      "chinese", "swedish", "dutch", "russian", "danish", "hindi", "arabic", "norwegian", "romanian",
+      "finnish", "korean", "urdu", "catalan", "hebrew", "turkish", "cantonese", "afrikaans",
+    ];
+    assert("tools/list advertises all 25 HTTP speech languages",
+      advertised.length === expected.length && expected.every(value => advertised.includes(value)),
+      JSON.stringify(advertised));
     assert(
       "2. the description states the cost and asks for an explicit request",
       description.includes("billed") && description.includes("explicitly asks"),
@@ -179,6 +189,28 @@ async function run() {
       tools.length === 6 || tools.length === 7,
       String(tools.length)
     );
+  });
+
+  await withClient(async (client) => {
+    const args = { text: "こんにちは", language: "japanese" };
+    resetMock([audioOk(new Uint8Array([1]), { "X-TTS-Language": "japanese" })]);
+    const inline = await speak(client, { ...args, delivery: "inline" });
+    assert("Japanese reaches the inline speech request",
+      !inline.isError && calls.length === 1 && JSON.parse(calls[0]?.body ?? "{}").language === "japanese",
+      textOf(inline));
+
+    resetMock([tokenOk()]);
+    const file = await speak(client, { ...args, delivery: "file" });
+    for (const field of ["command", "command_powershell"]) {
+      assert(`Japanese reaches the speech body in ${field}`,
+        !file.isError && String(file.structuredContent?.[field]).includes('"language":"japanese"'), textOf(file));
+    }
+
+    resetMock([]);
+    const mismatch = await speak(client, { ...args, voice_id: "aai-kyla" });
+    assert("a mismatched voice suggests the Japanese default without an empty voice list",
+      mismatch.isError === true && calls.length === 0 && textOf(mismatch).includes("default japanese voice") &&
+      !textOf(mismatch).includes("use one of:"), textOf(mismatch));
   });
 
   await withClient(async (client) => {

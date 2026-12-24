@@ -106,7 +106,7 @@ export function registerCreateSpeech(server: McpServer): void {
         `"inline" (no shell, e.g. a chat app): returns the audio itself as MP3 in this response; text up to ` +
         `${MAX_INLINE_SPEECH_CHARS} characters (about a minute), billed when you call. ` +
         "For longer text, split it at sentence ends and make one call per part. " +
-        "Languages: English, Spanish, German, Italian, Portuguese, French. " +
+        `Languages: ${SPEECH_LANGUAGES.join(", ")}. ` +
         "Do not add markup or SSML; write the text as it should be spoken.",
       annotations: {
         readOnlyHint: false,
@@ -205,11 +205,12 @@ export function registerCreateSpeech(server: McpServer): void {
       // The API still bills a known voice given another language, with the wrong accent.
       const voiceLanguage = args.voice_id !== undefined ? knownVoiceLanguage(args.voice_id) : undefined;
       if (voiceLanguage !== undefined && args.language !== undefined && voiceLanguage !== args.language) {
+        const voices = voicesFor(args.language);
         refuse(
           "voice_language_mismatch",
           `voice_id "${args.voice_id}" speaks ${voiceLanguage}, but language is "${args.language}". ` +
-            `For ${args.language} text, leave voice_id out for the default ${args.language} voice, or use one of: ` +
-            `${voicesFor(args.language).join(", ")}. ` +
+            `For ${args.language} text, leave voice_id out for the default ${args.language} voice` +
+            (voices.length ? `, or use one of: ${voices.join(", ")}. ` : ". ") +
             `For ${voiceLanguage} text, set language to "${voiceLanguage}" or leave it out. Nothing was billed.`
         );
       }

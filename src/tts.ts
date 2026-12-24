@@ -27,7 +27,11 @@ export const TOKEN_DEADLINE_MS = 15_000;
 const TOKEN_ATTEMPTS = 2;
 const TOKEN_BACKOFF_MS = 1_000;
 
-export const SPEECH_LANGUAGES = ["english", "spanish", "german", "italian", "portuguese", "french"] as const;
+export const SPEECH_LANGUAGES = [
+  "english", "spanish", "german", "italian", "portuguese", "french", "japanese", "vietnamese",
+  "chinese", "swedish", "dutch", "russian", "danish", "hindi", "arabic", "norwegian", "romanian",
+  "finnish", "korean", "urdu", "catalan", "hebrew", "turkish", "cantonese", "afrikaans",
+] as const;
 export type SpeechLanguage = (typeof SPEECH_LANGUAGES)[number];
 
 /** Not the whole catalog: the API has no endpoint to list voices, so an unknown voice ID only gets a warning. */
