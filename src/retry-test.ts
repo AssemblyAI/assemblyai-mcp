@@ -160,7 +160,7 @@ try {
 
   await test("complete malformed success JSON is not retried", async () => {
     const count = mock([() => new Response('{"incomplete":')]);
-    await assert.rejects(get, SyntaxError);
+    await assert.rejects(get, claimsNothing);
     assert.equal(count(), 1);
   });
   await test("complete 4xx retains HTTP status, message and gateway details", async () => {
@@ -204,8 +204,26 @@ try {
   });
   await test("real HTTP complete malformed JSON: no replay", async () => {
     realHttp([{ status: 200, body: '{"partial":' }]);
-    await assert.rejects(get, SyntaxError);
+    await assert.rejects(get, claimsNothing);
     assert.equal(requests.length, 1);
+  });
+  await test("#239 invalid 2xx bodies: POST warns may-have-gone-through, GET rejects 502, DELETE succeeds", async () => {
+    mock([() => new Response("<html>proxy</html>", { status: 200 })]);
+    await assert.rejects(
+      () => submitTranscript("test-key", { audio_url: "https://example.com/a.mp3" }),
+      mayHaveGoneThrough,
+    );
+    mock([() => new Response("{}", { status: 200 })]);
+    await assert.rejects(
+      () => submitTranscript("test-key", { audio_url: "https://example.com/a.mp3" }),
+      mayHaveGoneThrough,
+    );
+    mock([() => new Response("", { status: 200 })]);
+    await assert.rejects(get, claimsNothing);
+    mock([() => new Response("null", { status: 200 })]);
+    await assert.rejects(get, claimsNothing);
+    mock([() => new Response("deleted", { status: 200 })]);
+    await deleteTranscript("test-key", "txn-retry");
   });
   await test("real HTTP 404 socket drop: no replay", async () => {
     realHttp([{ status: 404, body: '{"error":', drop: true }]);
