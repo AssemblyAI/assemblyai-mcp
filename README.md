@@ -147,6 +147,12 @@ minutes, so a connection revoked from the dashboard stops working within
 minutes. A refused token answers 401 (403 for a missing scope) and sends the
 client back to sign-in; an outage answers 503, which doesn't.
 
+For a self-hosted domain, set `PUBLIC_HOSTS` to the public hostname without
+a scheme or port. For example, `PUBLIC_HOSTS=mcp.example.org` lets the
+protected-resource metadata advertise `https://mcp.example.org/mcp`.
+If the hostname is outside the allowlist, the metadata falls back to
+`https://mcp.assemblyai.com/mcp`. Self-hosted clients still need API keys.
+
 **An AssemblyAI API key (pass-through).** MCP clients send the API key as
 `Authorization: Bearer <key>` (most client configs prepend `Bearer `
 automatically). AssemblyAI's REST API expects the raw key, so `withMcpAuth`
