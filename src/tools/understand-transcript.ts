@@ -5,6 +5,7 @@ import { understandTranscript } from "../llm-gateway";
 import { speechUnderstandingSchema } from "../speech-understanding-schema";
 import { renderTranslations, renderTranslatedUtterances, renderSpeechUnderstanding } from "../transcript-sections";
 import { log, keyHash } from "../log";
+import { withProgress } from "../progress";
 import { handleToolError, requireApiKey } from "../tool-errors";
 import { transcriptIdSchema } from "../transcript-id";
 
@@ -40,10 +41,12 @@ export function registerUnderstandTranscript(server: McpServer): void {
       const apiKey = requireApiKey(extra);
 
       try {
-        const response = await understandTranscript(apiKey, {
-          transcript_id: args.transcript_id,
-          speech_understanding: args.speech_understanding,
-        });
+        const response = await withProgress(extra, "Waiting for Speech Understanding", () =>
+          understandTranscript(apiKey, {
+            transcript_id: args.transcript_id,
+            speech_understanding: args.speech_understanding,
+          })
+        );
         log({
           event: "tool_call",
           tool: "understand_transcript",
