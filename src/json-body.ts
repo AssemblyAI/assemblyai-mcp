@@ -65,6 +65,17 @@ interface BatchEntry {
   params?: { requestId?: unknown } | null;
 }
 
+function hasDuplicateRequestIds(body: unknown): boolean {
+  if (!Array.isArray(body)) return false;
+  const requestIds = new Set<string | number>();
+  for (const entry of body as Array<BatchEntry | null>) {
+    if (typeof entry?.method !== "string" || (typeof entry.id !== "string" && typeof entry.id !== "number")) continue;
+    if (requestIds.has(entry.id)) return true;
+    requestIds.add(entry.id);
+  }
+  return false;
+}
+
 // The MCP SDK never answers a cancelled request, so the batch's response stream would stay open and held in memory.
 function cancelsOwnRequest(body: unknown): boolean {
   if (!Array.isArray(body)) return false;
@@ -139,6 +150,9 @@ export function withJsonBodyCheck(
         body = JSON.parse(text);
       } catch {
         return rpcError(400, -32700, "Parse error: the request body is not valid JSON.");
+      }
+      if (hasDuplicateRequestIds(body)) {
+        return rpcError(400, -32600, "Invalid Request: a batch cannot contain duplicate request IDs.");
       }
       if (cancelsOwnRequest(body)) return selfCancelling();
     }
