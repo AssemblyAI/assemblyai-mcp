@@ -460,7 +460,8 @@ export async function requestWithRetry<T>(
   const probes = requestKeyProbes.getStore();
   if (!probes) return send();
 
-  const existing = probes.get(apiKey);
+  const probeKey = `${baseUrl}\u0000${apiKey}`;
+  const existing = probes.get(probeKey);
   if (existing) {
     const spareMs = (timeoutMs ?? remainingMs() - RETURN_RESERVE_MS) - MIN_ATTEMPT_MS;
     if (await probeRejected(existing, Math.min(MAX_KEY_PROBE_WAIT_MS, spareMs))) {
@@ -471,7 +472,7 @@ export async function requestWithRetry<T>(
 
   let resolve!: (rejected: boolean) => void;
   const probe: KeyProbe = { result: new Promise<boolean>(r => { resolve = r; }) };
-  probes.set(apiKey, probe);
+  probes.set(probeKey, probe);
   const settle = (rejected: boolean) => {
     if (probe.rejected !== undefined) return;
     probe.rejected = rejected;
