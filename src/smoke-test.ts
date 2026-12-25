@@ -3579,6 +3579,31 @@ async function run() {
     }
   }
 
+  // #341 isOwnUploadLink blocks unspecified bind addresses 0.0.0.0 and [::]
+  {
+    await withClientServer(async (client) => {
+      for (const uploadUrl of [
+        "http://0.0.0.0:3000/upload/tok123",
+        "http://[::]:3000/upload/tok123",
+      ]) {
+        resetMock([]);
+        const res = await callTool(client, "submit_transcript", { audio_url: uploadUrl }, "k");
+        assert(
+          `#341 audio_url on ${new URL(uploadUrl).host} is refused before calling AssemblyAI`,
+          res.isError === true && calls.length === 0 && (res.content?.[0]?.text ?? "").includes("create_upload_url"),
+          `isError=${res.isError} calls=${calls.length} text=${res.content?.[0]?.text ?? ""}`
+        );
+        resetMock([]);
+        const wh = await callTool(client, "submit_transcript", { audio_url: "https://example.com/a.mp3", webhook_url: uploadUrl }, "k");
+        assert(
+          `#341 webhook_url on ${new URL(uploadUrl).host} is refused before calling AssemblyAI`,
+          wh.isError === true && calls.length === 0 && (wh.content?.[0]?.text ?? "").includes("upload link"),
+          `isError=${wh.isError} calls=${calls.length} text=${wh.content?.[0]?.text ?? ""}`
+        );
+      }
+    });
+  }
+
   // 66. isOwnUploadLink blocks upload links on other PUBLIC_HOSTS, Vercel, and loopback hosts
   {
     const prevPublic = process.env.PUBLIC_HOSTS;
@@ -3846,31 +3871,6 @@ async function run() {
         del.isError === true && (del.content?.[0]?.text ?? "").includes("already deleted or not found"),
         del.content?.[0]?.text
       );
-    });
-  }
-
-  // 67. isOwnUploadLink blocks unspecified bind addresses 0.0.0.0 and [::]
-  {
-    await withClientServer(async (client) => {
-      for (const uploadUrl of [
-        "http://0.0.0.0:3000/upload/tok123",
-        "http://[::]:3000/upload/tok123",
-      ]) {
-        resetMock([]);
-        const res = await callTool(client, "submit_transcript", { audio_url: uploadUrl }, "k");
-        assert(
-          `67. audio_url on ${new URL(uploadUrl).host} is refused before calling AssemblyAI`,
-          res.isError === true && calls.length === 0 && (res.content?.[0]?.text ?? "").includes("create_upload_url"),
-          `isError=${res.isError} calls=${calls.length} text=${res.content?.[0]?.text ?? ""}`
-        );
-        resetMock([]);
-        const wh = await callTool(client, "submit_transcript", { audio_url: "https://example.com/a.mp3", webhook_url: uploadUrl }, "k");
-        assert(
-          `67. webhook_url on ${new URL(uploadUrl).host} is refused before calling AssemblyAI`,
-          wh.isError === true && calls.length === 0 && (wh.content?.[0]?.text ?? "").includes("upload link"),
-          `isError=${wh.isError} calls=${calls.length} text=${wh.content?.[0]?.text ?? ""}`
-        );
-      }
     });
   }
 
