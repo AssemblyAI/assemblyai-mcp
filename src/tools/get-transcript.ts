@@ -27,7 +27,8 @@ import {
 import { transcriptIdSchema } from "../transcript-id";
 
 /** AssemblyAI's documented, permanent 400: "A redacted audio file for this transcript ID doesn't exist." */
-const REDACTED_AUDIO_MISSING = /(?:doesn['’]t|does not) exist(?! yet)/i;
+const REDACTED_AUDIO_MISSING = /doesn['’]t exist|does not exist/i;
+const REDACTED_AUDIO_PENDING = /\b(?:yet|processing|pending|not ready)\b/i;
 
 const REDACTED_AUDIO_MISSING_STEP =
   "No redacted audio file exists for this transcript, and calling get_transcript again will not create one. " +
@@ -81,11 +82,12 @@ export function registerGetTranscript(server: McpServer): void {
                 : undefined;
             redactedAudioPending = redactedAudioUrl === undefined;
           } catch (err) {
-            const reason = err instanceof AssemblyAIError
-              ? err.message === `HTTP ${err.status}: API error` ? err.detail ?? "" : err.message
-              : "";
+            const reason = err instanceof AssemblyAIError ? `${err.message} ${err.detail ?? ""}` : "";
             // Any other 400, 200 with no URL, or 504 from our own deadline means not ready yet; any other failure means unavailable (the link expires after ~24h).
-            if (err instanceof AssemblyAIError && err.status === 400 && REDACTED_AUDIO_MISSING.test(reason)) {
+            if (
+              err instanceof AssemblyAIError && err.status === 400 &&
+              REDACTED_AUDIO_MISSING.test(reason) && !REDACTED_AUDIO_PENDING.test(reason)
+            ) {
               redactedAudioMissing = true;
               redactedAudioError = "HTTP 400";
             } else if (err instanceof AssemblyAIError && (err.status === 400 || err.status === 504)) {
