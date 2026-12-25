@@ -91,7 +91,7 @@ async function readCapped(req: Request, max: number): Promise<ArrayBuffer | unde
 function uploadError(err: unknown): Response {
   const status = err instanceof AssemblyAIError ? err.status : 502;
   if (status === 401) return json(401, { error: "AssemblyAI rejected the API key (401)." });
-  if (status >= 500) return json(502, { error: "AssemblyAI upload failed. Try again shortly." });
+  if (!(status >= 400 && status < 500)) return json(502, { error: "AssemblyAI upload failed. Try again shortly." });
   const headers: Record<string, string> = { "Cache-Control": "no-store" };
   if (status === 429 && err instanceof AssemblyAIError && err.retryAfterSeconds !== undefined) {
     headers["Retry-After"] = String(err.retryAfterSeconds);
