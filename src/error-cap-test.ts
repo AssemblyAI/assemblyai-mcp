@@ -78,15 +78,15 @@ async function run() {
   void original.body?.cancel();
   await cancelledRead;
 
-  {
+  for (const declared of [true, false]) {
     const src = new ReadableStream<Uint8Array>({
       start(controller) {
-        controller.enqueue(new Uint8Array(64));
+        controller.enqueue(new Uint8Array(declared ? 64 : 2048));
       },
     });
     const [b1, b2] = src.tee();
     globalThis.fetch = (async () =>
-      new Response(b1, { status: 200, headers: { "content-length": String(FIVE_MB) } })) as typeof fetch;
+      new Response(b1, { status: 200, headers: declared ? { "content-length": String(FIVE_MB) } : {} })) as typeof fetch;
     const outcome = await Promise.race([
       createSpeech("test-key", { text: "hi", format: "mp3" }, { maxBytes: 1024 }).then(
         () => "unexpected-ok",
@@ -95,11 +95,33 @@ async function run() {
       new Promise<string>((r) => setTimeout(() => r("HUNG"), 500)),
     ]);
     assert(
-      "createSpeech oversized teed response returns without waiting on cancel()",
+      `createSpeech rejects oversized ${declared ? "declared" : "streamed"} audio without waiting on cancel()`,
       outcome === "AudioTooLargeError",
       outcome
     );
     void b2.cancel().catch(() => {});
+  }
+
+  {
+    const { AssemblyAIError, uploadFile } = await import("./assemblyai");
+    const body = new ReadableStream<Uint8Array>({
+      pull() { throw new Error("interrupted"); },
+    });
+    let cancelled = false;
+    body.cancel = () => {
+      cancelled = true;
+      return new Promise<void>(() => {});
+    };
+    globalThis.fetch = async () => new Response(body, { status: 401 });
+    const outcome = await Promise.race([
+      uploadFile("test-key", new ArrayBuffer(1)).catch((err: unknown) => err),
+      new Promise<string>((resolve) => setTimeout(() => resolve("HUNG"), 500)),
+    ]);
+    assert(
+      "uploadFile preserves 401 without waiting on failed body cancellation",
+      cancelled && outcome instanceof AssemblyAIError && outcome.status === 401,
+      String(outcome)
+    );
   }
 
   let assemblyBytes = 0;
