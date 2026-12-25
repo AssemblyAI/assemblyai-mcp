@@ -588,6 +588,23 @@ export function registerSubmitTranscript(server: McpServer): void {
         if (args.redact_pii_audio_options && !args.redact_pii_audio) {
           throw new Error("Set redact_pii_audio: true or remove redact_pii_audio_options.");
         }
+        if (args.redact_pii_audio_quality !== undefined && !args.redact_pii_audio) {
+          throw new Error("Set redact_pii_audio: true or remove redact_pii_audio_quality.");
+        }
+        if (args.content_safety_confidence !== undefined && !args.content_safety) {
+          throw new Error("Set content_safety: true or remove content_safety_confidence.");
+        }
+        if (args.language_detection_options && !args.language_detection) {
+          throw new Error("Set language_detection: true or remove language_detection_options.");
+        }
+        const hasWebhookName = args.webhook_auth_header_name !== undefined;
+        const hasWebhookValue = args.webhook_auth_header_value !== undefined;
+        if ((hasWebhookName || hasWebhookValue) && !args.webhook_url) {
+          throw new Error("Set webhook_url or remove webhook_auth_header_name/webhook_auth_header_value.");
+        }
+        if (hasWebhookName !== hasWebhookValue) {
+          throw new Error("Provide both webhook_auth_header_name and webhook_auth_header_value together, or omit both.");
+        }
         const { audio_url: _url, file: _file, summarization: _ignored, ...rest } = args;
         const record = await submitTranscript(apiKey, { audio_url: audioUrl, ...rest });
         log({
