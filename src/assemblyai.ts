@@ -44,10 +44,14 @@ function parseRetryAfter(value: string | null, now: number = Date.now()): number
   const text = value?.trim() ?? "";
   if (/^\d+$/.test(text)) {
     const seconds = Number(text);
-    return seconds >= 0 ? seconds : undefined;
+    return Number.isSafeInteger(seconds) ? seconds : undefined;
   }
-  if (!/[A-Za-z]/.test(text)) return undefined;
-  const at = Date.parse(text);
+  // Date.parse also accepts free-form strings such as "wait 10". Only accept HTTP date forms.
+  const standard = /^[A-Za-z]{3}, \d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT$/i;
+  const rfc850 = /^[A-Za-z]{6,9}, \d{2}-[A-Za-z]{3}-\d{2} \d{2}:\d{2}:\d{2} GMT$/i;
+  const asctime = /^[A-Za-z]{3} [A-Za-z]{3} [ \d]\d \d{2}:\d{2}:\d{2} \d{4}$/;
+  if (!standard.test(text) && !rfc850.test(text) && !asctime.test(text)) return undefined;
+  const at = Date.parse(asctime.test(text) ? text + " GMT" : text);
   if (Number.isNaN(at)) return undefined;
   return Math.max(0, Math.ceil((at - now) / 1000));
 }

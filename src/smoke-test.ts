@@ -3822,6 +3822,12 @@ async function run() {
   // 67. Retry-After: 0 and past HTTP-dates do not fall back to ~60 seconds
   {
     await withClientServer(async (client) => {
+      for (const value of ["wait 10", "retry 5", "9".repeat(310)]) {
+        resetMock([new Response("{}", { status: 429, headers: { "Retry-After": value } })]);
+        const result = await callTool(client, "get_transcript", { transcript_id: "txn-rl-invalid" }, "k");
+        const text = result.content?.[0]?.text ?? "";
+        assert("#320 malformed or excessive delay uses fallback", result.isError === true && text.includes("~60 seconds"), text);
+      }
       resetMock([
         new Response(JSON.stringify({ error: "rate limited" }), {
           status: 429,
