@@ -485,6 +485,25 @@ async function run() {
           badCancelRes.status === 413,
           `status=${badCancelRes.status} body=${await badCancelRes.text()}`
         );
+
+        globalThis.fetch = (async () =>
+          new Response(JSON.stringify({ error: "rate limited" }), {
+            status: 429,
+            headers: { "Content-Type": "application/json", "Retry-After": "30" },
+          })) as typeof fetch;
+        const limitedRes = await uploadPost(
+          new realReq(`https://mcp.example.com/upload/${token}`, {
+            method: "POST",
+            headers: { "content-type": "application/octet-stream" },
+            body: new Uint8Array([1, 2, 3]),
+          }),
+          { params: Promise.resolve({ token }) }
+        );
+        assert(
+          "15. upload route forwards Retry-After header on HTTP 429",
+          limitedRes.status === 429 && limitedRes.headers.get("Retry-After") === "30",
+          `status=${limitedRes.status} Retry-After=${String(limitedRes.headers.get("Retry-After"))}`
+        );
       } finally {
         globalThis.fetch = oldFetch;
       }
