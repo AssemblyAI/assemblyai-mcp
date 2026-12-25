@@ -180,6 +180,17 @@ async function runCase() {
   assert.equal(abortedBody.error?.code, -32700, "POST /mcp aborted body returns JSON-RPC -32700");
   assert.equal(abortedBody.id, null, "POST /mcp aborted body returns id: null");
 
+  // JSON-RPC 2.0 section 6: an empty batch is an Invalid Request (-32600), not 202 Accepted.
+  const emptyBatch = await POST(new Request("http://localhost/mcp", {
+    method: "POST",
+    headers: { ...headers, accept: "application/json, text/event-stream", "content-type": "application/json" },
+    body: "[]",
+  }));
+  assert.equal(emptyBatch.status, 400, "POST /mcp empty batch answers 400");
+  const emptyBatchBody = await emptyBatch.json() as { error?: { code?: number }; id?: unknown };
+  assert.equal(emptyBatchBody.error?.code, -32600, "POST /mcp empty batch returns JSON-RPC -32600");
+  assert.equal(emptyBatchBody.id, null, "POST /mcp empty batch returns id: null");
+
   await verifyDisconnectSafety(POST, headers);
 
   assert.deepEqual(urls, [], "no request path connects to Redis");
