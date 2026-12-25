@@ -1,4 +1,5 @@
-import { logError } from "./log";
+import { remainingMs, RETURN_RESERVE_MS } from "./deadline";
+import { log, logError } from "./log";
 
 /** The MCP SDK's own body limit: it answers 413 above this. */
 export const MAX_BODY_BYTES = 4 * 1024 * 1024;
@@ -89,30 +90,51 @@ function cancelsOwnRequest(body: unknown): boolean {
   );
 }
 
+const tooSlow = () =>
+  rpcError(408, -32000, "Request Timeout: the request body was not fully received in time.");
+
+type BodyRead = { kind: "bytes"; bytes: Buffer } | { kind: "too-large" } | { kind: "timeout" };
+
+const READ_EXPIRED = Symbol("read-expired");
+
 /**
- * Reads a request body, stopping as soon as it's bigger than MAX_BODY_BYTES.
+ * Reads a request body, stopping as soon as it's bigger than MAX_BODY_BYTES
+ * or once `budgetMs` has passed. A client that sends part of a body and then
+ * goes quiet never closes or aborts the stream, so without the deadline the
+ * read would wait for the platform limit with nothing to catch.
  * Returns the raw bytes: the body only needs UTF-8 decoding when it's
  * actually going to be parsed as JSON, which the caller decides.
  */
-async function readCappedBytes(req: Request): Promise<Buffer | undefined> {
+async function readCappedBytes(req: Request, budgetMs: number): Promise<BodyRead> {
   const declared = Number(req.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return undefined;
-  if (!req.body) return Buffer.alloc(0);
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return { kind: "too-large" };
+  if (!req.body) return { kind: "bytes", bytes: Buffer.alloc(0) };
   const reader = req.body.getReader();
+  // Don't await: cancel on a tee branch settles only once the other branch is cancelled too.
+  const stop = <T extends BodyRead>(result: T): T => {
+    reader.cancel().catch(() => {});
+    return result;
+  };
+  const deadline = Date.now() + budgetMs;
   const chunks: Uint8Array[] = [];
   let total = 0;
   for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > MAX_BODY_BYTES) {
-      // Don't await: cancel on a tee branch settles only once the other branch is cancelled too.
-      reader.cancel().catch(() => {});
-      return undefined;
-    }
-    chunks.push(value);
+    const leftMs = deadline - Date.now();
+    if (leftMs <= 0) return stop({ kind: "timeout" });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const next = await Promise.race([
+      reader.read(),
+      new Promise<typeof READ_EXPIRED>((resolve) => {
+        timer = setTimeout(() => resolve(READ_EXPIRED), leftMs);
+      }),
+    ]).finally(() => clearTimeout(timer));
+    if (next === READ_EXPIRED) return stop({ kind: "timeout" });
+    if (next.done) break;
+    total += next.value.byteLength;
+    if (total > MAX_BODY_BYTES) return stop({ kind: "too-large" });
+    chunks.push(next.value);
   }
-  return Buffer.concat(chunks);
+  return { kind: "bytes", bytes: Buffer.concat(chunks) };
 }
 
 /**
@@ -127,19 +149,28 @@ async function readCappedBytes(req: Request): Promise<Buffer | undefined> {
  */
 export function withJsonBodyCheck(
   handler: (req: Request) => Promise<Response>,
+  bodyBudgetMs?: number,
 ): (req: Request) => Promise<Response> {
   return async (req) => {
     // mcp-handler never answers HEAD, which Next.js sends to the GET export.
     if (req.method === "HEAD") return new Response(null, { status: 405, headers: { Allow: "POST, OPTIONS" } });
     if (req.method !== "POST") return handler(req);
-    let bytes: Buffer | undefined;
+    const budgetMs = bodyBudgetMs ?? remainingMs() - RETURN_RESERVE_MS;
+    let read: BodyRead;
     try {
-      bytes = await readCappedBytes(req.clone());
+      read = await readCappedBytes(req.clone(), budgetMs);
     } catch (err) {
       logError({ event: "mcp_read_error", status: "error" }, err);
       return rpcError(400, -32700, "Parse error: the request body stream was interrupted or aborted.");
     }
-    if (bytes === undefined) return tooLarge();
+    // Both branches of the cloned request must be cancelled to release the source.
+    if (read.kind !== "bytes") void req.body?.cancel().catch(() => {});
+    if (read.kind === "too-large") return tooLarge();
+    if (read.kind === "timeout") {
+      log({ event: "mcp_read_timeout", level: "warn", status: "error", budgetMs });
+      return tooSlow();
+    }
+    const bytes = read.bytes;
     const contentType = req.headers.get("content-type") ?? "";
     if (contentType.includes("application/json")) {
       // req.json(), which mcp-handler reads the body with, ignores one leading UTF-8 BOM.
