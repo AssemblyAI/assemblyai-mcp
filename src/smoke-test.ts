@@ -3416,17 +3416,20 @@ async function run() {
 
   for (const tool of ["submit_transcript", "understand_transcript"] as const) {
     for (const field of ["name", "role"]) {
-      await withClientServer(async (client) => {
-        resetMock([]);
-        const result = await callTool(client, tool, {
-          ...(tool === "submit_transcript" ? { audio_url: "https://example.com/x.mp3", speaker_labels: true } : { transcript_id: "txn-id" }),
-          speech_understanding: { request: { speaker_identification: {
-            speaker_type: field, speakers: [{ [field]: "Pat" }, { [field]: "  " }],
-          } } },
-        }, "k");
-        assert(tool + " validates " + field, result.isError === true && calls.length === 0 &&
-          !!result.content?.[0]?.text?.includes("speakers[1]." + field));
-      });
+      const opposite = field === "name" ? "role" : "name";
+      for (const invalid of [{ [field]: "  " }, { [opposite]: "Host" }, {}]) {
+        await withClientServer(async (client) => {
+          resetMock([]);
+          const result = await callTool(client, tool, {
+            ...(tool === "submit_transcript" ? { audio_url: "https://example.com/x.mp3", speaker_labels: true } : { transcript_id: "txn-id" }),
+            speech_understanding: { request: { speaker_identification: {
+              speaker_type: field, speakers: [{ [field]: "Pat" }, invalid],
+            } } },
+          }, "k");
+          assert(tool + " validates " + field + " for " + JSON.stringify(invalid), result.isError === true && calls.length === 0 &&
+            !!result.content?.[0]?.text?.includes("speakers[1]." + field));
+        });
+      }
     }
   }
 
