@@ -593,6 +593,15 @@ async function run() {
     });
   }
 
+  for (const [header, wait] of [["1", "1 second "], ["12", "12 seconds "], ["bad", "~60 seconds "], ["", "~60 seconds "]]) {
+    await withClientServer(async (client) => {
+      resetMock([new Response("limited", { status: 429, headers: header ? { "Retry-After": header } : {} })]);
+      const result = await callTool(client, "get_transcript", { transcript_id: "txn-poll" }, "k");
+      assert("polling 429 wait " + wait, result.isError === true && calls.length === 1 &&
+        !!result.content?.[0]?.text?.includes("Wait " + wait));
+    });
+  }
+
   // 15. summarize_transcript with style=custom but no custom_prompt → error, no gateway call
   await withClientServer(async (client) => {
     resetMock([]);
