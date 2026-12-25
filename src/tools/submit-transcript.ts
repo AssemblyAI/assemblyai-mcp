@@ -132,7 +132,7 @@ function header(headers: Headers, name: string): string | undefined {
 
 function ownHostsOf(headers: Headers): Set<string> {
   const requestHost = new URL(publicOrigin(header(headers, "x-forwarded-host"), header(headers, "host"))).host;
-  return new Set([...allowedHostnames(), ...LOCAL_HOSTNAMES, requestHost.toLowerCase()]);
+  return new Set([...allowedHostnames(), ...LOCAL_HOSTNAMES, "0.0.0.0", "[::]", requestHost.toLowerCase()]);
 }
 
 function pickAudioUrl(
