@@ -852,6 +852,23 @@ async function run() {
   });
 
   await withClientServer(async (client) => {
+    for (const [localization, valid] of [
+      [["en_au"], true], [["en_uk"], true], [["en_ca"], false], [["en_au", "en_uk"], false],
+    ] as const) {
+      resetMock([jsonResponse(200, { id: "txn-locale", status: "queued" })]);
+      const result = await callTool(client, "submit_transcript", {
+        audio_url: "https://example.com/x.mp3", language_detection: true,
+        language_detection_options: { localization },
+      }, "k");
+      const text = result.content?.[0]?.text ?? "";
+      assert(`language detection localization: ${localization.join(",")}`, valid
+        ? !result.isError && calls.length === 1 &&
+          JSON.stringify(JSON.parse(calls[0]?.body ?? "{}").language_detection_options.localization) === JSON.stringify(localization)
+        : result.isError === true && calls.length === 0 && text.includes("localization"), text);
+    }
+  });
+
+  await withClientServer(async (client) => {
     resetMock([jsonResponse(200, { id: "txn-n1", status: "queued" })]);
     await callTool(
       client,
