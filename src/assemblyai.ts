@@ -553,11 +553,12 @@ function errorFromText(status: number, text: string, retryAfterSeconds?: number)
   try {
     const body = JSON.parse(text);
     const reasons = gatewayErrorReasons(body);
-    const value = body?.error || body?.message || body?.detail;
+    const normalize = (v: unknown) => (typeof v === "string" ? v.trim() || undefined : v);
+    const value = normalize(body?.error) || normalize(body?.message) || normalize(body?.detail);
     // Validation fields can echo user input. Keep them in caller-only detail, never in the logged message.
     const fields: unknown[] = [body?.error, body?.message, body?.detail];
     const details = fields.map((item) => {
-      if (typeof item === "boolean" || typeof item === "number") return String(item);
+      if ((typeof item === "boolean" || typeof item === "number") && item === value) return String(item);
       if (typeof item === "string" && (typeof value === "boolean" || typeof value === "number")) return item;
       if (item === null || typeof item !== "object") return undefined;
       const formatted = errorFieldText(item);
@@ -586,7 +587,7 @@ function errorFromText(status: number, text: string, retryAfterSeconds?: number)
       if (validation) details.push(validation);
     }
     if (details.length) reasons.unshift(details.join("; ").slice(0, 500));
-    if (value || reasons.length) {
+    if ((typeof value === "string" && value.length > 0) || typeof value === "boolean" || typeof value === "number" || reasons.length > 0) {
       const message = typeof value === "string" ? value : "API error";
       return new AssemblyAIError(
         `HTTP ${status}: ${message}`, status, undefined, reasons.join("; ") || undefined, retryAfterSeconds

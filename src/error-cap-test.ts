@@ -149,6 +149,26 @@ async function run() {
     (await readErrorText(new Response(smallBody, { status: 400 }))) === smallBody
   );
 
+  for (const [body, checkMsg, checkDetail] of [
+    [{ error: [] }, '{"error":[]}', undefined],
+    [{ error: {} }, '{"error":{}}', undefined],
+    [{ error: "   " }, '{"error":"   "}', undefined],
+    [{ error: false, message: "Real error" }, "Real error", undefined],
+  ] as const) {
+    globalThis.fetch = async () => new Response(JSON.stringify(body), { status: 400 });
+    let err: unknown;
+    try {
+      await requestWithRetry("test-key", "GET", "/v2/transcript/x", undefined, 1);
+    } catch (e) {
+      err = e;
+    }
+    assert(
+      `errorFromText preserves useful text for ${JSON.stringify(body)}`,
+      err instanceof AssemblyAIError && err.message === `HTTP 400: ${checkMsg}` && err.detail === checkDetail,
+      String(err) + ` detail=${(err as AssemblyAIError)?.detail}`
+    );
+  }
+
   const huge = "x".repeat(FIVE_MB);
   globalThis.fetch = (async () => new Response(huge, { status: 400 })) as typeof fetch;
   try {
