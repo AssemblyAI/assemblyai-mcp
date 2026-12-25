@@ -241,7 +241,8 @@ function formatTranscript(
   }
 
   const lines: string[] = [];
-  lines.push(`status=completed transcript_id=${s.transcript_id}${s.speech_model_used ? ` speech_model_used=${s.speech_model_used}` : ""}${s.audio_duration !== undefined ? ` audio_duration=${s.audio_duration}s` : ""}`);
+  const errorField = typeof s.error === "string" && s.error.length > 0 ? ` error="${s.error}"` : "";
+  lines.push(`status=completed transcript_id=${s.transcript_id}${s.speech_model_used ? ` speech_model_used=${s.speech_model_used}` : ""}${s.audio_duration !== undefined ? ` audio_duration=${s.audio_duration}s` : ""}${errorField}`);
 
   if (s.confidence !== undefined) lines.push(`confidence=${s.confidence}`);
   if (s.language_code !== undefined) lines.push(`language_code=${s.language_code}`);
