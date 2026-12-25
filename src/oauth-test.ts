@@ -918,6 +918,8 @@ async function run() {
     ["zero", "0", "0"],
     ["missing", null, "5"],
     ["invalid", "bogus", "5"],
+    ["malformed date", "wait 10", "5"],
+    ["overflow", "9".repeat(310), "5"],
     ["dropped body", "42", "42"],
   ] as const) {
     clearExchangeCache();
