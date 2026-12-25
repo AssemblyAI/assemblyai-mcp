@@ -1149,6 +1149,57 @@ async function run() {
     );
   }
 
+  // Calling clearExchangeCache() while an exchange is in flight must not drive inFlight negative
+  {
+    clearExchangeCache();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const deps: ExchangeDeps = {
+      fetch: async () => {
+        await gate;
+        return keyResponse("k-gen");
+      },
+      serviceToken: async () => "vercel-oidc-token",
+      now: () => NOW,
+      timeoutMs: 10_000,
+    };
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const oldReq = handler(mcpRequest(accessToken(undefined, "old-gen")));
+    await new Promise((r) => setTimeout(r, 10));
+    clearExchangeCache();
+    release();
+    await oldReq;
+
+    let release2!: () => void;
+    const gate2 = new Promise<void>((r) => { release2 = r; });
+    const deps2: ExchangeDeps = {
+      fetch: async () => {
+        await gate2;
+        return keyResponse("k-new");
+      },
+      serviceToken: async () => "vercel-oidc-token",
+      now: () => NOW,
+      timeoutMs: 10_000,
+    };
+    const handler2 = withOAuthExchange(async () => new Response("ok"), deps2);
+    const pending = Array.from({ length: MAX_CONCURRENT_EXCHANGES }, (_, i) =>
+      handler2(fromIp(accessToken(undefined, `new-${i}`), `10.9.0.${i}`))
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    const overPromise = handler2(fromIp(accessToken(undefined, "over-cap"), "10.9.9.9"));
+    const over = await Promise.race([
+      overPromise,
+      new Promise<"queued">((r) => setTimeout(() => r("queued"), 100)),
+    ]);
+    release2();
+    await Promise.all([...pending, overPromise]);
+    assert(
+      "clearExchangeCache during pending exchange preserves MAX_CONCURRENT_EXCHANGES",
+      over !== "queued" && over.status === 429,
+      `over=${over === "queued" ? "queued past cap" : over.status}`
+    );
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 }

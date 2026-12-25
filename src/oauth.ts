@@ -71,12 +71,14 @@ const refused = new Map<string, { outcome: Refusal; until: number }>();
 const exchangesByIp = new Map<string, { windowStart: number; count: number }>();
 const inProgress = new Map<string, Promise<ExchangeOutcome>>();
 let inFlight = 0;
+let cacheGeneration = 0;
 
 function cacheKey(accessToken: string): string {
   return createHash("sha256").update(accessToken).digest("hex");
 }
 
 export function clearExchangeCache(): void {
+  cacheGeneration++;
   cache.clear();
   refused.clear();
   exchangesByIp.clear();
@@ -189,21 +191,26 @@ async function exchangeAccessToken(
   const windowStart = count === 0 ? now : window!.windowStart;
   setBounded(exchangesByIp, clientIp, { windowStart, count: count + 1 }, MAX_TRACKED_IPS);
 
+  const gen = cacheGeneration;
   inFlight++;
   const exchange = (async () => {
     try {
       const outcome = await exchangeUpstream(accessToken, entry, now, deps);
-      if (outcome.kind === "rejected" || outcome.kind === "insufficient_scope") {
-        setBounded(refused, entry, { outcome, until: now + REFUSED_CACHE_MS }, MAX_CACHE_ENTRIES);
-      }
-      if (outcome.kind === "key") {
-        const current = exchangesByIp.get(clientIp);
-        if (current && current.windowStart === windowStart && current.count > 0) current.count--;
+      if (gen === cacheGeneration) {
+        if (outcome.kind === "rejected" || outcome.kind === "insufficient_scope") {
+          setBounded(refused, entry, { outcome, until: now + REFUSED_CACHE_MS }, MAX_CACHE_ENTRIES);
+        }
+        if (outcome.kind === "key") {
+          const current = exchangesByIp.get(clientIp);
+          if (current && current.windowStart === windowStart && current.count > 0) current.count--;
+        }
       }
       return outcome;
     } finally {
-      inFlight--;
-      inProgress.delete(entry);
+      if (gen === cacheGeneration) {
+        inFlight--;
+        inProgress.delete(entry);
+      }
     }
   })();
   inProgress.set(entry, exchange);
