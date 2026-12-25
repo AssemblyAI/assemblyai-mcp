@@ -62,7 +62,7 @@ function voicesFor(language: SpeechLanguage): string[] {
 
 /** SSML is not supported: the tags would be spoken, and billed. */
 function looksLikeSsml(text: string): boolean {
-  return /^\s*<speak[\s>/]/i.test(text);
+  return /^\s*(?:<\?xml\s+[^?]*\?>\s*)?<speak[\s>/]/i.test(text);
 }
 
 /** The API counts Unicode code points, not UTF-16 units. */
@@ -195,7 +195,7 @@ export function registerCreateSpeech(server: McpServer): void {
       if (looksLikeSsml(args.text)) {
         refuse(
           "ssml",
-          "text starts with <speak>: SSML is not supported, and the tags would be spoken and billed. " +
+          "text has a <speak> root: SSML is not supported, and the tags would be spoken and billed. " +
             "Remove all markup and pass only the words to speak. Nothing was billed."
         );
       }
