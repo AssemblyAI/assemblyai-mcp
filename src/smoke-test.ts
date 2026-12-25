@@ -3996,6 +3996,28 @@ async function run() {
     });
   }
 
+  // 68. capForLog handles circular objects without throwing and caps strings past depth 3
+  {
+    const { capForLog, MAX_LOG_FIELD_CHARS } = await import("./log");
+    const circular: Record<string, unknown> = { a: { b: {} } };
+    (circular.a as Record<string, unknown>).self = circular;
+    let threw = false;
+    let json = "";
+    try {
+      json = JSON.stringify(capForLog(circular));
+    } catch {
+      threw = true;
+    }
+    assert("68. capForLog breaks circular references safely", !threw && json.includes("[Circular]"), json);
+    const deep = { l1: { l2: { l3: { nested: { huge: "z".repeat(MAX_LOG_FIELD_CHARS + 500) } } } } };
+    const deepJson = JSON.stringify(capForLog(deep));
+    assert(
+      "68. capForLog caps deeply nested values past depth 3",
+      deepJson.length < MAX_LOG_FIELD_CHARS + 200,
+      `len=${deepJson.length}`
+    );
+  }
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);

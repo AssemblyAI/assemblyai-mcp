@@ -5,15 +5,22 @@ type LogEvent = Record<string, unknown> & {
 
 export const MAX_LOG_FIELD_CHARS = 256;
 
-export function capForLog(value: unknown, depth = 0): unknown {
+export function capForLog(value: unknown, depth = 0, seen = new WeakSet<object>()): unknown {
   if (typeof value === "string") {
     return value.length > MAX_LOG_FIELD_CHARS
       ? `${value.slice(0, MAX_LOG_FIELD_CHARS)}…[+${value.length - MAX_LOG_FIELD_CHARS} chars]`
       : value;
   }
-  if (depth >= 3 || value === null || typeof value !== "object") return value;
-  if (Array.isArray(value)) return value.map((item) => capForLog(item, depth + 1));
-  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, capForLog(v, depth + 1)]));
+  if (value === null || typeof value !== "object") return value;
+  if (seen.has(value)) return "[Circular]";
+  if (depth >= 3) return "[Truncated]";
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) return value.map((item) => capForLog(item, depth + 1, seen));
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, capForLog(v, depth + 1, seen)]));
+  } finally {
+    seen.delete(value);
+  }
 }
 
 export const MAX_LOG_STACK_CHARS = 2048;
