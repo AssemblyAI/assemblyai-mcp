@@ -187,6 +187,8 @@ async function run() {
     [{ code: "invalid_request", errors: ["audio_url required"] }, "invalid_request; audio_url required"],
     [{ code: "invalid_request", title: "Bad", reason: "unsupported model" },
       "invalid_request; Bad; unsupported model"],
+    [{ code: "invalid_request", errors: { message: "required", audio_url: "Invalid URL", token: "private-input-marker" } },
+      'invalid_request; {"message":"required","audio_url":"Invalid URL"}'],
     [{ code: "invalid_request", errors: { audio_url: "required", input: "private-input-marker" } },
       'invalid_request; {"audio_url":"required"}'],
     [{ code: "invalid_request", reason: "x".repeat(600) }, ("invalid_request; " + "x".repeat(600)).slice(0, 500)],

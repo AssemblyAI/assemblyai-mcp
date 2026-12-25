@@ -573,11 +573,17 @@ function errorFromText(status: number, text: string, retryAfterSeconds?: number)
     }).filter((part): part is string => Boolean(part));
     if (!value && typeof body?.code === "string") {
       details.push(body.code);
-      for (const field of [body.title, body.reason, body.errors]) {
+      for (const field of [body.title, body.reason]) {
         const detail = errorFieldText(field) ??
           (field && typeof field === "object" ? fallbackDetail(field) : undefined);
         if (detail) details.push(detail);
       }
+      // A field map can have a key named "message" alongside other validation errors.
+      const errors = body.errors;
+      const validation = errors && typeof errors === "object" && !Array.isArray(errors)
+        ? fallbackDetail(errors)
+        : errorFieldText(errors);
+      if (validation) details.push(validation);
     }
     if (details.length) reasons.unshift(details.join("; ").slice(0, 500));
     if (value || reasons.length) {
