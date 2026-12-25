@@ -735,6 +735,14 @@ async function run() {
     resetMock([tokenOk()]);
     const res = await speak(client, { text: "Hello there." });
     const next = String(res.structuredContent?.next_step ?? "");
+    for (const [view, guidance] of [["text", textOf(res)], ["structured", next]] as const) {
+      assert(
+        `file delivery: ${view} distinguishes a partial HTTP 200 transfer from a complete one`,
+        guidance.includes("$LASTEXITCODE") && guidance.includes("nonzero") &&
+          guidance.includes("incomplete") && guidance.includes("may already have been billed"),
+        guidance
+      );
+    }
     assert(
       "15. file next_step says each run bills again, run it once, 401 = expired, do not show the command",
       next.includes("Each run bills again. Run it once") && next.includes("401 means the command expired") &&
