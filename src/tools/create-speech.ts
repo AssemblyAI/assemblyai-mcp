@@ -73,7 +73,7 @@ function countChars(text: string): number {
 }
 
 function hintFor(err: TtsError): string {
-  switch (err.code) {
+  switch (err.code ?? (err.status === 429 ? "rate_limited" : undefined)) {
     case "delivery_uncertain":
       return "";
     case "voice_not_found":
