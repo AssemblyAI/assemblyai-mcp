@@ -1,12 +1,20 @@
-import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { understandTranscript } from "../llm-gateway";
-import { speechUnderstandingSchema } from "../speech-understanding-schema";
+import { speechUnderstandingSchema, validateSpeakerMetadata } from "../speech-understanding-schema";
 import { renderTranslations, renderTranslatedUtterances, renderSpeechUnderstanding } from "../transcript-sections";
 import { log, keyHash } from "../log";
+import { withProgress } from "../progress";
 import { handleToolError, requireApiKey } from "../tool-errors";
 import { transcriptIdSchema } from "../transcript-id";
+
+function speechUnderstandingRateLimitMessage(retryAfterSeconds: number | undefined): string {
+  const wait =
+    retryAfterSeconds !== undefined
+      ? `Wait ${retryAfterSeconds} second${retryAfterSeconds === 1 ? "" : "s"}, then retry once.`
+      : "Retry shortly.";
+  return `Speech Understanding rate limit reached (30 requests/min on paid accounts, 2/min free). ${wait}`;
+}
 
 export function registerUnderstandTranscript(server: McpServer): void {
   server.registerTool(
@@ -40,10 +48,16 @@ export function registerUnderstandTranscript(server: McpServer): void {
       const apiKey = requireApiKey(extra);
 
       try {
-        const response = await understandTranscript(apiKey, {
-          transcript_id: args.transcript_id,
-          speech_understanding: args.speech_understanding,
-        });
+        validateSpeakerMetadata(args.speech_understanding);
+        if (Object.keys(args.speech_understanding.request).length === 0) {
+          throw new Error("speech_understanding.request must name at least one feature.");
+        }
+        const response = await withProgress(extra, "Waiting for Speech Understanding", () =>
+          understandTranscript(apiKey, {
+            transcript_id: args.transcript_id,
+            speech_understanding: args.speech_understanding,
+          })
+        );
         log({
           event: "tool_call",
           tool: "understand_transcript",
@@ -53,7 +67,8 @@ export function registerUnderstandTranscript(server: McpServer): void {
           latencyMs: Date.now() - start,
         });
 
-        const lines: string[] = [`transcript_id=${args.transcript_id}`];
+        const requestId = response.request_id ? ` request_id=${response.request_id}` : "";
+        const lines: string[] = [`transcript_id=${args.transcript_id}${requestId}`];
         if (response.translated_texts && Object.keys(response.translated_texts).length > 0) {
           lines.push(...renderTranslations(response.translated_texts));
         }
@@ -86,8 +101,7 @@ export function registerUnderstandTranscript(server: McpServer): void {
           start,
           transcriptId: args.transcript_id,
           notFoundMessage: `Transcript ${args.transcript_id} not found or deleted for this API key (404). Make sure it completed and belongs to the same key.`,
-          rateLimitMessage:
-            "Speech Understanding rate limit reached (30 requests/min on paid accounts, 2/min free). Retry shortly.",
+          rateLimitMessage: speechUnderstandingRateLimitMessage,
           errorEvent: "understanding_error",
         });
       }

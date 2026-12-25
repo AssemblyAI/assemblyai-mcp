@@ -26,6 +26,13 @@ import {
 } from "../transcript-sections";
 import { transcriptIdSchema } from "../transcript-id";
 
+/** AssemblyAI's documented, permanent 400: "A redacted audio file for this transcript ID doesn't exist." */
+const REDACTED_AUDIO_MISSING = /doesn['’]t exist|does not exist/i;
+
+const REDACTED_AUDIO_MISSING_STEP =
+  "No redacted audio file exists for this transcript, and calling get_transcript again will not create one. " +
+  "To get redacted audio, submit the audio again with redact_pii: true and redact_pii_audio: true.";
+
 export function registerGetTranscript(server: McpServer): void {
   server.registerTool(
     "get_transcript",
@@ -64,6 +71,7 @@ export function registerGetTranscript(server: McpServer): void {
         let redactedAudioUrl: string | undefined;
         let redactedAudioPending = false;
         let redactedAudioError: string | undefined;
+        let redactedAudioMissing = false;
         if (record.status === "completed" && record.redact_pii_audio === true) {
           try {
             const audio = await getRedactedAudio(apiKey, args.transcript_id);
@@ -73,8 +81,11 @@ export function registerGetTranscript(server: McpServer): void {
                 : undefined;
             redactedAudioPending = redactedAudioUrl === undefined;
           } catch (err) {
-            // 400, 200 with no URL, or 504 from our own deadline means not ready yet; any other failure means unavailable (the link expires after ~24h).
-            if (err instanceof AssemblyAIError && (err.status === 400 || err.status === 504)) {
+            // Any other 400, 200 with no URL, or 504 from our own deadline means not ready yet; any other failure means unavailable (the link expires after ~24h).
+            if (err instanceof AssemblyAIError && err.status === 400 && REDACTED_AUDIO_MISSING.test(err.message)) {
+              redactedAudioMissing = true;
+              redactedAudioError = "HTTP 400";
+            } else if (err instanceof AssemblyAIError && (err.status === 400 || err.status === 504)) {
               redactedAudioPending = true;
             } else {
               redactedAudioError = err instanceof AssemblyAIError ? `HTTP ${err.status}` : "unknown error";
@@ -96,9 +107,12 @@ export function registerGetTranscript(server: McpServer): void {
         if (redactedAudioPending) shaped.redacted_audio_pending = true;
         if (redactedAudioError) shaped.redacted_audio_error = redactedAudioError;
         if (shaped.status === "queued" || shaped.status === "processing") {
-          shaped.next_step = "Not finished yet. Call get_transcript again with the same transcript_id in ~3 seconds.";
+          shaped.next_step = (shaped.throttled ? "AssemblyAI reports this transcript is throttled. " : "") +
+            "Not finished yet. Call get_transcript again with the same transcript_id in ~3 seconds.";
         } else if (redactedAudioPending) {
           shaped.next_step = "The redacted audio is not ready yet. Call get_transcript again shortly to get redacted_audio_url.";
+        } else if (redactedAudioMissing) {
+          shaped.next_step = REDACTED_AUDIO_MISSING_STEP;
         }
         log({
           event: "tool_call",
@@ -110,7 +124,7 @@ export function registerGetTranscript(server: McpServer): void {
           latencyMs: Date.now() - start,
         });
         return {
-          content: [{ type: "text" as const, text: formatTranscript(shaped) }],
+          content: [{ type: "text" as const, text: formatTranscript(shaped, record, redactedAudioMissing) }],
           structuredContent: shaped as unknown as Record<string, unknown>,
         };
       } catch (err) {
@@ -119,8 +133,9 @@ export function registerGetTranscript(server: McpServer): void {
           apiKey,
           start,
           transcriptId: args.transcript_id,
-          rateLimitMessage:
-            "Rate limited by AssemblyAI. Wait ~60 seconds before calling get_transcript again — much longer than the usual ~3 seconds.",
+          rateLimitMessage: (seconds) => seconds !== undefined
+            ? `Rate limited by AssemblyAI. Wait ${seconds} second${seconds === 1 ? "" : "s"} before calling get_transcript again.`
+            : "Rate limited by AssemblyAI. Wait ~60 seconds before calling get_transcript again — much longer than the usual ~3 seconds.",
           errorEvent: "tool_error",
         });
       }
@@ -133,10 +148,14 @@ type WordTiming = NonNullable<NonNullable<TranscriptRecord["utterances"]>[number
 interface ShapedTranscript {
   transcript_id: string;
   status: TranscriptRecord["status"];
+  throttled?: boolean;
   text?: string;
+  confidence?: number;
   language_code?: string;
   language_confidence?: number;
   language_detection?: boolean;
+  webhook_status_code?: number;
+  webhook_auth?: boolean;
   speech_model_used?: string;
   audio_duration?: number;
   speakers?: Array<TranslatedUtterance & { words?: WordTiming[] }>;
@@ -164,12 +183,16 @@ function shape(record: TranscriptRecord, redactedAudioUrl?: string, includeWords
     transcript_id: record.id,
     status: record.status,
   };
+  if (typeof record.throttled === "boolean") out.throttled = record.throttled;
   if (record.text !== undefined) out.text = record.text;
+  if (typeof record.confidence === "number") out.confidence = record.confidence;
   if (record.language_code != null) out.language_code = record.language_code;
   if (record.language_confidence != null) out.language_confidence = record.language_confidence;
   if (record.language_detection != null) out.language_detection = record.language_detection;
+  if (record.webhook_status_code != null) out.webhook_status_code = record.webhook_status_code;
+  if (record.webhook_auth != null) out.webhook_auth = record.webhook_auth;
   if (record.speech_model_used !== undefined) out.speech_model_used = record.speech_model_used;
-  if (record.audio_duration !== undefined) out.audio_duration = record.audio_duration;
+  if (typeof record.audio_duration === "number") out.audio_duration = record.audio_duration;
   // The API sends explicit nulls for missing data.
   if (record.utterances != null && record.utterances.length > 0) {
     out.speakers = includeWords ? record.utterances : record.utterances.map(({ words: _words, ...u }) => u);
@@ -210,18 +233,38 @@ function shape(record: TranscriptRecord, redactedAudioUrl?: string, includeWords
   return out;
 }
 
+function withoutStatus<T extends { status?: string }>(result: T): T {
+  const copy = { ...result };
+  delete copy.status;
+  return copy;
+}
+
 /** Some MCP clients show the model only content[].text, so everything the agent needs must appear here. */
-function formatTranscript(s: ShapedTranscript): string {
+function formatTranscript(
+  s: ShapedTranscript,
+  requested: Pick<TranscriptRecord, "content_safety" | "iab_categories" | "auto_highlights" | "words">,
+  redactedAudioMissing: boolean
+): string {
+  const webhookLines: string[] = [];
+  if (s.webhook_status_code !== undefined || s.webhook_auth !== undefined) {
+    webhookLines.push("", "--- webhook delivery (reported values) ---");
+    if (s.webhook_status_code !== undefined) webhookLines.push(`webhook_status_code=${s.webhook_status_code}`);
+    if (s.webhook_auth !== undefined) webhookLines.push(`webhook_auth=${s.webhook_auth}`);
+  }
+  const throttle = s.throttled === undefined ? "" : ` throttled=${s.throttled}`;
   if (s.status === "error") {
-    return `status=error transcript_id=${s.transcript_id} error="${s.error ?? ""}"`;
+    return [`status=error transcript_id=${s.transcript_id}${throttle} error="${s.error ?? ""}"`, ...webhookLines].join("\n");
   }
   if (s.status !== "completed") {
-    return `status=${s.status} transcript_id=${s.transcript_id}. Not finished yet — call get_transcript again with the same id in ~3 seconds.`;
+    const guidance = s.next_step ?? "Not finished yet — call get_transcript again with the same id in ~3 seconds.";
+    return [`status=${s.status} transcript_id=${s.transcript_id}${throttle}. ${guidance}`, ...webhookLines].join("\n");
   }
 
   const lines: string[] = [];
-  lines.push(`status=completed transcript_id=${s.transcript_id}${s.speech_model_used ? ` speech_model_used=${s.speech_model_used}` : ""}${s.audio_duration !== undefined ? ` audio_duration=${s.audio_duration}s` : ""}`);
+  const errorField = typeof s.error === "string" && s.error.length > 0 ? ` error="${s.error}"` : "";
+  lines.push(`status=completed transcript_id=${s.transcript_id}${throttle}${s.speech_model_used ? ` speech_model_used=${s.speech_model_used}` : ""}${s.audio_duration !== undefined ? ` audio_duration=${s.audio_duration}s` : ""}${errorField}`);
 
+  if (s.confidence !== undefined) lines.push(`confidence=${s.confidence}`);
   if (s.language_code !== undefined) lines.push(`language_code=${s.language_code}`);
   if (s.language_confidence !== undefined) lines.push(`language_confidence=${s.language_confidence}`);
   if (s.language_detection !== undefined) lines.push(`language_detection=${s.language_detection}`);
@@ -230,6 +273,8 @@ function formatTranscript(s: ShapedTranscript): string {
     lines.push("");
     lines.push("--- text ---");
     lines.push(s.text);
+  } else if ((s.text === "" || s.text === null) && !s.error && !s.speakers?.length && !requested.words?.length) {
+    lines.push("", "--- text ---", "No speech was transcribed. This result is final.");
   }
 
   if (s.speakers && s.speakers.length > 0) {
@@ -286,26 +331,35 @@ function formatTranscript(s: ShapedTranscript): string {
   if (s.speech_understanding?.response) {
     lines.push(...renderSpeechUnderstanding(s.speech_understanding.response));
   }
-  if (s.content_safety_labels && (
-    (s.content_safety_labels.status !== undefined && s.content_safety_labels.status !== "success") ||
-    (s.content_safety_labels.summary && Object.keys(s.content_safety_labels.summary).length > 0)
+  const contentSafetyLabels = requested.content_safety === false && s.content_safety_labels
+    ? withoutStatus(s.content_safety_labels)
+    : s.content_safety_labels;
+  const iabCategoriesResult = requested.iab_categories === false && s.iab_categories_result
+    ? withoutStatus(s.iab_categories_result)
+    : s.iab_categories_result;
+  const autoHighlightsResult = requested.auto_highlights === false && s.auto_highlights_result
+    ? withoutStatus(s.auto_highlights_result)
+    : s.auto_highlights_result;
+  if (contentSafetyLabels && (
+    (contentSafetyLabels.status !== undefined && contentSafetyLabels.status !== "success") ||
+    (contentSafetyLabels.summary && Object.keys(contentSafetyLabels.summary).length > 0)
   )) {
-    lines.push(...renderContentSafety(s.content_safety_labels));
+    lines.push(...renderContentSafety(contentSafetyLabels));
   }
-  if (s.content_safety_labels) {
-    lines.push(...renderContentSafetyEvidence(s.content_safety_labels));
+  if (contentSafetyLabels) {
+    lines.push(...renderContentSafetyEvidence(contentSafetyLabels));
   }
-  if (s.iab_categories_result && (
-    (s.iab_categories_result.status !== undefined && s.iab_categories_result.status !== "success") ||
-    (s.iab_categories_result.summary && Object.keys(s.iab_categories_result.summary).length > 0)
+  if (iabCategoriesResult && (
+    (iabCategoriesResult.status !== undefined && iabCategoriesResult.status !== "success") ||
+    (iabCategoriesResult.summary && Object.keys(iabCategoriesResult.summary).length > 0)
   )) {
-    lines.push(...renderTopics(s.iab_categories_result));
+    lines.push(...renderTopics(iabCategoriesResult));
   }
-  if (s.auto_highlights_result && (
-    (s.auto_highlights_result.status !== undefined && s.auto_highlights_result.status !== "success") ||
-    (s.auto_highlights_result.results && s.auto_highlights_result.results.length > 0)
+  if (autoHighlightsResult && (
+    (autoHighlightsResult.status !== undefined && autoHighlightsResult.status !== "success") ||
+    (autoHighlightsResult.results && autoHighlightsResult.results.length > 0)
   )) {
-    lines.push(...renderHighlights(s.auto_highlights_result));
+    lines.push(...renderHighlights(autoHighlightsResult));
   }
   if (s.unredacted_text) {
     lines.push(...renderUnredactedText(s.unredacted_text));
@@ -315,6 +369,12 @@ function formatTranscript(s: ShapedTranscript): string {
   }
   if (s.redacted_audio_url) {
     lines.push(...renderRedactedAudio(s.redacted_audio_url));
+  } else if (redactedAudioMissing) {
+    lines.push(
+      "",
+      `(redacted audio unavailable (${s.redacted_audio_error}) — no redacted audio file exists for this transcript; ` +
+        "submit the audio again with redact_pii: true and redact_pii_audio: true to get one)"
+    );
   } else if (s.redacted_audio_error) {
     lines.push(
       "",
@@ -324,5 +384,5 @@ function formatTranscript(s: ShapedTranscript): string {
     lines.push("", "(redacted audio not ready yet — call get_transcript again shortly)");
   }
 
-  return lines.join("\n");
+  return [...lines, ...webhookLines].join("\n");
 }

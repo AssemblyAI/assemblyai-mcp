@@ -43,12 +43,11 @@ function powershellQuote(value: string): string {
   return `'${value.replace(/['\u2018\u2019\u201A\u201B]/g, "$&$&")}'`;
 }
 
-/** Escape non-ASCII code units so shell-embedded JSON stays 7-bit ASCII across locales. */
+/** Escape non-ASCII code units and backslashes so shell-embedded JSON stays 7-bit ASCII and survives Windows argv, which halves backslash pairs. */
 function asciiJsonStringify(value: unknown): string {
-  return JSON.stringify(value).replace(
-    /[\u0080-\uffff]/g,
-    (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`
-  );
+  return JSON.stringify(value)
+    .replaceAll("\\\\", "\\u005c")
+    .replace(/[\u0080-\uffff]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 
 function knownVoiceLanguage(voiceId: string): SpeechLanguage | undefined {
@@ -63,7 +62,7 @@ function voicesFor(language: SpeechLanguage): string[] {
 
 /** SSML is not supported: the tags would be spoken, and billed. */
 function looksLikeSsml(text: string): boolean {
-  return /^\s*<speak[\s>/]/i.test(text);
+  return /^\s*(?:<\?xml\s+[^?]*\?>\s*)?<speak[\s>/]/i.test(text);
 }
 
 /** The API counts Unicode code points, not UTF-16 units. */
@@ -74,7 +73,9 @@ function countChars(text: string): number {
 }
 
 function hintFor(err: TtsError): string {
-  switch (err.code) {
+  switch (err.code ?? (err.status === 429 ? "rate_limited" : undefined)) {
+    case "delivery_uncertain":
+      return "";
     case "voice_not_found":
       return ` Leave voice_id out for the default voice, or ask the user to copy a voice ID from ${VOICE_CATALOG}.`;
     case "insufficient_funds":
@@ -107,7 +108,7 @@ export function registerCreateSpeech(server: McpServer): void {
         `"inline" (no shell, e.g. a chat app): returns the audio itself as MP3 in this response; text up to ` +
         `${MAX_INLINE_SPEECH_CHARS} characters (about a minute), billed when you call. ` +
         "For longer text, split it at sentence ends and make one call per part. " +
-        "Languages: English, Spanish, German, Italian, Portuguese, French. " +
+        `Languages: ${SPEECH_LANGUAGES.join(", ")}. ` +
         "Do not add markup or SSML; write the text as it should be spoken.",
       annotations: {
         readOnlyHint: false,
@@ -135,8 +136,8 @@ export function registerCreateSpeech(server: McpServer): void {
           .regex(/^[A-Za-z0-9_-]+$/, "A voice ID is letters, digits, '-' and '_' only.")
           .optional()
           .describe(
-            "The voice. Leave out for the default voice of the language (English: aai-kyla). " +
-              "Some library voices: aai-kyla, aai-sara, aai-peter, aai-titus (American English); aai-carrie, aai-buford (British English); " +
+            "The voice. Leave out for the default voice of the language. " +
+              "Some library voices: aai-montgomery, aai-selena, aai-charlotte, aai-arno (American English); aai-carrie, aai-buford (British English); " +
               "aai-steven (Australian English); aai-constanza, aai-antonioluis (Spanish); aai-magdalena, aai-jorg (German); " +
               "aai-giada (Italian); aai-donatien (French); aai-benicio, aai-nelson (Portuguese). " +
               `The full catalog, and the user's own cloned voices, are at ${VOICE_CATALOG}. ` +
@@ -196,7 +197,7 @@ export function registerCreateSpeech(server: McpServer): void {
       if (looksLikeSsml(args.text)) {
         refuse(
           "ssml",
-          "text starts with <speak>: SSML is not supported, and the tags would be spoken and billed. " +
+          "text has a <speak> root: SSML is not supported, and the tags would be spoken and billed. " +
             "Remove all markup and pass only the words to speak. Nothing was billed."
         );
       }
@@ -206,11 +207,12 @@ export function registerCreateSpeech(server: McpServer): void {
       // The API still bills a known voice given another language, with the wrong accent.
       const voiceLanguage = args.voice_id !== undefined ? knownVoiceLanguage(args.voice_id) : undefined;
       if (voiceLanguage !== undefined && args.language !== undefined && voiceLanguage !== args.language) {
+        const voices = voicesFor(args.language);
         refuse(
           "voice_language_mismatch",
           `voice_id "${args.voice_id}" speaks ${voiceLanguage}, but language is "${args.language}". ` +
-            `For ${args.language} text, leave voice_id out for the default ${args.language} voice, or use one of: ` +
-            `${voicesFor(args.language).join(", ")}. ` +
+            `For ${args.language} text, leave voice_id out for the default ${args.language} voice` +
+            (voices.length ? `, or use one of: ${voices.join(", ")}. ` : ". ") +
             `For ${voiceLanguage} text, set language to "${voiceLanguage}" or leave it out. Nothing was billed.`
         );
       }
@@ -325,11 +327,16 @@ export function registerCreateSpeech(server: McpServer): void {
             "if not, call again without voice_id instead of running the command. "
           : "";
         // Claude Code shows the model only structuredContent, so the rules go here too.
+        const transferCheck =
+          "Check curl's exit code first ($? in a POSIX shell; $LASTEXITCODE for curl.exe in PowerShell). " +
+          "A nonzero exit means the transfer failed, even if it printed HTTP 200. Treat any saved file as incomplete. " +
+          "Do not deliver it or automatically retry: speech may already have been billed. ";
         const nextStep =
           voiceWarning +
           "Each run bills again. Run it once: run `command` as it is (in Windows PowerShell, run `command_powershell` instead), " +
           "and do not run it again to retry or to check; it keeps working until it expires. " +
-          `It prints the HTTP status. 200: ${outputFile} is the audio; tell the user where it is. ` +
+          transferCheck +
+          `With exit code 0, use the printed HTTP status. 200: ${outputFile} is the audio; tell the user where it is. ` +
           `Any other status: nothing is billed, and ${outputFile} holds a JSON error; read its \`message\`, delete the file, and follow the message. ` +
           "401 means the command expired: call create_speech again. " +
           `If curl cannot connect (e.g. "Could not resolve host"), your environment blocks ${new URL(ttsBaseUrl()).host}: ` +
@@ -345,7 +352,8 @@ export function registerCreateSpeech(server: McpServer): void {
                 `Speech command created (valid for ${SPEECH_TOKEN_TTL_SECONDS / 60} minutes). Run it once, as it is. Each run bills again:\n\n${command}\n\n` +
                 voiceWarning +
                 `It saves the audio as ${outputFile} in the current directory (change the -o path if the user wants another place) ` +
-                `and prints the HTTP status. 200: ${outputFile} is the audio, and ${chars} characters are billed to the user's ` +
+                `and prints the HTTP status. ` + transferCheck +
+                `With exit code 0, 200: ${outputFile} is the audio, and ${chars} characters are billed to the user's ` +
                 `AssemblyAI account; tell the user where the file is. Any other status: nothing is billed, and ${outputFile} ` +
                 "holds a JSON error instead of audio; read its `message`, delete the file, and follow the message. " +
                 "Do not run it again to retry or to check: it keeps working until it expires, and each run bills again. " +

@@ -78,9 +78,25 @@ async function runCase() {
   const payload = await response.text();
   const data = payload.startsWith("event:") ? payload.split("\n").find((line) => line.startsWith("data:"))?.slice(5) : payload;
   assert.ok(data, payload);
+  const spoofed = await POST(new Request("http://localhost/mcp", {
+    method: "POST",
+    headers: { ...headers, accept: "application/json, text/event-stream", "content-type": "text/plain; a=application/json" },
+    body: "not JSON",
+  }));
+  assert.equal(spoofed.status, 415);
+  const mixed = await POST(new Request("http://localhost/mcp", {
+    method: "POST",
+    headers: { ...headers, accept: "application/json, text/event-stream", "content-type": "Application/JSON; Charset=UTF-8" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 9, method: "ping" }),
+  }));
+  assert.equal(mixed.status, 200);
+  assert.match(await mixed.text(), /"id":9/);
   const initialized = JSON.parse(data);
   assert.equal(initialized.id, 1);
   assert.equal(initialized.result.protocolVersion, "2025-03-26");
+  const manifest = (await import("../server.json", { with: { type: "json" } })).default;
+  assert.equal(initialized.result.serverInfo.name, manifest.name);
+  assert.equal(initialized.result.serverInfo.version, manifest.version);
   assert.ok(initialized.result.capabilities.tools);
 
   // A batch that cancels its own request must still get a complete response (#204).
@@ -98,6 +114,76 @@ async function runCase() {
   ]);
   assert.match(answer, /"code":-32600/, `self-cancelling batch: HTTP ${selfCancel.status}, ${answer}`);
   assert.equal(selfCancel.status, 400);
+
+  const savedFetch = globalThis.fetch;
+  try {
+    let key: string | null = null;
+    globalThis.fetch = async (_, init) => {
+      key = new Headers(init?.headers).get("authorization");
+      return Response.json({ id: "test", status: "completed", text: "hello" });
+    };
+    const call = await POST(new Request("http://localhost/mcp", {
+      method: "POST",
+      headers: { ...headers, accept: "application/json, text/event-stream", "content-type": 'Application/JSON; profile="a,b"' },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 11, method: "tools/call",
+        params: { name: "get_transcript", arguments: { transcript_id: "test" } } }),
+    }));
+    assert.equal(call.status, 200);
+    assert.match(await call.text(), /hello/);
+    assert.equal(key, "route-test-api-key");
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+
+  const originalFetch = globalThis.fetch;
+  let upstreamCalls = 0;
+  globalThis.fetch = async () => {
+    upstreamCalls++;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    return Response.json({ id: "5551722f-ffff-4f8e-9e8b-7d0d0b2f1a3c", status: "queued" });
+  };
+  try {
+    for (const id of [1, "a", 0, ""]) {
+      const duplicate = await POST(new Request("http://localhost/mcp", {
+        method: "POST",
+        headers: { ...headers, accept: "application/json, text/event-stream", "content-type": "application/json" },
+        body: JSON.stringify([
+          { jsonrpc: "2.0", id, method: "ping" },
+          { jsonrpc: "2.0", id, method: "tools/call", params: {
+            name: "submit_transcript", arguments: { audio_url: "https://example.com/audio.mp3" },
+          } },
+        ]),
+      }));
+      const text = await duplicate.text();
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      assert.equal(duplicate.status, 400, `duplicate ID ${JSON.stringify(id)}: ${text}; upstreamCalls=${upstreamCalls}`);
+      assert.equal(upstreamCalls, 0, "invalid batch must not start billable work");
+      const body = JSON.parse(text);
+      assert.equal(body.error.code, -32600);
+      assert.match(body.error.message, /duplicate/i);
+      assert.equal(body.id, null);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  for (const ids of [[1, 2], [1, "1"]]) {
+    const unique = await POST(new Request("http://localhost/mcp", {
+      method: "POST",
+      headers: { ...headers, accept: "application/json, text/event-stream", "content-type": "application/json" },
+      body: JSON.stringify([
+        ...ids.map((id) => ({ jsonrpc: "2.0", id, method: "ping" })),
+        { jsonrpc: "2.0", method: "notifications/initialized" },
+        { jsonrpc: "2.0", method: "notifications/initialized" },
+      ]),
+    }));
+    assert.equal(unique.status, 200);
+    const results = (await unique.text()).split("\n")
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => JSON.parse(line.slice(5)));
+    assert.equal(results.length, 2, "unique IDs and repeated notifications keep both responses");
+    assert.deepEqual(new Set(results.map((result) => result.id)), new Set(ids));
+  }
 
   // Legacy SSE endpoints are gone: a clean 404, not a stream or a Redis error.
   const sse = await GET(new Request("http://localhost/mcp/sse", {
@@ -130,8 +216,170 @@ async function runCase() {
   assert.equal(abortedBody.error?.code, -32700, "POST /mcp aborted body returns JSON-RPC -32700");
   assert.equal(abortedBody.id, null, "POST /mcp aborted body returns id: null");
 
+  // JSON-RPC 2.0 section 6: an empty batch is an Invalid Request (-32600), not 202 Accepted.
+  const emptyBatch = await POST(new Request("http://localhost/mcp", {
+    method: "POST",
+    headers: { ...headers, accept: "application/json, text/event-stream", "content-type": "application/json" },
+    body: "[]",
+  }));
+  assert.equal(emptyBatch.status, 400, "POST /mcp empty batch answers 400");
+  const emptyBatchBody = await emptyBatch.json() as { error?: { code?: number }; id?: unknown };
+  assert.equal(emptyBatchBody.error?.code, -32600, "POST /mcp empty batch returns JSON-RPC -32600");
+  assert.equal(emptyBatchBody.id, null, "POST /mcp empty batch returns id: null");
+
+  await verifyDisconnectSafety(POST, headers);
+
   assert.deepEqual(urls, [], "no request path connects to Redis");
   redisMock.restore();
+}
+
+async function verifyDisconnectSafety(
+  routePost: (req: Request) => Promise<Response>,
+  baseHeaders: Record<string, string>,
+) {
+  const http = await import("node:http");
+  const { createRequire } = await import("node:module");
+  const reqRequire = createRequire(import.meta.url);
+  const { pipeToNodeResponse } = reqRequire("next/dist/server/pipe-readable.js") as {
+    pipeToNodeResponse: (
+      readable: ReadableStream<Uint8Array>,
+      res: import("node:http").ServerResponse,
+    ) => Promise<void>;
+  };
+
+  const unhandled: unknown[] = [];
+  const onUnhandled = (err: unknown) => { unhandled.push(err); };
+  process.on("unhandledRejection", onUnhandled);
+  const originalFetch = globalThis.fetch;
+
+  let upstreamStarted = () => {};
+  let finishUpstream = () => {};
+  let upstreamCalls = 0;
+
+  globalThis.fetch = (async () => {
+    upstreamCalls++;
+    upstreamStarted();
+    await new Promise<void>((r) => { finishUpstream = r; });
+    return Response.json({ error: "Invalid API key" }, { status: 401 });
+  }) as typeof fetch;
+
+  const toolBody = (id: number) => JSON.stringify({
+    jsonrpc: "2.0",
+    id,
+    method: "tools/call",
+    params: {
+      name: "get_transcript",
+      arguments: { transcript_id: "01234567-89ab-cdef-0123-456789abcdef" },
+    },
+  });
+
+  try {
+    // 1) Direct Web response body cancel while an upstream tool call is still running
+    const readyDirect = new Promise<void>((r) => { upstreamStarted = r; });
+    const directRes = await routePost(new Request("http://localhost/mcp", {
+      method: "POST",
+      headers: { ...baseHeaders, "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: toolBody(10),
+    }));
+    assert.equal(directRes.status, 200, "streaming POST /mcp starts with 200 before client disconnect");
+    await readyDirect;
+    await directRes.body?.cancel();
+    finishUpstream();
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(unhandled.length, 0, `direct res.body.cancel() caused unhandled rejection: ${String(unhandled[0])}`);
+
+    // 2) Cancel mid-read while pull() already has a reader.read() in flight, plus HTTP socket destroy via pipeToNodeResponse
+    const server = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      const webRes = await routePost(new Request(`http://127.0.0.1${req.url}`, {
+        method: req.method,
+        headers: req.headers as Record<string, string>,
+        body: Buffer.concat(chunks),
+      }));
+      res.statusCode = webRes.status;
+      webRes.headers.forEach((v, k) => res.setHeader(k, v));
+      if (webRes.body) await pipeToNodeResponse(webRes.body, res).catch(() => {});
+      else res.end();
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const port = (server.address() as { port: number }).port;
+      const readyHttp = new Promise<void>((r) => { upstreamStarted = r; });
+      const client = http.request({
+        hostname: "127.0.0.1",
+        port,
+        path: "/mcp",
+        method: "POST",
+        headers: {
+          authorization: baseHeaders.authorization ?? "Bearer test-token",
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+      });
+      client.on("error", () => {});
+      client.write(toolBody(11));
+      client.end();
+      await readyHttp;
+      await new Promise((r) => setTimeout(r, 20));
+      client.destroy();
+      await new Promise((r) => setTimeout(r, 50));
+      finishUpstream();
+      await new Promise((r) => setTimeout(r, 100));
+      assert.equal(unhandled.length, 0, `HTTP socket abort caused unhandled rejection: ${String(unhandled[0])}`);
+
+      // 3) Batch of multiple tool calls still drains cleanly without crashing on late writes
+      const readyBatch = new Promise<void>((r) => {
+        let count = 0;
+        upstreamStarted = () => { if (++count === 2) r(); };
+      });
+      const finishers: Array<() => void> = [];
+      globalThis.fetch = (async () => {
+        upstreamStarted();
+        await new Promise<void>((r) => { finishers.push(r); });
+        return Response.json({ error: "Invalid API key" }, { status: 401 });
+      }) as typeof fetch;
+      const batchRes = await routePost(new Request("http://localhost/mcp", {
+        method: "POST",
+        headers: { ...baseHeaders, "content-type": "application/json", accept: "application/json, text/event-stream" },
+        body: `[${toolBody(12)},${toolBody(13)}]`,
+      }));
+      const batchReader = batchRes.body!.getReader();
+      const firstPull = batchReader.read();
+      await readyBatch;
+      await batchReader.cancel();
+      await firstPull.catch(() => {});
+      for (const done of finishers) {
+        done();
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(unhandled.length, 0, `in-flight pull + cancel caused unhandled rejection: ${String(unhandled[0])}`);
+    } finally {
+      server.close();
+    }
+    assert.ok(upstreamCalls >= 2, "upstream fetch was exercised during disconnect scenarios");
+
+    // 4) Completed non-cancelled stream still delivers the full SSE payload and CORS headers
+    globalThis.fetch = (async () =>
+      Response.json({
+        id: "01234567-89ab-cdef-0123-456789abcdef",
+        status: "completed",
+        text: "Hello world.",
+      })) as typeof fetch;
+    const okRes = await routePost(new Request("http://localhost/mcp", {
+      method: "POST",
+      headers: { ...baseHeaders, "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: toolBody(14),
+    }));
+    assert.equal(okRes.status, 200, "completed streaming response keeps status 200");
+    assert.equal(okRes.headers.get("access-control-allow-origin"), "*", "completed streaming response keeps CORS headers");
+    const okText = await okRes.text();
+    assert.match(okText, /Hello world\./, "completed streaming response delivers full payload");
+  } finally {
+    globalThis.fetch = originalFetch;
+    process.off("unhandledRejection", onUnhandled);
+  }
 }
 
 if (process.argv.includes("--case")) {

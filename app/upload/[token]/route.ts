@@ -74,7 +74,7 @@ async function readCapped(req: Request, max: number): Promise<ArrayBuffer | unde
     if (done) break;
     total += value.byteLength;
     if (total > max) {
-      await reader.cancel();
+      await reader.cancel().catch(() => {});
       return undefined;
     }
     chunks.push(value);
