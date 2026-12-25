@@ -126,6 +126,13 @@ function tokenExpiry(accessToken: string): number | undefined {
 }
 
 async function jsonBody(response: Response): Promise<unknown> {
+  if (response.ok) {
+    try {
+      return await response.json();
+    } catch {
+      return null;
+    }
+  }
   const text = await readErrorText(response);
   try {
     return JSON.parse(text);

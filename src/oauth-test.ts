@@ -1127,6 +1127,20 @@ async function run() {
     );
   }
 
+  // valid 200 OK OAuth exchange responses larger than 16 KB must not be truncated into 503
+  {
+    clearExchangeCache();
+    const bigMeta = "m".repeat(17_000);
+    const { deps } = stub([Response.json({ meta: bigMeta, api_key: "large-ok-key" }, { status: 200 })]);
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const res = await handler(mcpRequest(accessToken(Date.now() + 3_600_000, "large-200")));
+    assert(
+      "valid 200 OAuth exchange response over 16 KB succeeds",
+      res.status === 200,
+      `status=${res.status}`
+    );
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 }
