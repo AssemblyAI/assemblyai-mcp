@@ -795,7 +795,19 @@ async function run() {
   });
 
   await withClient(async (client) => {
-    for (const text of ['<speak>Hello <break time="1s"/> world</speak>', '  \n<SPEAK version="1.1">Hi</SPEAK>', "<speak/>", '<?xml version="1.0"?>\n<speak>Hello</speak>']) {
+    for (const text of [
+      '<speak>Hello <break time="1s"/> world</speak>',
+      '  \n<SPEAK version="1.1">Hi</SPEAK>',
+      "<speak/>",
+      '<?xml version="1.0"?>\n<speak>Hello</speak>',
+      "<!-- comment --><speak>hello</speak>",
+      '<?xml version="1.0"?><!-- c --><speak>hello</speak>',
+      '<?xml version="1.0"?><!DOCTYPE speak><speak>hello</speak>',
+      '<?XML version="1.0"?><speak/>',
+      '<!DOCTYPE speak SYSTEM "a>b"><speak/>',
+      '<!DOCTYPE speak [<!-- ] > --><!ENTITY example "a>b">]><!-- c --><speak/>',
+      '\uFEFF <!-- first --> <?style x?> <!-- second --> <SPEAK/>',
+    ]) {
       for (const delivery of ["file", "inline"]) {
         resetMock([tokenOk(), audioOk(new Uint8Array([1]))]);
         const res = await speak(client, { text, delivery });
@@ -807,9 +819,16 @@ async function run() {
         );
       }
     }
-    resetMock([tokenOk()]);
-    const res = await speak(client, { text: "<speaker notes> are not SSML." });
-    assert("17. text that only starts like <speaker is not refused", res.isError !== true, textOf(res));
+    for (const text of [
+      "<speaker notes> are not SSML.",
+      "<!-- note -->plain text with <speak> later",
+      "<!DOCTYPE speak><speaker/>",
+      "<!-- unfinished <speak/>",
+    ]) {
+      resetMock([tokenOk()]);
+      const res = await speak(client, { text });
+      assert(`17. allow text without a speak root: ${text}`, !res.isError && calls.length === 1, textOf(res));
+    }
   });
 
   await withClient(async (client) => {

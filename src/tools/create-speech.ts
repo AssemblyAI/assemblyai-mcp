@@ -56,7 +56,41 @@ function knownVoiceLanguage(voiceId: string): SpeechLanguage | undefined {
 
 /** SSML is not supported: the tags would be spoken, and billed. */
 function looksLikeSsml(text: string): boolean {
-  return /^\s*(?:<\?xml\s+[^?]*\?>\s*)?<speak[\s>/]/i.test(text);
+  let i = 0;
+  let inDoctype = false;
+  let inSubset = false;
+  while (i < text.length) {
+    const char = text[i]!;
+    if (/\s/.test(char)) {
+      i++;
+    } else if (text.startsWith("<!--", i)) {
+      const end = text.indexOf("-->", i + 4);
+      if (end === -1) return false;
+      i = end + 3;
+    } else if (text.startsWith("<?", i)) {
+      const end = text.indexOf("?>", i + 2);
+      if (end === -1) return false;
+      i = end + 2;
+    } else if (inDoctype) {
+      // Quoted literals and the internal subset can contain their own ">" characters.
+      if (char === '"' || char === "'") {
+        const end = text.indexOf(char, i + 1);
+        if (end === -1) return false;
+        i = end + 1;
+        continue;
+      }
+      if (char === "[") inSubset = true;
+      if (char === "]") inSubset = false;
+      if (char === ">" && !inSubset) inDoctype = false;
+      i++;
+    } else if (/^<!doctype\s/i.test(text.slice(i, i + 10))) {
+      inDoctype = true;
+      i += 10;
+    } else {
+      return /^<speak[\s>/]/i.test(text.slice(i));
+    }
+  }
+  return false;
 }
 
 /** The API counts Unicode code points, not UTF-16 units. */
