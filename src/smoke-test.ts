@@ -3795,6 +3795,8 @@ async function run() {
           ["1", "Wait 1 second before"],
           ["42", "Wait 42 seconds"],
           [null, "Wait before"],
+          ["wait 10", "Wait before"],
+          ["9".repeat(310), "Wait before"],
         ] as const) {
           const headers = new Headers({ "Content-Type": "application/json" });
           if (delay !== null) headers.set("Retry-After", delay);
