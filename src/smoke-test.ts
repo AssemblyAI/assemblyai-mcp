@@ -693,6 +693,33 @@ async function run() {
   });
 
   await withClientServer(async (client) => {
+    const language_codes = ["en", "es"];
+    for (const conflict of [{ language_code: "es" }, { language_detection: true }, { language_detection: false }]) {
+      resetMock([jsonResponse(200, { id: "txn-lang", status: "queued" })]);
+      const result = await callTool(client, "submit_transcript", {
+        audio_url: "https://example.com/x.mp3", language_codes, ...conflict,
+      }, "k");
+      const text = result.content?.[0]?.text ?? "";
+      assert(`conflicting code-switching fields: ${JSON.stringify(conflict)}`,
+        result.isError === true && calls.length === 0 && text.includes("language_codes") &&
+          text.includes(Object.keys(conflict)[0]!), text);
+    }
+    resetMock([jsonResponse(200, { id: "txn-lang", status: "queued" })]);
+    const result = await callTool(client, "submit_transcript", {
+      audio_url: "https://example.com/x.mp3", language_codes,
+    }, "k");
+    assert("code-switching alone forwards the original language list",
+      !result.isError && calls.length === 1 &&
+        JSON.stringify(JSON.parse(calls[0]?.body ?? "{}").language_codes) === JSON.stringify(language_codes));
+    resetMock([jsonResponse(200, { id: "txn-fixed", status: "queued" })]);
+    const fixed = await callTool(client, "submit_transcript", {
+      audio_url: "https://example.com/x.mp3", language_code: "en_us",
+    }, "k");
+    assert("single-language mode forwards the fixed language",
+      !fixed.isError && calls.length === 1 && JSON.parse(calls[0]?.body ?? "{}").language_code === "en_us");
+  });
+
+  await withClientServer(async (client) => {
     resetMock([jsonResponse(200, { id: "txn-p1", status: "queued" })]);
     await callTool(
       client,
@@ -701,8 +728,6 @@ async function run() {
         audio_url: "https://example.com/x.mp3",
         prompt: "Cardiology consultation.",
         keyterms_prompt: ["AssemblyAI", "Universal-3"],
-        language_code: "en_us",
-        language_codes: ["en", "es"],
         language_detection: true,
         language_confidence_threshold: 0.6,
         temperature: 0.2,
@@ -735,9 +760,7 @@ async function run() {
     );
     assert(
       "16. language params pass through",
-      body.language_code === "en_us" &&
-        JSON.stringify(body.language_codes) === JSON.stringify(["en", "es"]) &&
-        body.language_detection === true &&
+      body.language_detection === true &&
         body.language_confidence_threshold === 0.6,
       JSON.stringify(body)
     );
