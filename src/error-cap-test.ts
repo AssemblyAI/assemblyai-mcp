@@ -229,6 +229,56 @@ async function run() {
     }
   }
 
+  const marker = "synthetic-marker";
+  const cutOff = JSON.stringify({ errors: [marker, "x".repeat(MAX_ERROR_BODY_BYTES)] });
+  for (const [name, body, detail] of [
+    ["errors array", JSON.stringify({ errors: [marker] }), `{"errors":["${marker}"]}`],
+    ["errors map", JSON.stringify({ errors: { audio_url: marker, token: "private" } }), `{"errors":{"audio_url":"${marker}"}}`],
+    ["title only", JSON.stringify({ title: marker }), `{"title":"${marker}"}`],
+    ["top-level array", JSON.stringify([{ msg: marker }]), `[{"msg":"${marker}"}]`],
+    ["JSON string", JSON.stringify(marker), `"${marker}"`],
+    ["JSON cut off at the body cap", cutOff, cutOff.slice(0, 500)],
+    ["empty object", "{}", undefined],
+  ] as const) {
+    let calls = 0;
+    globalThis.fetch = async () => {
+      calls++;
+      return new Response(body, { status: 422, headers: { "Retry-After": "12" } });
+    };
+    const logs: string[] = [];
+    const originalLog = console.log;
+    let callerError: unknown;
+    try {
+      await requestWithRetry("test-key", "POST", "/v2/transcript", {});
+    } catch (err) {
+      console.log = (line) => logs.push(String(line));
+      try {
+        handleToolError(err, {
+          tool: "submit_transcript", apiKey: "test-key", start: Date.now(), errorEvent: "submit_error",
+        });
+      } catch (error) {
+        callerError = error;
+      } finally {
+        console.log = originalLog;
+      }
+    }
+    const logged = logs.join("");
+    assert(`${name}: the log has only a generic status message`,
+      logs.length === 1 && !logged.includes(marker) && JSON.parse(logged).error.message === "HTTP 422: API error",
+      logged);
+    assert(`${name}: the caller keeps the detail, status and retry delay after one call`,
+      calls === 1 && callerError instanceof AssemblyAIError && callerError.status === 422 &&
+        callerError.retryAfterSeconds === 12 &&
+        callerError.message === (detail ? `HTTP 422: API error (${detail})` : "HTTP 422: API error"),
+      String(callerError));
+  }
+
+  globalThis.fetch = async () => new Response("upstream connect error", { status: 422 });
+  const plain = await requestWithRetry("test-key", "GET", "/v2/transcript/test", undefined, 1).catch((err: unknown) => err);
+  assert("a plain-text error body stays in the message",
+    plain instanceof AssemblyAIError && plain.message === "HTTP 422: upstream connect error" && plain.detail === undefined,
+    String(plain));
+
   globalThis.fetch = originalFetch;
   console.log(`\n${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
