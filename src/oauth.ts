@@ -113,9 +113,13 @@ function headerOf(jwt: string): Record<string, unknown> {
 
 export function localRejection(accessToken: string, now: number): string | undefined {
   const alg = headerOf(accessToken).alg;
-  if (typeof alg !== "string" || alg.toLowerCase() === "none") return "The access token is not a signed JWT";
+  if (typeof alg !== "string" || alg.trim().length === 0 || alg.trim().toLowerCase() === "none") {
+    return "The access token is not a signed JWT";
+  }
   const exp = claimsOf(accessToken).exp;
-  if (typeof exp !== "number" || !Number.isFinite(exp)) return "The access token has no expiry";
+  if (typeof exp !== "number" || !Number.isFinite(exp) || !Number.isFinite(exp * 1000)) {
+    return "The access token has no expiry";
+  }
   if (exp * 1000 + EXP_SKEW_MS <= now) return "The access token has expired";
   return undefined;
 }

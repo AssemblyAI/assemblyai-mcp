@@ -733,6 +733,28 @@ async function run() {
     assert("14c. and frees its slot: the next exchange reaches AssemblyAI", next.status === 200 && exchanges.length === 1, `${next.status} ${exchanges.length}`);
   }
 
+  {
+    clearExchangeCache();
+    const { deps, exchanges } = stub([]);
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const futureExp = Math.floor(NOW / 1000) + 3600;
+    const make = (header: Record<string, unknown>, payload: Record<string, unknown>) =>
+      `${Buffer.from(JSON.stringify(header)).toString("base64url")}.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.sig`;
+    for (const [label, tok] of [
+      ["empty alg", make({ alg: "" }, { exp: futureExp })],
+      ["whitespace alg", make({ alg: "   " }, { exp: futureExp })],
+      ["padded none alg", make({ alg: "NONE " }, { exp: futureExp })],
+      ["overflowing exp", make({ alg: "RS256" }, { exp: 1e308 })],
+    ] as const) {
+      const res = await handler(mcpRequest(tok));
+      assert(
+        `#339 localRejection rejects ${label} without calling upstream`,
+        res.status === 401 && exchanges.length === 0,
+        `${res.status} exchanges=${exchanges.length}`
+      );
+    }
+  }
+
   // #117. Discovery follows RFC 9728 / RFC 6750.
   {
     const savedHosts = process.env.PUBLIC_HOSTS;
