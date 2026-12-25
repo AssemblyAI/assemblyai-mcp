@@ -3786,30 +3786,28 @@ async function run() {
   // #324 submit_transcript and delete_transcript honor Retry-After on HTTP 429
   {
     await withClientServer(async (client) => {
-      resetMock([
-        new Response(JSON.stringify({ error: "Too many requests" }), {
-          status: 429,
-          headers: { "Content-Type": "application/json", "Retry-After": "42" },
-        }),
-      ]);
-      const sub = await callTool(client, "submit_transcript", { audio_url: "https://example.com/a.mp3" }, "k");
-      assert(
-        "#324 submit_transcript surfaces Retry-After wait on 429",
-        sub.isError === true && (sub.content?.[0]?.text ?? "").includes("42 seconds"),
-        sub.content?.[0]?.text
-      );
-      resetMock([
-        new Response(JSON.stringify({ error: "Too many requests" }), {
-          status: 429,
-          headers: { "Content-Type": "application/json", "Retry-After": "17" },
-        }),
-      ]);
-      const del = await callTool(client, "delete_transcript", { transcript_id: "txn-429" }, "k");
-      assert(
-        "#324 delete_transcript surfaces Retry-After wait on 429",
-        del.isError === true && (del.content?.[0]?.text ?? "").includes("17 seconds"),
-        del.content?.[0]?.text
-      );
+      for (const [tool, args] of [
+        ["submit_transcript", { audio_url: "https://example.com/a.mp3" }],
+        ["delete_transcript", { transcript_id: "txn-429" }],
+      ] as const) {
+        for (const [delay, expected] of [
+          ["0", "Wait 0 seconds"],
+          ["1", "Wait 1 second before"],
+          ["42", "Wait 42 seconds"],
+          [null, "Wait before"],
+        ] as const) {
+          const headers = new Headers({ "Content-Type": "application/json" });
+          if (delay !== null) headers.set("Retry-After", delay);
+          resetMock([new Response('{"error":"Too many requests"}', { status: 429, headers })]);
+          const result = await callTool(client, tool, args, "k");
+          const text = result.content?.[0]?.text ?? "";
+          assert(
+            `#324 ${tool} handles Retry-After=${delay} without retrying`,
+            result.isError === true && text.includes(expected) && calls.length === 1,
+            text
+          );
+        }
+      }
     });
   }
 
