@@ -9,7 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 import { registerTools } from "./server";
-import { log, logError, MAX_LOG_FIELD_CHARS, MAX_LOG_STACK_CHARS } from "./log";
+import { capForLog, log, logError, MAX_LOG_FIELD_CHARS, MAX_LOG_STACK_CHARS } from "./log";
 import { MAX_BODY_BYTES, MAX_JSON_DEPTH, withJsonBodyCheck } from "./json-body";
 import { renderSuSummary } from "./transcript-sections";
 
@@ -4019,6 +4019,30 @@ async function run() {
         pastText
       );
     });
+  }
+
+  // log() and capForLog() handle BigInt, Date, and Error safely without throwing or turning them into {}
+  {
+    const lines: string[] = [];
+    const origLog = console.log;
+    console.log = (line: string) => lines.push(String(line));
+    let threw = false;
+    try {
+      log({ event: "test_builtins", count: BigInt(42), at: new Date("2026-01-01T00:00:00.000Z"), err: new Error("boom") });
+    } catch {
+      threw = true;
+    } finally {
+      console.log = origLog;
+    }
+    const parsed = lines[0] ? JSON.parse(lines[0]) as Record<string, unknown> : {};
+    assert(
+      "log serializes BigInt, Date, and Error without throwing or emitting empty objects",
+      !threw && parsed.count === "42" && parsed.at === "2026-01-01T00:00:00.000Z" &&
+        typeof parsed.err === "object" && (parsed.err as { message?: string }).message === "boom",
+      lines[0]
+    );
+    const capped = capForLog({ d: new Date("2026-01-01T00:00:00.000Z"), n: BigInt(7) }) as Record<string, unknown>;
+    assert("capForLog preserves Date ISO string and stringifies BigInt", capped.d === "2026-01-01T00:00:00.000Z" && capped.n === "7", JSON.stringify(capped));
   }
 
   globalThis.fetch = originalFetch;

@@ -11,6 +11,14 @@ export function capForLog(value: unknown, depth = 0): unknown {
       ? `${value.slice(0, MAX_LOG_FIELD_CHARS)}…[+${value.length - MAX_LOG_FIELD_CHARS} chars]`
       : value;
   }
+  if (typeof value === "bigint") return value.toString();
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? "Invalid Date" : value.toISOString();
+  if (value instanceof Error) {
+    return {
+      name: capText(value.name, MAX_LOG_FIELD_CHARS),
+      message: capText(scrubForLog(value.message), MAX_LOG_FIELD_CHARS),
+    };
+  }
   if (depth >= 3 || value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) return value.map((item) => capForLog(item, depth + 1));
   return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, capForLog(v, depth + 1)]));
