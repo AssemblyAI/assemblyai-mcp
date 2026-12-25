@@ -174,23 +174,39 @@ export function withJsonBodyCheck(
     const contentType = req.headers.get("content-type") ?? "";
     const json = contentType.split(";", 1)[0]?.trim().toLowerCase() === "application/json";
     const unquoted = contentType.replace(/"(?:[^"\\]|\\.)*"/g, "");
-    if (json && !unquoted.includes(",")) {
+    const hasUnterminatedQuote = unquoted.includes('"');
+    const charsetMatch = /;\s*charset\s*=\s*(?:"([^"]*)"|([^;\s,]+))/i.exec(contentType);
+    const nonUtf8Charset =
+      charsetMatch !== null && (charsetMatch[1] ?? charsetMatch[2] ?? "").trim().toLowerCase() !== "utf-8";
+    const cancelOriginal = () => {
+      void req.body?.cancel().catch(() => {});
+    };
+    if (json && !unquoted.includes(",") && !hasUnterminatedQuote && !nonUtf8Charset) {
       // req.json(), which mcp-handler reads the body with, ignores one leading UTF-8 BOM.
       const text = bytes.toString("utf8").replace(/^\uFEFF/, "");
-      if (exceedsJsonDepth(text, MAX_JSON_DEPTH)) return tooDeep();
+      if (exceedsJsonDepth(text, MAX_JSON_DEPTH)) {
+        cancelOriginal();
+        return tooDeep();
+      }
       let body: unknown;
       try {
         body = JSON.parse(text);
       } catch {
+        cancelOriginal();
         return rpcError(400, -32700, "Parse error: the request body is not valid JSON.");
       }
       if (Array.isArray(body) && body.length === 0) {
+        cancelOriginal();
         return rpcError(400, -32600, "Invalid Request: JSON-RPC batch must not be empty.");
       }
       if (hasDuplicateRequestIds(body)) {
+        cancelOriginal();
         return rpcError(400, -32600, "Invalid Request: a batch cannot contain duplicate request IDs.");
       }
-      if (cancelsOwnRequest(body)) return selfCancelling();
+      if (cancelsOwnRequest(body)) {
+        cancelOriginal();
+        return selfCancelling();
+      }
       // mcp-handler selects its JSON reader using a case-sensitive substring check.
       if (contentType !== "application/json") {
         const headers = new Headers(req.headers);
@@ -198,10 +214,11 @@ export function withJsonBodyCheck(
         headers.delete("content-length");
         // NextRequest can come from a different realm. Preserve the auth attached by withMcpAuth.
         const normalized = new Request(req.url, { method: req.method, headers, body: text, signal: req.signal });
-        void req.body?.cancel().catch(() => {});
+        cancelOriginal();
         return handler(Object.assign(normalized, { auth: Reflect.get(req, "auth") }));
       }
     } else if (json || contentType.toLowerCase().includes("application/json")) {
+      cancelOriginal();
       return rpcError(415, -32000, "Unsupported Media Type: Content-Type must be application/json");
     }
     return handler(req);

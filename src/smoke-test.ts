@@ -3996,6 +3996,57 @@ async function run() {
     });
   }
 
+  // 68. withJsonBodyCheck cancels req.body on 400, rejects unterminated quotes and non-UTF-8 charsets
+  {
+    const { withJsonBodyCheck } = await import("./json-body");
+    let cancelled = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(new TextEncoder().encode("not json"));
+        c.close();
+      },
+      cancel() {
+        cancelled++;
+      },
+    });
+    const req = new Request("http://localhost/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: stream,
+      // @ts-expect-error Node fetch extension
+      duplex: "half",
+    });
+    const checked = withJsonBodyCheck(async () => new Response("ok"));
+    const origProtoCancel = ReadableStream.prototype.cancel;
+    let badJson: Response;
+    ReadableStream.prototype.cancel = function (reason?: unknown) {
+      cancelled++;
+      return origProtoCancel.call(this, reason);
+    };
+    try {
+      badJson = await checked(req);
+    } finally {
+      ReadableStream.prototype.cancel = origProtoCancel;
+    }
+    assert("68. withJsonBodyCheck cancels original req.body on 400", badJson.status === 400 && cancelled > 0, `cancelled=${cancelled}`);
+    const unterminated = await checked(
+      new Request("http://localhost/mcp", {
+        method: "POST",
+        headers: { "content-type": 'application/json; foo="a\\' },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+      })
+    );
+    assert("68. withJsonBodyCheck rejects unterminated quoted Content-Type", unterminated.status === 415, `status=${unterminated.status}`);
+    const nonUtf8 = await checked(
+      new Request("http://localhost/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json; charset=iso-8859-1" },
+        body: Buffer.from('{"a":"caf\xE9"}', "latin1"),
+      })
+    );
+    assert("68. withJsonBodyCheck rejects non-UTF-8 charset", nonUtf8.status === 415, `status=${nonUtf8.status}`);
+  }
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);
