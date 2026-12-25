@@ -151,6 +151,9 @@ export function withJsonBodyCheck(
       } catch {
         return rpcError(400, -32700, "Parse error: the request body is not valid JSON.");
       }
+      if (Array.isArray(body) && body.length === 0) {
+        return rpcError(400, -32600, "Invalid Request: JSON-RPC batch must not be empty.");
+      }
       if (hasDuplicateRequestIds(body)) {
         return rpcError(400, -32600, "Invalid Request: a batch cannot contain duplicate request IDs.");
       }
