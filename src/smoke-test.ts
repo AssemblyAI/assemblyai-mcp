@@ -2532,7 +2532,7 @@ async function run() {
       pull() { return new Promise<void>(() => {}); },
     });
     const beforeStall = Date.now();
-    const stalledRes = await withJsonBodyCheck(inner, 250)(
+    const pendingResponse = withJsonBodyCheck(inner, 250)(
       new Request("http://localhost/mcp", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -2540,6 +2540,11 @@ async function run() {
         duplex: "half",
       } as RequestInit)
     );
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      watchdog = setTimeout(() => reject(new Error("Stalled request did not return within 5 seconds")), 5_000);
+    });
+    const stalledRes = await Promise.race([pendingResponse, deadline]).finally(() => clearTimeout(watchdog));
     const stalledBody = await stalledRes.json();
     assert(
       "57. a stalled body gets 408 within the body-read budget, without reaching the handler",
