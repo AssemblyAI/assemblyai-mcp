@@ -601,19 +601,22 @@ export function registerSubmitTranscript(server: McpServer): void {
           file_param: fileParam,
           source,
         });
+        const throttled = typeof record.throttled === "boolean" ? record.throttled : undefined;
+        const nextStep = (throttled ? "AssemblyAI reports this transcript is throttled. " : "") +
+          "Call get_transcript with this transcript_id every ~3s until status is completed or error.";
         return {
           content: [
             {
               type: "text" as const,
               text:
-                `Submitted. transcript_id=${record.id} status=${record.status}. ` +
-                `Call get_transcript with this id every ~3s until status is completed or error.`,
+                `Submitted. transcript_id=${record.id} status=${record.status}${throttled === undefined ? "" : ` throttled=${throttled}`}. ` + nextStep,
             },
           ],
           structuredContent: {
             transcript_id: record.id,
             status: record.status,
-            next_step: "Call get_transcript with this transcript_id every ~3s until status is completed or error.",
+            ...(throttled === undefined ? {} : { throttled }),
+            next_step: nextStep,
           },
         };
       } catch (err) {

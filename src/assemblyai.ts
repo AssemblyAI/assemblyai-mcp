@@ -110,6 +110,7 @@ interface TranscriptSubmitOptions {
 export interface TranscriptRecord {
   id: string;
   status: "queued" | "processing" | "completed" | "error";
+  throttled?: boolean | null;
   text?: string;
   confidence?: number | null;
   language_code?: string | null;

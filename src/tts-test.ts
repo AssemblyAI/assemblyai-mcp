@@ -206,11 +206,11 @@ async function run() {
         !file.isError && String(file.structuredContent?.[field]).includes('"language":"japanese"'), textOf(file));
     }
 
-    resetMock([]);
-    const mismatch = await speak(client, { ...args, voice_id: "aai-kyla" });
-    assert("a mismatched voice suggests the Japanese default without an empty voice list",
-      mismatch.isError === true && calls.length === 0 && textOf(mismatch).includes("default japanese voice") &&
-      !textOf(mismatch).includes("use one of:"), textOf(mismatch));
+    resetMock([tokenOk()]);
+    const cross = await speak(client, { ...args, voice_id: "aai-kyla" });
+    assert("a known English voice can speak Japanese with a quality notice",
+      !cross.isError && textOf(cross).includes("recorded in english") &&
+      String(cross.structuredContent?.command).includes('"language":"japanese"'), textOf(cross));
   });
 
   await withClient(async (client) => {
@@ -258,7 +258,7 @@ async function run() {
     assert(
       "3. the command posts a buffered MP3 JSON request to the TTS host and saves speech-<random>.mp3",
       /^speech-[0-9a-f]{8}\.mp3$/.test(outputFile) &&
-        command.startsWith(`curl -sS -o '${outputFile}' `) && command.endsWith("'https://tts.us.assemblyai.com/v1/speech'") &&
+        command.startsWith(`curl -sS --max-time 610 -o '${outputFile}' `) && command.endsWith("'https://tts.us.assemblyai.com/v1/speech'") &&
         command.includes("-H 'Content-Type: application/json' -d '") &&
         command.includes('"encoding":"mp3"') && command.includes('"stream":false') &&
         text.includes(`saves the audio as ${outputFile}`) && res.structuredContent?.delivery === "file",
@@ -317,7 +317,7 @@ async function run() {
     );
     assert(
       "4. the words are exactly curl's arguments, nothing extra",
-      words.filter((w) => w !== "").length === 12 && words[11] === "https://tts.us.assemblyai.com/v1/speech",
+      words.filter((w) => w !== "").length === 14 && words[13] === "https://tts.us.assemblyai.com/v1/speech",
       JSON.stringify(words)
     );
     assert(
@@ -735,6 +735,15 @@ async function run() {
     resetMock([tokenOk()]);
     const res = await speak(client, { text: "Hello there." });
     const next = String(res.structuredContent?.next_step ?? "");
+    for (const [view, guidance] of [["text", textOf(res)], ["structured", next]] as const) {
+      assert(
+        `file delivery: ${view} distinguishes a partial HTTP 200 transfer from a complete one`,
+        guidance.includes("Exit code 28") && guidance.includes("timed out") &&
+          guidance.includes("$LASTEXITCODE") && guidance.includes("nonzero") &&
+          guidance.includes("incomplete") && guidance.includes("may already have been billed"),
+        guidance
+      );
+    }
     assert(
       "15. file next_step says each run bills again, run it once, 401 = expired, do not show the command",
       next.includes("Each run bills again. Run it once") && next.includes("401 means the command expired") &&
@@ -786,7 +795,7 @@ async function run() {
   });
 
   await withClient(async (client) => {
-    for (const text of ['<speak>Hello <break time="1s"/> world</speak>', '  \n<SPEAK version="1.1">Hi</SPEAK>', "<speak/>"]) {
+    for (const text of ['<speak>Hello <break time="1s"/> world</speak>', '  \n<SPEAK version="1.1">Hi</SPEAK>', "<speak/>", '<?xml version="1.0"?>\n<speak>Hello</speak>']) {
       for (const delivery of ["file", "inline"]) {
         resetMock([tokenOk(), audioOk(new Uint8Array([1]))]);
         const res = await speak(client, { text, delivery });
@@ -877,7 +886,7 @@ async function run() {
     const bare = rest.join("").replace(/\s+/g, " ").trim();
     assert(
       "19. outside the literals there is only fixed code: WriteAllText, curl.exe (not the curl alias), Remove-Item with $PWD paths",
-      bare === "[IO.File]::WriteAllText((Join-Path $PWD ), ); curl.exe -sS -o (Join-Path $PWD ) -w -H -H --data-binary ( + (Join-Path $PWD )) ; Remove-Item -LiteralPath (Join-Path $PWD )",
+      bare === "[IO.File]::WriteAllText((Join-Path $PWD ), ); curl.exe -sS --max-time 610 -o (Join-Path $PWD ) -w -H -H --data-binary ( + (Join-Path $PWD )) ; Remove-Item -LiteralPath (Join-Path $PWD )",
       bare
     );
     assert("19. the PowerShell command never holds the API key", !ps.includes(KEY));
@@ -885,15 +894,18 @@ async function run() {
 
   await withClient(async (client) => {
     for (const delivery of ["file", "inline"]) {
-      resetMock([tokenOk(), audioOk(new Uint8Array([1]))]);
-      const res = await speak(client, { text: "Hallo, wie geht es dir?", voice_id: "aai-carrie", language: "german", delivery });
-      const text = textOf(res);
-      assert(
-        `20. aai-carrie (english) with language "german" and ${delivery} is refused with no request`,
-        res.isError === true && calls.length === 0 && text.includes('voice_id "aai-carrie" speaks english, but language is "german"') &&
-          text.includes("aai-magdalena") && text.includes("aai-jorg") && text.includes("Nothing was billed"),
-        `${text} | ${calls.length} calls`
-      );
+      resetMock([delivery === "inline" ? audioOk(new Uint8Array([1]), {
+        "X-TTS-Voice-Id": "aai-carrie", "X-TTS-Language": "spanish",
+      }) : tokenOk()]);
+      const res = await speak(client, { text: "Hola.", voice_id: "aai-carrie", language: "spanish", delivery });
+      const bodies = delivery === "inline" ? [calls[0]?.body ?? ""] :
+        [String(res.structuredContent?.command), String(res.structuredContent?.command_powershell)];
+      assert(`20. ${delivery} preserves the explicit voice and language with one request`,
+        !res.isError && calls.length === 1 && bodies.every(body =>
+          body.includes('"voice_id":"aai-carrie"') && body.includes('"language":"spanish"')), textOf(res));
+      assert(`20. ${delivery} explains the accent in both outputs`,
+        [textOf(res), String(res.structuredContent?.next_step)].every(view =>
+          view.includes("recorded in english") && view.includes("accent")), textOf(res));
     }
     resetMock([tokenOk()]);
     let res = await speak(client, { text: "Hallo.", voice_id: "aai-jorg", language: "german" });
@@ -1118,6 +1130,126 @@ async function run() {
       words[words.indexOf("-d") + 1]
     );
   });
+
+  {
+    const brokenStream = () =>
+      new ReadableStream<Uint8Array>({
+        pull() {
+          throw new TypeError("terminated");
+        },
+      });
+
+    await withClient(async (client) => {
+      resetMock([new Response(brokenStream(), { status: 401 })]);
+      const authDrop = await speak(client, { text: "Hello.", delivery: "inline" });
+      assert(
+        "23. 401 with dropped error body still returns the standard rejected-key message",
+        authDrop.isError === true &&
+          textOf(authDrop).includes("rejected the API key") &&
+          textOf(authDrop).includes("re-authenticate"),
+        textOf(authDrop)
+      );
+
+      resetMock([new Response(brokenStream(), { status: 429, headers: { "Retry-After": "7" } })]);
+      const limited = await speak(client, { text: "Hello.", delivery: "inline" });
+      assert(
+        "#233. dropped 429 body keeps the wait hint without retrying speech",
+        limited.isError === true && textOf(limited).includes("HTTP 429") &&
+          textOf(limited).includes("Wait 7 seconds") && calls.length === 1,
+        textOf(limited)
+      );
+
+      resetMock([new Response(brokenStream(), { status: 500 })]);
+      const err500Drop = await speak(client, { text: "Hello.", delivery: "inline" });
+      assert(
+        "23. 500 with dropped error body still returns a temporary TtsError, not raw stream error",
+        err500Drop.isError === true &&
+          textOf(err500Drop).includes("HTTP 500") &&
+          textOf(err500Drop).includes("temporary"),
+        textOf(err500Drop)
+      );
+    });
+
+    resetMock([
+      new Response(brokenStream(), { status: 401 }),
+      json(200, { token: "unexpected-retry" }),
+    ]);
+    let tokenErr: unknown;
+    try {
+      await createTtsToken(KEY, 300, 1000);
+    } catch (e) {
+      tokenErr = e;
+    }
+    assert(
+      "23. createTtsToken preserves 401 without retrying when error body drops",
+      tokenErr instanceof AssemblyAIError && tokenErr.status === 401 && calls.length === 1,
+      `status=${(tokenErr as { status?: unknown })?.status} calls=${calls.length} err=${String(tokenErr)}`
+    );
+
+    const realFetch = globalThis.fetch;
+    const keepAlive = setInterval(() => {}, 1_000);
+    try {
+      globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const signal = init?.signal;
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            signal?.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+          },
+        });
+        return new Response(body, { status: 500 });
+      }) as typeof fetch;
+      let errBodyTimeout: unknown;
+      try {
+        await createSpeech(KEY, { text: "Hello.", format: "mp3" }, { timeoutMs: 150 });
+      } catch (e) {
+        errBodyTimeout = e;
+      }
+      assert(
+        "23. stalled 500 error body returns TtsError(500), not billed TimeoutError",
+        errBodyTimeout instanceof AssemblyAIError &&
+          errBodyTimeout.status === 500 &&
+          errBodyTimeout.name !== "TimeoutError",
+        `${(errBodyTimeout as Error)?.name} status=${(errBodyTimeout as { status?: unknown })?.status} ${String(errBodyTimeout)}`
+      );
+
+      let stalledTokenError: unknown;
+      try {
+        await createTtsToken(KEY, SPEECH_TOKEN_TTL_SECONDS, 150);
+      } catch (e) {
+        stalledTokenError = e;
+      }
+      assert(
+        "#233. stalled token error body preserves HTTP 500 at the deadline",
+        stalledTokenError instanceof AssemblyAIError && stalledTokenError.status === 500,
+        String(stalledTokenError)
+      );
+
+      globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const signal = init?.signal;
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array(100));
+            signal?.addEventListener("abort", () => controller.error(new Error("aborted non-timeout")), { once: true });
+          },
+        });
+        return new Response(body, { status: 200, headers: { "Content-Type": "audio/mpeg" } });
+      }) as typeof fetch;
+      let audioTimeout: unknown;
+      try {
+        await createSpeech(KEY, { text: "Hello.", format: "mp3" }, { timeoutMs: 150, maxBytes: MAX_INLINE_AUDIO_BYTES });
+      } catch (e) {
+        audioTimeout = e;
+      }
+      assert(
+        "23. 200 audio stream abort normalizes to TimeoutError so create_speech warns about billing",
+        audioTimeout instanceof Error && audioTimeout.name === "TimeoutError",
+        `${(audioTimeout as Error)?.name}: ${String(audioTimeout)}`
+      );
+    } finally {
+      globalThis.fetch = realFetch;
+      clearInterval(keepAlive);
+    }
+  }
 
   console.log(`\n${passed} passed, ${failed} failed`);
   finished = true;

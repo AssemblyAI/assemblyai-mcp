@@ -1,4 +1,3 @@
-import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { understandTranscript } from "../llm-gateway";
@@ -68,7 +67,8 @@ export function registerUnderstandTranscript(server: McpServer): void {
           latencyMs: Date.now() - start,
         });
 
-        const lines: string[] = [`transcript_id=${args.transcript_id}`];
+        const requestId = response.request_id ? ` request_id=${response.request_id}` : "";
+        const lines: string[] = [`transcript_id=${args.transcript_id}${requestId}`];
         if (response.translated_texts && Object.keys(response.translated_texts).length > 0) {
           lines.push(...renderTranslations(response.translated_texts));
         }
