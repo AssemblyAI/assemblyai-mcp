@@ -9,6 +9,14 @@ import { withProgress } from "../progress";
 import { handleToolError, requireApiKey } from "../tool-errors";
 import { transcriptIdSchema } from "../transcript-id";
 
+function speechUnderstandingRateLimitMessage(retryAfterSeconds: number | undefined): string {
+  const wait =
+    retryAfterSeconds !== undefined
+      ? `Wait ${retryAfterSeconds} second${retryAfterSeconds === 1 ? "" : "s"}, then retry once.`
+      : "Retry shortly.";
+  return `Speech Understanding rate limit reached (30 requests/min on paid accounts, 2/min free). ${wait}`;
+}
+
 export function registerUnderstandTranscript(server: McpServer): void {
   server.registerTool(
     "understand_transcript",
@@ -92,8 +100,7 @@ export function registerUnderstandTranscript(server: McpServer): void {
           start,
           transcriptId: args.transcript_id,
           notFoundMessage: `Transcript ${args.transcript_id} not found or deleted for this API key (404). Make sure it completed and belongs to the same key.`,
-          rateLimitMessage:
-            "Speech Understanding rate limit reached (30 requests/min on paid accounts, 2/min free). Retry shortly.",
+          rateLimitMessage: speechUnderstandingRateLimitMessage,
           errorEvent: "understanding_error",
         });
       }
