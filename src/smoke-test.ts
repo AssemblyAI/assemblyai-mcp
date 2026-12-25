@@ -2290,6 +2290,11 @@ async function run() {
       publicOrigin("mcp.example.org", null) === "https://mcp.example.org" &&
         publicOrigin("other.example.net:8443", null) === "https://other.example.net:8443"
     );
+    for (const local of ["localhost:9999", "127.1:8080", "[::1]:7777"]) {
+      assert("51b. public host ignores forwarded loopback " + local, publicOrigin(local, "mcp.assemblyai.com") === prod);
+      assert("51b. configured public host stays HTTPS", publicOrigin(local, "mcp.example.org:8443") === "https://mcp.example.org:8443");
+    }
+    assert("51b. local reverse proxy keeps its external port", publicOrigin("localhost:8080", "app:3000") === "http://localhost:8080");
     assert("51b. IPv4 shorthand for loopback is normalized", publicOrigin("127.1:3000", null) === "http://127.0.0.1:3000");
     for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
     Object.assign(process.env, saved);

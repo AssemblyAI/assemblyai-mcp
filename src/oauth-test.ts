@@ -434,6 +434,16 @@ async function run() {
   }
 
   {
+    for (const get of [resourceMetadata, pathAwareResourceMetadata]) {
+      const metadata = get(new Request("https://mcp.assemblyai.com/.well-known/oauth-protected-resource", {
+        headers: { host: "mcp.assemblyai.com", "x-forwarded-host": "localhost:8080" },
+      }));
+      assert("public resource metadata stays on HTTPS", (await metadata.json()).resource === "https://mcp.assemblyai.com/mcp");
+      assert("origin-dependent metadata is not cached", metadata.headers.get("Cache-Control") === "no-store");
+    }
+  }
+
+  {
     const savedHosts = process.env.PUBLIC_HOSTS;
     process.env.PUBLIC_HOSTS = "mcp.example.com";
     const res = resourceMetadata(new Request("https://mcp.example.com/.well-known/oauth-protected-resource"));
