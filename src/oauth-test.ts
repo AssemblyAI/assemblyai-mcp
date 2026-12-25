@@ -985,6 +985,26 @@ async function run() {
     );
   }
 
+  for (const [body, expected] of [
+    [{ detail: "first", error_description: "second", message: "third", error: "last" }, "first"],
+    [{ detail: "", error_description: "second", message: "third", error: "last" }, "second"],
+    [{ detail: {}, error_description: false, message: "third", error: "last" }, "third"],
+    [{ detail: null, error_description: [], message: "", error: "last" }, "last"],
+    [{ detail: 42, error_description: "", message: null, error: {} }, "HTTP 401"],
+  ] as const) {
+    clearExchangeCache();
+    const { deps } = stub([Response.json(body, { status: 401 })]);
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const res = await handler(mcpRequest(accessToken(undefined, "precedence")));
+    const challenge = res.headers.get("WWW-Authenticate") ?? "";
+    const { error_description } = await res.json();
+    assert(
+      `#317 OAuth error precedence selects "${expected}"`,
+      res.status === 401 && error_description === expected && challenge.includes(`error_description="${expected}"`),
+      challenge
+    );
+  }
+
   for (const field of ["message", "error_description"]) {
     clearExchangeCache();
     const { deps } = stub([Response.json({ error: "insufficient_scope", [field]: "Consent required" }, { status: 403 })]);
