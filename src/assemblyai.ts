@@ -53,6 +53,28 @@ export function parseRetryAfter(value: string | null, now: number = Date.now()):
   if (!standard.test(text) && !rfc850.test(text) && !asctime.test(text)) return undefined;
   const at = Date.parse(asctime.test(text) ? text + " GMT" : text);
   if (Number.isNaN(at)) return undefined;
+  const parsed = new Date(at);
+  const months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+  const stdMatch = /^[A-Za-z]{3}, (\d{2}) ([A-Za-z]{3}) (\d{4}) /.exec(text);
+  const rfcMatch = /^[A-Za-z]{6,9}, (\d{2})-([A-Za-z]{3})-(\d{2}) /.exec(text);
+  const ascMatch = /^[A-Za-z]{3} ([A-Za-z]{3}) ([ \d]\d) \d{2}:\d{2}:\d{2} (\d{4})$/.exec(text);
+  const expectedDay = stdMatch ? Number(stdMatch[1]) : rfcMatch ? Number(rfcMatch[1]) : ascMatch ? Number(ascMatch[2]) : NaN;
+  const expectedMonth = stdMatch
+    ? months.indexOf(stdMatch[2]!.toLowerCase())
+    : rfcMatch
+      ? months.indexOf(rfcMatch[2]!.toLowerCase())
+      : ascMatch
+        ? months.indexOf(ascMatch[1]!.toLowerCase())
+        : -1;
+  const expectedYear = stdMatch ? Number(stdMatch[3]) : ascMatch ? Number(ascMatch[3]) : rfcMatch ? parsed.getUTCFullYear() : NaN;
+  if (
+    expectedMonth < 0 ||
+    parsed.getUTCMonth() !== expectedMonth ||
+    parsed.getUTCDate() !== expectedDay ||
+    parsed.getUTCFullYear() !== expectedYear
+  ) {
+    return undefined;
+  }
   return Math.max(0, Math.ceil((at - now) / 1000));
 }
 

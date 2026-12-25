@@ -3996,6 +3996,24 @@ async function run() {
     });
   }
 
+  // 68. parseRetryAfter rejects impossible calendar dates that V8 Date.parse rolls over
+  {
+    const { parseRetryAfter } = await import("./assemblyai");
+    const now = Date.parse("2027-01-01T00:00:00Z");
+    assert(
+      "68. parseRetryAfter rejects Feb 30 rollover date",
+      parseRetryAfter("Mon, 30 Feb 2027 00:00:00 GMT", now) === undefined
+    );
+    assert(
+      "68. parseRetryAfter rejects Apr 31 rollover date",
+      parseRetryAfter("Fri, 31 Apr 2027 00:00:00 GMT", now) === undefined
+    );
+    assert(
+      "68. parseRetryAfter still accepts valid leap-day date",
+      parseRetryAfter("Tue, 29 Feb 2028 00:00:00 GMT", now) !== undefined
+    );
+  }
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);
