@@ -272,6 +272,12 @@ async function run() {
     assert("7b. URL paths do not imply missing scope and credentials stay private",
       echo.status === 401 && !(await echo.text()).includes("vercel-oidc-token") &&
       !echo.headers.get("WWW-Authenticate")?.includes("vercel-oidc-token"));
+    const { deps: longDeps } = stub([
+      Response.json({ detail: "x".repeat(1100) + " missing_required_aai_api_scope" }, { status: 403 }),
+    ]);
+    const long = await withOAuthExchange(recorder().handler, longDeps)(mcpRequest(accessToken(undefined, "long")));
+    assert("7b. scope detection precedes the client detail limit", long.status === 403 &&
+      (await long.json()).error_description.length === 1024);
     const scopeDetail = "missing_required_aai_api_scope";
     const urlDetail = "Re-authorize at https://www.assemblyai.com/app/connections";
     const { deps } = stub([

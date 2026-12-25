@@ -304,8 +304,9 @@ async function exchangeUpstream(
   }
 
   const rawDetail = detailOf(parsed, response.status);
-  const detail = rawDetail.split(serviceToken).join("[redacted]").split(accessToken).join("[redacted]")
-    .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, "[redacted]").slice(0, 1024);
+  const filteredDetail = rawDetail.split(serviceToken).join("[redacted]").split(accessToken).join("[redacted]")
+    .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, "[redacted]");
+  const detail = filteredDetail.slice(0, 1024);
   const loggedDetail = scrubForLog(detail) ?? `HTTP ${response.status}`;
   if (response.status === 401 && detail === "Unknown client") {
     // "Unknown client": AssemblyAI refused this deployment's service token, which sign-in can't fix. Log its claims, never the token.
@@ -326,7 +327,7 @@ async function exchangeUpstream(
   if (response.status === 403) {
     log({ event: "oauth_exchange_rejected", level: "warn", tokenHash: tokenId, status: 403, detail: loggedDetail });
     // Only a missing-scope 403 is fixed by a new consent; other AssemblyAI 403s need a fresh sign-in, which a 401 starts.
-    return /scope/i.test(detail.replace(/https?:\/\/\S+/gi, ""))
+    return /scope/i.test(filteredDetail.replace(/https?:\/\/\S+/gi, ""))
       ? { kind: "insufficient_scope", detail }
       : { kind: "rejected", detail };
   }
