@@ -249,7 +249,12 @@ export function renderSpeechUnderstanding(response: SpeechUnderstandingResponse)
 }
 
 export function formatScore(value: unknown): string {
-  return typeof value === "number" ? value.toFixed(2) : String(value);
+  if (typeof value === "number") return Number.isFinite(value) ? value.toFixed(2) : "";
+  try {
+    return String(value);
+  } catch {
+    return "";
+  }
 }
 
 export function renderContentSafety(labels: ContentSafetyLabels): string[] {

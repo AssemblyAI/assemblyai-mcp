@@ -11,7 +11,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { registerTools } from "./server";
 import { log, logError, MAX_LOG_FIELD_CHARS, MAX_LOG_STACK_CHARS } from "./log";
 import { MAX_BODY_BYTES, MAX_JSON_DEPTH, withJsonBodyCheck } from "./json-body";
-import { renderSuSummary } from "./transcript-sections";
+import { formatScore, renderSuSummary } from "./transcript-sections";
 
 interface FetchCall {
   url: string;
@@ -4019,6 +4019,20 @@ async function run() {
         pastText
       );
     });
+  }
+
+  // formatScore handles null-prototype objects without throwing and keeps finite formatting
+  {
+    let nullProtoResult: string | undefined;
+    let threw = false;
+    try {
+      nullProtoResult = formatScore(Object.create(null));
+    } catch {
+      threw = true;
+    }
+    assert("formatScore does not throw on Object.create(null)", !threw && nullProtoResult === "", String(nullProtoResult));
+    assert("formatScore handles NaN and Infinity without returning NaN/Infinity", formatScore(Number.NaN) === "" && formatScore(Number.POSITIVE_INFINITY) === "");
+    assert("formatScore still formats finite numbers and strings", formatScore(0.756) === "0.76" && formatScore("high") === "high");
   }
 
   globalThis.fetch = originalFetch;
