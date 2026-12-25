@@ -1,5 +1,5 @@
 /** The Gateway substitutes the `{{ transcript }}` tag with transcript_id's text server-side. */
-import { requestWithRetry } from "./assemblyai";
+import { AssemblyAIError, requestWithRetry } from "./assemblyai";
 import type { SpeechUnderstandingResponse } from "./transcript-sections";
 
 const DEFAULT_LLM_GATEWAY_BASE_URL =
@@ -47,7 +47,10 @@ export async function summarizeViaLlmGateway(
     DEFAULT_LLM_GATEWAY_BASE_URL,
     LLM_GATEWAY_TIMEOUT_MS
   );
-  const choice = data.choices?.[0];
+  if (!data || typeof data !== "object" || !Array.isArray(data.choices)) {
+    throw new AssemblyAIError("LLM Gateway returned an invalid response.", 502);
+  }
+  const choice = data.choices[0];
   const content = choice?.message?.content;
   // Claude and Gemini models report truncation as "max_tokens", other models as "length".
   const truncated = choice?.finish_reason === "length" || choice?.finish_reason === "max_tokens";

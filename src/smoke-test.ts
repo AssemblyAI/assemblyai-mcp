@@ -4021,6 +4021,26 @@ async function run() {
     });
   }
 
+  // summarize_transcript handles JSON null and non-array choices without TypeError
+  {
+    await withClientServer(async (client) => {
+      for (const [label, body] of [
+        ["null", null],
+        ["non-array object", { choices: { 0: { message: { content: "x" } } } }],
+        ["string choices", { choices: "error" }],
+      ] as const) {
+        resetMock([jsonResponse(200, body)]);
+        const result = await callTool(client, "summarize_transcript", { transcript_id: "txn-sum-bad" }, "k");
+        const text = result.content?.[0]?.text ?? "";
+        assert(
+          `summarize_transcript rejects ${label} 200 response as invalid gateway response`,
+          result.isError === true && /invalid response/i.test(text) && !/TypeError/i.test(text) && calls.length === 1,
+          text
+        );
+      }
+    });
+  }
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);
