@@ -246,7 +246,7 @@ curl -i -X POST http://localhost:3000/mcp \
   -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}'
 
-# With your AssemblyAI key as the Bearer token — expect 200 + Mcp-Session-Id
+# With your AssemblyAI key as the Bearer token — expect 200 and an SSE initialize result (stateless, no session ID)
 curl -i -X POST http://localhost:3000/mcp \
   -H "Authorization: Bearer $ASSEMBLYAI_API_KEY" \
   -H "Accept: application/json, text/event-stream" \

@@ -1,3 +1,4 @@
+import manifest from "../../../server.json";
 import { createMcpHandler, withMcpAuth } from "mcp-handler";
 
 import { withRequestKeyProbes } from "../../../src/assemblyai";
@@ -11,7 +12,7 @@ const handler = createMcpHandler(
   (server) => {
     registerTools(server);
   },
-  {},
+  { serverInfo: { name: manifest.name, version: manifest.version } },
   {
     streamableHttpEndpoint: "/mcp",
     // The spec replaced HTTP+SSE with streamable HTTP in 2025-03-26. SSE needs
