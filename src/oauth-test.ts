@@ -1149,6 +1149,28 @@ async function run() {
     );
   }
 
+  // exchangeUpstream disables redirects so custom X-AAI-Service-Token header cannot follow a redirect
+  {
+    clearExchangeCache();
+    let seenRedirect: RequestRedirect | undefined;
+    const deps: ExchangeDeps = {
+      fetch: async (_url, init) => {
+        seenRedirect = init?.redirect;
+        return keyResponse("k-no-redir");
+      },
+      serviceToken: async () => "vercel-oidc-token",
+      now: () => NOW,
+      timeoutMs: 10_000,
+    };
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    await handler(mcpRequest(accessToken(undefined, "no-redirect")));
+    assert(
+      "exchangeUpstream passes redirect: 'error' to fetch",
+      seenRedirect === "error",
+      `redirect=${String(seenRedirect)}`
+    );
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 }
