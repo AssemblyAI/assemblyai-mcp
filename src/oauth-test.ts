@@ -1007,6 +1007,24 @@ async function run() {
 
   for (const field of ["message", "error_description"]) {
     clearExchangeCache();
+    const { deps, exchanges } = stub([
+      Response.json({ error: "Unknown client", [field]: "Service unavailable" }, { status: 401 }),
+      keyResponse("recovered"),
+    ]);
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const token = accessToken(undefined, "service-refusal");
+    const refused = await handler(mcpRequest(token));
+    const recovered = await handler(mcpRequest(token));
+    assert(
+      `#317 Unknown client survives ${field} without challenging or caching a user rejection`,
+      refused.status === 503 && !refused.headers.has("WWW-Authenticate") &&
+        recovered.status === 200 && exchanges.length === 2,
+      `statuses=${refused.status},${recovered.status} exchanges=${exchanges.length}`
+    );
+  }
+
+  for (const field of ["message", "error_description"]) {
+    clearExchangeCache();
     const { deps } = stub([Response.json({ error: "insufficient_scope", [field]: "Consent required" }, { status: 403 })]);
     const handler = withOAuthExchange(async () => new Response("ok"), deps);
     const res = await handler(mcpRequest(accessToken(undefined, field)));
