@@ -3296,6 +3296,68 @@ async function run() {
       understand.content?.[0]?.text
     );
   });
+  // #294. understand_transcript keeps Speech Understanding limits and passes on Retry-After.
+  await withClientServer(async (client) => {
+    const rateLimited = (retryAfter?: string) =>
+      new Response(JSON.stringify({ error: "rate limit exceeded" }), {
+        status: 429,
+        headers: { "Content-Type": "application/json", ...(retryAfter !== undefined ? { "Retry-After": retryAfter } : {}) },
+      });
+    const understand = async (retryAfter?: string) => {
+      resetMock([rateLimited(retryAfter)]);
+      const result = await callTool(
+        client,
+        "understand_transcript",
+        { transcript_id: "txn-rl", speech_understanding: { request: { action_items: {} } } },
+        "k"
+      );
+      return { result, text: result.content?.[0]?.text ?? "" };
+    };
+
+    const withHeader = await understand("17");
+    assert(
+      "#294 understand_transcript 429 keeps Speech Understanding limits and passes on Retry-After",
+      withHeader.result.isError === true &&
+        withHeader.text.includes("Speech Understanding rate limit reached") &&
+        withHeader.text.includes("30 requests/min") &&
+        withHeader.text.includes("2/min free") &&
+        withHeader.text.includes("Wait 17 seconds, then retry once.") &&
+        !withHeader.text.includes("Retry shortly"),
+      withHeader.text
+    );
+    assert("#294 a 429 is not retried (billable POST)", calls.length === 1, String(calls.length));
+
+    const oneSecond = await understand("1");
+    assert(
+      "#294 understand_transcript 429 uses singular second for Retry-After: 1",
+      oneSecond.result.isError === true &&
+        oneSecond.text.includes("Wait 1 second, then retry once.") &&
+        !oneSecond.text.includes("Wait 1 seconds"),
+      oneSecond.text
+    );
+
+    const inThirty = new Date(Date.now() + 30_000).toUTCString();
+    const withDate = await understand(inThirty);
+    assert(
+      "#294 an HTTP-date Retry-After becomes seconds",
+      /Wait (29|30) seconds, then retry once\./.test(withDate.text),
+      withDate.text
+    );
+
+    for (const retryAfter of [undefined, "soon", "-5", ""]) {
+      const { result, text } = await understand(retryAfter);
+      assert(
+        `#294 understand_transcript 429 with Retry-After ${JSON.stringify(retryAfter)} keeps Retry shortly, with no made-up wait`,
+        result.isError === true &&
+          text.includes("Speech Understanding rate limit reached") &&
+          text.includes("Retry shortly.") &&
+          !/Wait \S+ seconds?/.test(text) &&
+          !text.includes("undefined") &&
+          !text.includes("NaN"),
+        text
+      );
+    }
+  });
 
   delete process.env.UPLOAD_TOKEN_SECRET;
   // 65. a blank custom_prompt falls back to the style prompt instead of an empty instruction
