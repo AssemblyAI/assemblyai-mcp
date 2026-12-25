@@ -206,11 +206,11 @@ async function run() {
         !file.isError && String(file.structuredContent?.[field]).includes('"language":"japanese"'), textOf(file));
     }
 
-    resetMock([]);
-    const mismatch = await speak(client, { ...args, voice_id: "aai-kyla" });
-    assert("a mismatched voice suggests the Japanese default without an empty voice list",
-      mismatch.isError === true && calls.length === 0 && textOf(mismatch).includes("default japanese voice") &&
-      !textOf(mismatch).includes("use one of:"), textOf(mismatch));
+    resetMock([tokenOk()]);
+    const cross = await speak(client, { ...args, voice_id: "aai-kyla" });
+    assert("a known English voice can speak Japanese with a quality notice",
+      !cross.isError && textOf(cross).includes("recorded in english") &&
+      String(cross.structuredContent?.command).includes('"language":"japanese"'), textOf(cross));
   });
 
   await withClient(async (client) => {
@@ -894,15 +894,18 @@ async function run() {
 
   await withClient(async (client) => {
     for (const delivery of ["file", "inline"]) {
-      resetMock([tokenOk(), audioOk(new Uint8Array([1]))]);
-      const res = await speak(client, { text: "Hallo, wie geht es dir?", voice_id: "aai-carrie", language: "german", delivery });
-      const text = textOf(res);
-      assert(
-        `20. aai-carrie (english) with language "german" and ${delivery} is refused with no request`,
-        res.isError === true && calls.length === 0 && text.includes('voice_id "aai-carrie" speaks english, but language is "german"') &&
-          text.includes("aai-magdalena") && text.includes("aai-jorg") && text.includes("Nothing was billed"),
-        `${text} | ${calls.length} calls`
-      );
+      resetMock([delivery === "inline" ? audioOk(new Uint8Array([1]), {
+        "X-TTS-Voice-Id": "aai-carrie", "X-TTS-Language": "spanish",
+      }) : tokenOk()]);
+      const res = await speak(client, { text: "Hola.", voice_id: "aai-carrie", language: "spanish", delivery });
+      const bodies = delivery === "inline" ? [calls[0]?.body ?? ""] :
+        [String(res.structuredContent?.command), String(res.structuredContent?.command_powershell)];
+      assert(`20. ${delivery} preserves the explicit voice and language with one request`,
+        !res.isError && calls.length === 1 && bodies.every(body =>
+          body.includes('"voice_id":"aai-carrie"') && body.includes('"language":"spanish"')), textOf(res));
+      assert(`20. ${delivery} explains the accent in both outputs`,
+        [textOf(res), String(res.structuredContent?.next_step)].every(view =>
+          view.includes("recorded in english") && view.includes("accent")), textOf(res));
     }
     resetMock([tokenOk()]);
     let res = await speak(client, { text: "Hallo.", voice_id: "aai-jorg", language: "german" });
