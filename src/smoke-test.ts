@@ -1222,6 +1222,11 @@ async function run() {
     );
     const text = result.content?.[0]?.text ?? "";
     assert(
+      "26. gateway request ID reaches text and structured clients",
+      text.includes("request_id=req-1") && result.structuredContent?.request_id === "req-1",
+      text
+    );
+    assert(
       "26. renders translation + action_items sections",
       text.includes("--- translation:es ---") && text.includes("hola") && text.includes("Send the report."),
       text
