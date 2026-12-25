@@ -817,17 +817,15 @@ async function run() {
   }
 
 
-  {
+  for (const token of ["", "   ", "\t\n"]) {
     clearExchangeCache();
-    const { deps, exchanges } = stub([
-      new Response(JSON.stringify({ detail: "Unknown client" }), { status: 401 }),
-    ], { serviceToken: async () => "" });
+    const { deps, exchanges } = stub([], { serviceToken: async () => token });
     const handler = withOAuthExchange(async () => new Response("ok"), deps);
     const res = await handler(mcpRequest(accessToken(undefined, "empty-svc")));
     assert(
-      "#346 empty serviceToken returns 503 without calling fetch or corrupting error detail",
+      `#346 blank service token ${JSON.stringify(token)} returns 503 without calling upstream`,
       res.status === 503 && exchanges.length === 0,
-      `${res.status} exchanges=${exchanges.length} www=${String(res.headers.get("WWW-Authenticate"))}`
+      `${res.status} exchanges=${exchanges.length}`
     );
   }
 
