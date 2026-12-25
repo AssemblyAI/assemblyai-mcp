@@ -36,6 +36,7 @@
     },
     "zod": "$zod",
     "@hono/node-server": "2.1.6",
-    "hono": "4.13.16"
+    "hono": "4.13.16",
+    "cross-spawn": "7.1.2"
   }
 }
