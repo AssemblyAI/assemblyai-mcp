@@ -128,6 +128,30 @@ async function run() {
   console.log("Running smoke tests…\n");
 
   await withClientServer(async (client) => {
+    for (const tool of ["submit_transcript", "get_transcript"]) {
+      for (const throttled of [true, false, null, undefined]) {
+        const record = { id: "txn-throttle", status: "queued", throttled };
+        resetMock([jsonResponse(200, record)]);
+        const args = tool === "submit_transcript"
+          ? { audio_url: "https://example.com/audio.wav" }
+          : { transcript_id: record.id };
+        const result = await callTool(client, tool, args, "k");
+        const structured = result.structuredContent ?? {};
+        const text = result.content?.[0]?.text ?? "";
+        const expected = typeof throttled === "boolean";
+        assert(
+          `${tool}: report throttled=${throttled} only when the API supplies a boolean`,
+          !result.isError && calls.length === 1 && structured.status === "queued" &&
+            (expected ? structured.throttled === throttled && text.includes(`throttled=${throttled}`)
+              : !("throttled" in structured) && !text.includes("throttled=")) &&
+            (throttled !== true || String(structured.next_step).includes("throttl")),
+          JSON.stringify({ structured, text, calls: calls.length })
+        );
+      }
+    }
+  });
+
+  await withClientServer(async (client) => {
     resetMock([jsonResponse(200, { id: "txn-1", status: "queued" })]);
     const result = await callTool(
       client,

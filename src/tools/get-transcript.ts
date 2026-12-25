@@ -107,7 +107,8 @@ export function registerGetTranscript(server: McpServer): void {
         if (redactedAudioPending) shaped.redacted_audio_pending = true;
         if (redactedAudioError) shaped.redacted_audio_error = redactedAudioError;
         if (shaped.status === "queued" || shaped.status === "processing") {
-          shaped.next_step = "Not finished yet. Call get_transcript again with the same transcript_id in ~3 seconds.";
+          shaped.next_step = (shaped.throttled ? "AssemblyAI reports this transcript is throttled. " : "") +
+            "Not finished yet. Call get_transcript again with the same transcript_id in ~3 seconds.";
         } else if (redactedAudioPending) {
           shaped.next_step = "The redacted audio is not ready yet. Call get_transcript again shortly to get redacted_audio_url.";
         } else if (redactedAudioMissing) {
@@ -147,6 +148,7 @@ type WordTiming = NonNullable<NonNullable<TranscriptRecord["utterances"]>[number
 interface ShapedTranscript {
   transcript_id: string;
   status: TranscriptRecord["status"];
+  throttled?: boolean;
   text?: string;
   confidence?: number;
   language_code?: string;
@@ -181,6 +183,7 @@ function shape(record: TranscriptRecord, redactedAudioUrl?: string, includeWords
     transcript_id: record.id,
     status: record.status,
   };
+  if (typeof record.throttled === "boolean") out.throttled = record.throttled;
   if (record.text !== undefined) out.text = record.text;
   if (typeof record.confidence === "number") out.confidence = record.confidence;
   if (record.language_code != null) out.language_code = record.language_code;
@@ -248,16 +251,17 @@ function formatTranscript(
     if (s.webhook_status_code !== undefined) webhookLines.push(`webhook_status_code=${s.webhook_status_code}`);
     if (s.webhook_auth !== undefined) webhookLines.push(`webhook_auth=${s.webhook_auth}`);
   }
+  const throttle = s.throttled === undefined ? "" : ` throttled=${s.throttled}`;
   if (s.status === "error") {
-    return [`status=error transcript_id=${s.transcript_id} error="${s.error ?? ""}"`, ...webhookLines].join("\n");
+    return [`status=error transcript_id=${s.transcript_id}${throttle} error="${s.error ?? ""}"`, ...webhookLines].join("\n");
   }
   if (s.status !== "completed") {
-    return [`status=${s.status} transcript_id=${s.transcript_id}. Not finished yet — call get_transcript again with the same id in ~3 seconds.`, ...webhookLines].join("\n");
+    return [`status=${s.status} transcript_id=${s.transcript_id}${throttle}. Not finished yet — call get_transcript again with the same id in ~3 seconds.`, ...webhookLines].join("\n");
   }
 
   const lines: string[] = [];
   const errorField = typeof s.error === "string" && s.error.length > 0 ? ` error="${s.error}"` : "";
-  lines.push(`status=completed transcript_id=${s.transcript_id}${s.speech_model_used ? ` speech_model_used=${s.speech_model_used}` : ""}${s.audio_duration !== undefined ? ` audio_duration=${s.audio_duration}s` : ""}${errorField}`);
+  lines.push(`status=completed transcript_id=${s.transcript_id}${throttle}${s.speech_model_used ? ` speech_model_used=${s.speech_model_used}` : ""}${s.audio_duration !== undefined ? ` audio_duration=${s.audio_duration}s` : ""}${errorField}`);
 
   if (s.confidence !== undefined) lines.push(`confidence=${s.confidence}`);
   if (s.language_code !== undefined) lines.push(`language_code=${s.language_code}`);
