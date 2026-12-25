@@ -44,13 +44,12 @@ function parseRetryAfter(value: string | null, now: number = Date.now()): number
   const text = value?.trim() ?? "";
   if (/^\d+$/.test(text)) {
     const seconds = Number(text);
-    return seconds > 0 ? seconds : undefined;
+    return seconds >= 0 ? seconds : undefined;
   }
   if (!/[A-Za-z]/.test(text)) return undefined;
   const at = Date.parse(text);
   if (Number.isNaN(at)) return undefined;
-  const seconds = Math.ceil((at - now) / 1000);
-  return seconds > 0 ? seconds : undefined;
+  return Math.max(0, Math.ceil((at - now) / 1000));
 }
 
 interface TranscriptSubmitOptions {

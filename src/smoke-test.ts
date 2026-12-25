@@ -3819,6 +3819,38 @@ async function run() {
     });
   }
 
+  // 67. Retry-After: 0 and past HTTP-dates do not fall back to ~60 seconds
+  {
+    await withClientServer(async (client) => {
+      resetMock([
+        new Response(JSON.stringify({ error: "rate limited" }), {
+          status: 429,
+          headers: { "Content-Type": "application/json", "Retry-After": "0" },
+        }),
+      ]);
+      const zero = await callTool(client, "get_transcript", { transcript_id: "txn-rl-0" }, "k");
+      const zeroText = zero.content?.[0]?.text ?? "";
+      assert(
+        "67. Retry-After: 0 does not fall back to ~60 seconds",
+        zero.isError === true && !zeroText.includes("60 seconds") && /now|0 second/i.test(zeroText),
+        zeroText
+      );
+      resetMock([
+        new Response(JSON.stringify({ error: "rate limited" }), {
+          status: 429,
+          headers: { "Content-Type": "application/json", "Retry-After": new Date(Date.now() - 10_000).toUTCString() },
+        }),
+      ]);
+      const past = await callTool(client, "get_transcript", { transcript_id: "txn-rl-past" }, "k");
+      const pastText = past.content?.[0]?.text ?? "";
+      assert(
+        "67. past HTTP-date Retry-After does not fall back to ~60 seconds",
+        past.isError === true && !pastText.includes("60 seconds") && /now|0 second/i.test(pastText),
+        pastText
+      );
+    });
+  }
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);
