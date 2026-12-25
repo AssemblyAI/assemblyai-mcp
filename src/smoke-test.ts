@@ -3996,6 +3996,29 @@ async function run() {
     });
   }
 
+  // 68. understand_transcript guards non-array or null entries in response.utterances
+  {
+    await withClientServer(async (client) => {
+      resetMock([
+        new Response(JSON.stringify({ request_id: "req-null-utt", utterances: [null] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ]);
+      const res = await callTool(
+        client,
+        "understand_transcript",
+        { transcript_id: "txn-null-utt", speech_understanding: { request: { translation: { target_languages: ["es"] } } } },
+        "k"
+      );
+      assert(
+        "68. understand_transcript does not crash on null utterance entries",
+        res.isError !== true && (res.content?.[0]?.text ?? "").includes("req-null-utt"),
+        `${res.isError} ${res.content?.[0]?.text}`
+      );
+    });
+  }
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);
