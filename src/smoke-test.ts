@@ -12,6 +12,7 @@ import { registerTools } from "./server";
 import { log, logError, MAX_LOG_FIELD_CHARS, MAX_LOG_STACK_CHARS } from "./log";
 import { MAX_BODY_BYTES, MAX_JSON_DEPTH, withJsonBodyCheck } from "./json-body";
 import { renderSuSummary } from "./transcript-sections";
+import { summarizeViaLlmGateway, understandTranscript } from "./llm-gateway";
 
 interface FetchCall {
   url: string;
@@ -4019,6 +4020,23 @@ async function run() {
         pastText
       );
     });
+  }
+
+  // LLM Gateway service functions validate transcript_id before issuing billable POSTs
+  {
+    for (const [name, fn] of [
+      ["summarizeViaLlmGateway", () => summarizeViaLlmGateway("k", { transcript_id: "../bad", prompt: "hi" })],
+      ["understandTranscript", () => understandTranscript("k", { transcript_id: "../bad", speech_understanding: { request: { action_items: {} } } })],
+    ] as const) {
+      resetMock([]);
+      let threw = false;
+      try {
+        await fn();
+      } catch {
+        threw = true;
+      }
+      assert(`${name} rejects invalid transcript_id without calling fetch`, threw && calls.length === 0, `threw=${threw} calls=${calls.length}`);
+    }
   }
 
   globalThis.fetch = originalFetch;

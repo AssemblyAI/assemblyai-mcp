@@ -1,5 +1,6 @@
 /** The Gateway substitutes the `{{ transcript }}` tag with transcript_id's text server-side. */
-import { requestWithRetry } from "./assemblyai";
+import { AssemblyAIError, requestWithRetry } from "./assemblyai";
+import { isValidTranscriptId } from "./transcript-id";
 import type { SpeechUnderstandingResponse } from "./transcript-sections";
 
 const DEFAULT_LLM_GATEWAY_BASE_URL =
@@ -27,6 +28,9 @@ export async function summarizeViaLlmGateway(
   apiKey: string,
   options: SummarizeOptions
 ): Promise<string> {
+  if (!isValidTranscriptId(options.transcript_id)) {
+    throw new AssemblyAIError("Invalid transcript_id: use the id returned by submit_transcript.", 400);
+  }
   const normalizedPrompt = options.prompt.replace(/\{\{\s*transcript\s*\}\}/gi, "{{ transcript }}");
   const promptContent = normalizedPrompt.includes("{{ transcript }}")
     ? normalizedPrompt
@@ -85,6 +89,9 @@ export async function understandTranscript(
   apiKey: string,
   options: UnderstandOptions
 ): Promise<UnderstandingResponse> {
+  if (!isValidTranscriptId(options.transcript_id)) {
+    throw new AssemblyAIError("Invalid transcript_id: use the id returned by submit_transcript.", 400);
+  }
   // retries=1: POST /v1/understanding is billable and non-idempotent; a retry on 5xx could double-charge.
   return requestWithRetry<UnderstandingResponse>(
     apiKey,
