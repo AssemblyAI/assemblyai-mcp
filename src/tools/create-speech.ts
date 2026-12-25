@@ -327,11 +327,16 @@ export function registerCreateSpeech(server: McpServer): void {
             "if not, call again without voice_id instead of running the command. "
           : "";
         // Claude Code shows the model only structuredContent, so the rules go here too.
+        const transferCheck =
+          "Check curl's exit code first ($? in a POSIX shell; $LASTEXITCODE for curl.exe in PowerShell). " +
+          "A nonzero exit means the transfer failed, even if it printed HTTP 200. Treat any saved file as incomplete. " +
+          "Do not deliver it or automatically retry: speech may already have been billed. ";
         const nextStep =
           voiceWarning +
           "Each run bills again. Run it once: run `command` as it is (in Windows PowerShell, run `command_powershell` instead), " +
           "and do not run it again to retry or to check; it keeps working until it expires. " +
-          `It prints the HTTP status. 200: ${outputFile} is the audio; tell the user where it is. ` +
+          transferCheck +
+          `With exit code 0, use the printed HTTP status. 200: ${outputFile} is the audio; tell the user where it is. ` +
           `Any other status: nothing is billed, and ${outputFile} holds a JSON error; read its \`message\`, delete the file, and follow the message. ` +
           "401 means the command expired: call create_speech again. " +
           `If curl cannot connect (e.g. "Could not resolve host"), your environment blocks ${new URL(ttsBaseUrl()).host}: ` +
@@ -347,7 +352,8 @@ export function registerCreateSpeech(server: McpServer): void {
                 `Speech command created (valid for ${SPEECH_TOKEN_TTL_SECONDS / 60} minutes). Run it once, as it is. Each run bills again:\n\n${command}\n\n` +
                 voiceWarning +
                 `It saves the audio as ${outputFile} in the current directory (change the -o path if the user wants another place) ` +
-                `and prints the HTTP status. 200: ${outputFile} is the audio, and ${chars} characters are billed to the user's ` +
+                `and prints the HTTP status. ` + transferCheck +
+                `With exit code 0, 200: ${outputFile} is the audio, and ${chars} characters are billed to the user's ` +
                 `AssemblyAI account; tell the user where the file is. Any other status: nothing is billed, and ${outputFile} ` +
                 "holds a JSON error instead of audio; read its `message`, delete the file, and follow the message. " +
                 "Do not run it again to retry or to check: it keeps working until it expires, and each run bills again. " +
