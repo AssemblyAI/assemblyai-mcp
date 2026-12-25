@@ -280,6 +280,24 @@ try {
     );
     assert.equal(attempts, 1);
   });
+
+  await test("attemptRequest sends falsy JSON bodies (0, false, empty string, null)", async () => {
+    const seen: Array<{ contentType: string | null; body: unknown }> = [];
+    globalThis.fetch = (async (_input, init) => {
+      seen.push({
+        contentType: new Headers(init?.headers).get("content-type"),
+        body: init?.body,
+      });
+      return Response.json({ ok: true });
+    }) as typeof fetch;
+    for (const payload of [0, false, "", null]) {
+      await requestWithRetry("test-key", "POST", "/v2/transcript", payload, 1, baseUrl, 5000);
+    }
+    assert.deepEqual(
+      seen,
+      [0, false, "", null].map((v) => ({ contentType: "application/json", body: JSON.stringify(v) })),
+    );
+  });
 } finally {
   globalThis.fetch = originalFetch;
   server.closeAllConnections();
