@@ -66,6 +66,12 @@ async function run() {
       res.write('{"id":"x",');
       return;
     }
+    const stalledStatus = path.match(/^\/v2\/transcript\/stall-(401|404|429)$/);
+    if (stalledStatus) {
+      res.writeHead(Number(stalledStatus[1]), { "Retry-After": "12" });
+      res.write("{");
+      return;
+    }
     if (path === "/v2/transcript/error500") {
       res.writeHead(500, { "Content-Type": "application/json" });
       res.end('{"error":"upstream failure"}');
@@ -168,6 +174,15 @@ async function run() {
     assert(`3. stalled 500 body times out (${result.ms.toFixed(0)} ms)`,
       isError(result.error, 504, "did not answer") && inRange(result.ms, 1400, 2500) && count(errorDrip) === 1,
       detail(result.error, result.ms, errorDrip));
+
+    for (const status of [401, 404, 429]) {
+      const path = "/v2/transcript/stall-" + status;
+      result = await timedError(() => requestWithRetry(KEY, "GET", path, undefined, 3, base, 1500));
+      assert("stalled body preserves HTTP " + status,
+        result.error instanceof AssemblyAIError && result.error.status === status &&
+          result.error.retryAfterSeconds === 12 && count(path) === 1,
+        detail(result.error, result.ms, path));
+    }
 
     const postHang = "/v2/transcript/post-hang";
     result = await timedError(() => requestWithRetry(KEY, "POST", postHang, { x: 1 }, 1, base, 1500));
