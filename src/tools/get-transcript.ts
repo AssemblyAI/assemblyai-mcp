@@ -239,7 +239,7 @@ function withoutStatus<T extends { status?: string }>(result: T): T {
 /** Some MCP clients show the model only content[].text, so everything the agent needs must appear here. */
 function formatTranscript(
   s: ShapedTranscript,
-  requested: Pick<TranscriptRecord, "content_safety" | "iab_categories" | "auto_highlights">,
+  requested: Pick<TranscriptRecord, "content_safety" | "iab_categories" | "auto_highlights" | "words">,
   redactedAudioMissing: boolean
 ): string {
   const webhookLines: string[] = [];
@@ -268,6 +268,8 @@ function formatTranscript(
     lines.push("");
     lines.push("--- text ---");
     lines.push(s.text);
+  } else if ((s.text === "" || s.text === null) && !s.error && !s.speakers?.length && !requested.words?.length) {
+    lines.push("", "--- text ---", "No speech was transcribed. This result is final.");
   }
 
   if (s.speakers && s.speakers.length > 0) {

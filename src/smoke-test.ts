@@ -3580,6 +3580,19 @@ async function run() {
     }
   }
 
+  for (const include_words of [true, false]) {
+    await withClientServer(async (client) => {
+      resetMock([jsonResponse(200, {
+        id: "txn-word-only", status: "completed", text: null,
+        words: [{ text: "Hello", start: 0, end: 100, confidence: 1 }],
+      })]);
+      const result = await callTool(client, "get_transcript", { transcript_id: "txn-word-only", include_words }, "k");
+      assert("word evidence prevents a no-speech claim with include_words=" + include_words,
+        !result.isError && !result.content?.[0]?.text?.includes("No speech was transcribed") &&
+        Array.isArray(result.structuredContent?.words) === include_words);
+    });
+  }
+
   // 66. structuredContent.style says "custom" whenever custom_prompt replaced the style prompt (issue #217)
   for (const [label, args, expected] of [
     ["only custom_prompt", { custom_prompt: "List every price." }, "custom"],
@@ -3662,17 +3675,17 @@ async function run() {
       jsonResponse(200, {
         id: "txn-empty",
         status: "completed",
-        text: null,
+        text: "",
         audio_duration: 12,
       }),
     ]);
     const result = await callTool(client, "get_transcript", { transcript_id: "txn-empty" }, "k");
     const text = result.content?.[0]?.text ?? "";
     assert(
-      "#295 empty completed transcript without error stays a status line",
+      "empty completed transcript explains there is no speech",
       result.isError !== true &&
-        text === "status=completed transcript_id=txn-empty audio_duration=12s" &&
-        result.structuredContent?.text === null &&
+        text.startsWith("status=completed transcript_id=txn-empty audio_duration=12s") && text.includes("No speech was transcribed") &&
+        result.structuredContent?.text === "" &&
         !("error" in (result.structuredContent ?? {})),
       `payload: ${text}`
     );
@@ -3703,7 +3716,7 @@ async function run() {
       assert(
         `#295 completed transcript with error=${JSON.stringify(emptyError)} omits error from text`,
         result.isError !== true &&
-          text === "status=completed transcript_id=txn-empty-error audio_duration=8s" &&
+          text.startsWith("status=completed transcript_id=txn-empty-error audio_duration=8s") && text.includes("No speech was transcribed") &&
           !text.includes("error="),
         `payload: ${text}`
       );
