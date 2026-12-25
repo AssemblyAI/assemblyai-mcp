@@ -231,6 +231,9 @@ async function run() {
   }
 
   {
+    const savedHosts = process.env.PUBLIC_HOSTS;
+    process.env.PUBLIC_HOSTS = "mcp.example.com";
+    try {
     clearExchangeCache();
     const { deps } = stub([Response.json({ detail: "Invalid access token" }, { status: 401 })]);
     const { handler, seen } = recorder();
@@ -244,6 +247,10 @@ async function run() {
       challenge
     );
     assert("6. and never reaches the handler", seen.length === 0);
+    } finally {
+      if (savedHosts === undefined) delete process.env.PUBLIC_HOSTS;
+      else process.env.PUBLIC_HOSTS = savedHosts;
+    }
   }
 
   {
@@ -777,6 +784,9 @@ async function run() {
   }
 
   {
+    const savedHosts = process.env.PUBLIC_HOSTS;
+    process.env.PUBLIC_HOSTS = "mcp.example.com";
+    try {
     // Through the real withMcpAuth, as app/mcp/[[...path]]/route.ts wires it.
     const verifyToken = async (_req: Request, bearer?: string) =>
       bearer && bearer.trim() ? { token: bearer.trim(), scopes: [], clientId: "test" } : undefined;
@@ -786,7 +796,15 @@ async function run() {
     );
     const expected = 'Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"';
 
-    const noAuth = await authed(mcpRequest());
+    const savedHosts16 = process.env.PUBLIC_HOSTS;
+    process.env.PUBLIC_HOSTS = "mcp.example.com";
+    let noAuth: Response;
+    try {
+      noAuth = await authed(mcpRequest());
+    } finally {
+      if (savedHosts16 === undefined) delete process.env.PUBLIC_HOSTS;
+      else process.env.PUBLIC_HOSTS = savedHosts16;
+    }
     assert(
       "15. no Authorization header → 401 with only resource_metadata, no error code",
       noAuth.status === 401 && noAuth.headers.get("WWW-Authenticate") === expected,
@@ -836,6 +854,10 @@ async function run() {
         forbidden.headers.get("WWW-Authenticate") === 'Bearer error="insufficient_scope"' &&
         bare.headers.get("WWW-Authenticate") === "Bearer"
     );
+    } finally {
+      if (savedHosts === undefined) delete process.env.PUBLIC_HOSTS;
+      else process.env.PUBLIC_HOSTS = savedHosts;
+    }
   }
 
 
@@ -1010,7 +1032,15 @@ async function run() {
     }
     assert("16. and is never exchanged", exchanges.length === 0);
 
-    const noAuth = await authed(mcpRequest());
+    const savedHosts16 = process.env.PUBLIC_HOSTS;
+    process.env.PUBLIC_HOSTS = "mcp.example.com";
+    let noAuth: Response;
+    try {
+      noAuth = await authed(mcpRequest());
+    } finally {
+      if (savedHosts16 === undefined) delete process.env.PUBLIC_HOSTS;
+      else process.env.PUBLIC_HOSTS = savedHosts16;
+    }
     assert(
       "16. no Authorization header still gets a 401 with no error code",
       noAuth.status === 401 &&
@@ -1147,6 +1177,35 @@ async function run() {
         challenge.includes('error_description="Consent required"') && challenge.includes('scope="') === (status === 403),
       `${res.status} ${challenge}`
     );
+  }
+
+  // WWW-Authenticate ignores Forwarded, X-Forwarded-Proto, and quote-injection X-Forwarded-Host
+  {
+    const handler = withOAuthExchange(async () => new Response("ok"));
+    const forwarded = await handler(new Request("https://mcp.assemblyai.com/mcp", {
+      method: "POST",
+      headers: { authorization: "Bearer", forwarded: "host=evil.example;proto=https" },
+    }));
+    const quoteInject = await handler(new Request("http://localhost/mcp", {
+      method: "POST",
+      headers: { authorization: "Bearer", "x-forwarded-host": 'evil.example",realm="injected' },
+    }));
+    const protoInject = await handler(new Request("http://localhost/mcp", {
+      method: "POST",
+      headers: { authorization: "Bearer", "x-forwarded-host": "mcp.assemblyai.com", "x-forwarded-proto": "javascript" },
+    }));
+    for (const [label, res] of [
+      ["Forwarded host poisoning", forwarded],
+      ["X-Forwarded-Host quote breakout", quoteInject],
+      ["X-Forwarded-Proto javascript scheme", protoInject],
+    ] as const) {
+      const hdr = res.headers.get("WWW-Authenticate") ?? "";
+      assert(
+        `challenge blocks ${label}`,
+        hdr.includes('resource_metadata="https://mcp.assemblyai.com/.well-known/oauth-protected-resource"'),
+        hdr
+      );
+    }
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);
