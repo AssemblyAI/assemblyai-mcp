@@ -1324,6 +1324,34 @@ async function run() {
     );
   });
 
+  // Invalid timeout/deadline values fail with 504 AssemblyAIError instead of RangeError or 1ms wrap.
+  for (const badMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648]) {
+    resetMock([]);
+    let speechErr: unknown;
+    try {
+      await createSpeech(KEY, { text: "Hello.", format: "mp3" }, { timeoutMs: badMs });
+    } catch (e) {
+      speechErr = e;
+    }
+    assert(
+      `createSpeech rejects invalid timeoutMs=${String(badMs)} with 504 AssemblyAIError without fetching`,
+      speechErr instanceof AssemblyAIError && speechErr.status === 504 && calls.length === 0,
+      String(speechErr)
+    );
+    resetMock([]);
+    let tokenErr: unknown;
+    try {
+      await createTtsToken(KEY, SPEECH_TOKEN_TTL_SECONDS, badMs);
+    } catch (e) {
+      tokenErr = e;
+    }
+    assert(
+      `createTtsToken rejects invalid deadlineMs=${String(badMs)} with 504 AssemblyAIError without fetching`,
+      tokenErr instanceof AssemblyAIError && tokenErr.status === 504 && calls.length === 0,
+      String(tokenErr)
+    );
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   finished = true;
   process.exit(failed === 0 ? 0 : 1);

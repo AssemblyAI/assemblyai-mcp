@@ -189,13 +189,23 @@ export interface SpeechLimits {
   maxBytes?: number;
 }
 
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+function assertTimeoutMs(ms: number, service: string): void {
+  if (!Number.isFinite(ms) || ms < 1 || ms > MAX_TIMEOUT_MS) {
+    throw new AssemblyAIError(`Invalid timeout for ${service} request.`, 504);
+  }
+}
+
 /** Not retried: an error status costs nothing, and the calling agent can call again. */
 export async function createSpeech(
   apiKey: string,
   options: SpeechOptions,
   limits: SpeechLimits = {}
 ): Promise<SpeechResult> {
-  const signal = AbortSignal.timeout(limits.timeoutMs ?? SPEECH_TIMEOUT_MS);
+  const timeoutMs = limits.timeoutMs ?? SPEECH_TIMEOUT_MS;
+  assertTimeoutMs(timeoutMs, "speech");
+  const signal = AbortSignal.timeout(timeoutMs);
   let response: Response;
   try {
     response = await fetch(`${ttsBaseUrl()}/v1/speech`, {
@@ -270,6 +280,7 @@ export async function createTtsToken(
   deadlineMs: number = TOKEN_DEADLINE_MS
 ): Promise<string> {
   // Retrying is safe here: a token costs nothing, unlike the speech itself.
+  assertTimeoutMs(deadlineMs, "token");
   const signal = AbortSignal.timeout(deadlineMs);
   let lastError: unknown;
   for (let attempt = 0; attempt < TOKEN_ATTEMPTS; attempt++) {
