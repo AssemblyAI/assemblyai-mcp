@@ -3849,6 +3849,27 @@ async function run() {
     });
   }
 
+  // 67. get_transcript handles null array entries and non-array fields without throwing TypeError
+  {
+    await withClientServer(async (client) => {
+      const cases: Array<[string, Record<string, unknown>]> = [
+        ["null in utterances", { id: "t1", status: "completed", utterances: [null] }],
+        ["string utterances", { id: "t1", status: "completed", utterances: "hello" }],
+        ["null in entities", { id: "t1", status: "completed", entities: [null] }],
+        ["null in content_safety labels", { id: "t1", status: "completed", content_safety_labels: { status: "success", results: [{ timestamp: { start: 0, end: 10 }, labels: [null] }] } }],
+        ["null in auto_highlights results", { id: "t1", status: "completed", auto_highlights_result: { status: "success", results: [null] } }],
+        ["null in su summarization summary", { id: "t1", status: "completed", speech_understanding: { response: { summarization: { status: "success", summary: [null] } } } }],
+        ["null in action_items items", { id: "t1", status: "completed", speech_understanding: { response: { action_items: { status: "success", items: [null] } } } }],
+        ["string formatted_utterances", { id: "t1", status: "completed", speech_understanding: { response: { custom_formatting: { status: "success", formatted_utterances: "bad" } } } }],
+      ];
+      for (const [label, body] of cases) {
+        resetMock([jsonResponse(200, body)]);
+        const res = await callTool(client, "get_transcript", { transcript_id: "t1" }, "k");
+        assert(`67. get_transcript survives ${label}`, res.isError !== true, res.content?.[0]?.text);
+      }
+    });
+  }
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);

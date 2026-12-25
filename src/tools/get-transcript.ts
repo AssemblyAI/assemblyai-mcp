@@ -194,31 +194,42 @@ function shape(record: TranscriptRecord, redactedAudioUrl?: string, includeWords
   if (record.speech_model_used !== undefined) out.speech_model_used = record.speech_model_used;
   if (typeof record.audio_duration === "number") out.audio_duration = record.audio_duration;
   // The API sends explicit nulls for missing data.
-  if (record.utterances != null && record.utterances.length > 0) {
-    out.speakers = includeWords ? record.utterances : record.utterances.map(({ words: _words, ...u }) => u);
-  } else if (includeWords && record.words != null && record.words.length > 0) {
+  if (Array.isArray(record.utterances) && record.utterances.length > 0) {
+    const valid = record.utterances.filter((u) => u != null && typeof u === "object");
+    if (valid.length > 0) {
+      out.speakers = includeWords ? valid : valid.map(({ words: _words, ...u }) => u);
+    }
+  } else if (includeWords && Array.isArray(record.words) && record.words.length > 0) {
     // No speaker_labels: utterances are null and the words only exist at the top level.
-    out.words = record.words;
+    const validWords = record.words.filter((w) => w != null && typeof w === "object");
+    if (validWords.length > 0) out.words = validWords;
   }
   if (record.summary !== undefined) out.summary = record.summary;
   if (record.error !== undefined) out.error = record.error;
-  if (record.sentiment_analysis_results && record.sentiment_analysis_results.length > 0)
-    out.sentiment = record.sentiment_analysis_results;
-  if (record.entities && record.entities.length > 0) out.entities = record.entities;
+  if (Array.isArray(record.sentiment_analysis_results) && record.sentiment_analysis_results.length > 0) {
+    const valid = record.sentiment_analysis_results.filter((r) => r != null && typeof r === "object");
+    if (valid.length > 0) out.sentiment = valid;
+  }
+  if (Array.isArray(record.entities) && record.entities.length > 0) {
+    const valid = record.entities.filter((e) => e != null && typeof e === "object");
+    if (valid.length > 0) out.entities = valid;
+  }
   if (record.translated_texts != null) out.translated_texts = record.translated_texts;
   if (record.speech_understanding != null) {
     const su = record.speech_understanding;
     const formatting = su.response?.custom_formatting;
     // Clone only the affected path: preserve every other SU field and never
     // mutate the API response when applying the per-word opt-in.
-    out.speech_understanding = !includeWords && formatting?.formatted_utterances
+    out.speech_understanding = !includeWords && Array.isArray(formatting?.formatted_utterances)
       ? {
           ...su,
           response: {
             ...su.response,
             custom_formatting: {
               ...formatting,
-              formatted_utterances: formatting.formatted_utterances.map(({ words: _words, ...u }) => u),
+              formatted_utterances: formatting.formatted_utterances
+                .filter((u) => u != null && typeof u === "object")
+                .map(({ words: _words, ...u }) => u),
             },
           },
         }
@@ -355,11 +366,10 @@ function formatTranscript(
   )) {
     lines.push(...renderTopics(iabCategoriesResult));
   }
-  if (autoHighlightsResult && (
-    (autoHighlightsResult.status !== undefined && autoHighlightsResult.status !== "success") ||
-    (autoHighlightsResult.results && autoHighlightsResult.results.length > 0)
+  if (Array.isArray(autoHighlightsResult?.results) && autoHighlightsResult.results.length > 0 || (
+    autoHighlightsResult && autoHighlightsResult.status !== undefined && autoHighlightsResult.status !== "success"
   )) {
-    lines.push(...renderHighlights(autoHighlightsResult));
+    lines.push(...renderHighlights(autoHighlightsResult!));
   }
   if (s.unredacted_text) {
     lines.push(...renderUnredactedText(s.unredacted_text));

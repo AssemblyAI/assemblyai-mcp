@@ -83,7 +83,8 @@ export function formatTimestampRange(start: unknown, end: unknown): string | und
 
 export function renderEntityEvidence(entities: Array<{ text: string; entity_type: string; start: number; end: number }>): string[] {
   const evidence: string[] = [];
-  for (const e of entities) {
+  for (const e of Array.isArray(entities) ? entities : []) {
+    if (!e || typeof e !== "object") continue;
     const range = formatTimestampRange(e.start, e.end);
     if (range) evidence.push(`${e.entity_type}: ${e.text} @ ${range}`);
   }
@@ -93,9 +94,11 @@ export function renderEntityEvidence(entities: Array<{ text: string; entity_type
 export function renderContentSafetyEvidence(labels: ContentSafetyLabels): string[] {
   const evidence: string[] = [];
   for (const r of Array.isArray(labels.results) ? labels.results : []) {
-    const range = formatTimestampRange(r?.timestamp?.start, r?.timestamp?.end);
+    if (!r || typeof r !== "object") continue;
+    const range = formatTimestampRange(r.timestamp?.start, r.timestamp?.end);
     if (!range) continue;
     const categories = (Array.isArray(r.labels) ? r.labels : [])
+      .filter((label) => label != null && typeof label === "object")
       .map((label) => `${label.label}: ${formatScore(label.confidence)}`).join(", ");
     evidence.push(`${range}${categories ? ` [${categories}]` : ""}${r.text ? `: ${r.text}` : ""}`);
   }
@@ -136,7 +139,8 @@ function renderCustomFormatting(formattedText: string): string[] {
 
 export function renderSuSummary(chapters: SuChapter[]): string[] {
   const lines = ["", "--- su_summary (chaptered summary; start–end are m:ss) ---"];
-  for (const c of chapters) {
+  for (const c of Array.isArray(chapters) ? chapters : []) {
+    if (!c || typeof c !== "object") continue;
     const head = `[${formatMs(c.start)}–${formatMs(c.end)}] ${c.headline}`;
     const raw = Array.isArray(c.bullets) ? c.bullets : typeof c.bullets === "string" ? [c.bullets] : [];
     const bullets = raw
@@ -158,7 +162,8 @@ export function renderSuSummary(chapters: SuChapter[]): string[] {
 
 function renderActionItems(items: SuActionItem[]): string[] {
   const lines = ["", "--- action_items ---"];
-  for (const i of items) {
+  for (const i of Array.isArray(items) ? items : []) {
+    if (!i || typeof i !== "object") continue;
     const hasQuote = typeof i.quote === "string" && i.quote.length > 0;
     const hasTimestamp = typeof i.timestamp === "number" && Number.isFinite(i.timestamp);
     let details = "";
@@ -284,7 +289,9 @@ export function renderHighlights(result: AutoHighlightsResult): string[] {
     return ["", `(highlights: ${result.status})`];
   }
   const lines = ["", "--- highlights (key phrases; count = occurrences) ---"];
-  const results = [...(result.results ?? [])].sort((a, b) => b.rank - a.rank);
+  const results = (Array.isArray(result.results) ? result.results : [])
+    .filter((r) => r != null && typeof r === "object")
+    .sort((a, b) => b.rank - a.rank);
   for (const r of results) lines.push(`${r.count}× "${r.text}"`);
   const evidence: string[] = [];
   for (const r of results) {
