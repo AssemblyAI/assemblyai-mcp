@@ -112,6 +112,26 @@ async function runCase() {
   assert.match(answer, /"code":-32600/, `self-cancelling batch: HTTP ${selfCancel.status}, ${answer}`);
   assert.equal(selfCancel.status, 400);
 
+  const savedFetch = globalThis.fetch;
+  try {
+    let key: string | null = null;
+    globalThis.fetch = async (_, init) => {
+      key = new Headers(init?.headers).get("authorization");
+      return Response.json({ id: "test", status: "completed", text: "hello" });
+    };
+    const call = await POST(new Request("http://localhost/mcp", {
+      method: "POST",
+      headers: { ...headers, accept: "application/json, text/event-stream", "content-type": 'Application/JSON; profile="a,b"' },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 11, method: "tools/call",
+        params: { name: "get_transcript", arguments: { transcript_id: "test" } } }),
+    }));
+    assert.equal(call.status, 200);
+    assert.match(await call.text(), /hello/);
+    assert.equal(key, "route-test-api-key");
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+
   const originalFetch = globalThis.fetch;
   let upstreamCalls = 0;
   globalThis.fetch = async () => {
