@@ -1009,6 +1009,91 @@ async function run() {
     assert("17. and never triggers an OAuth exchange", exchanges.length === 0);
   }
 
+  {
+    clearExchangeCache();
+    const { deps } = stub([
+      new Response(JSON.stringify({ error: "access_denied", error_description: "Missing required scope aai:api" }), {
+        status: 403,
+        headers: { "Content-Type": "application/json" },
+      }),
+    ]);
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const res1 = await handler(mcpRequest(accessToken(undefined, "scope-desc")));
+    const www1 = res1.headers.get("WWW-Authenticate") ?? "";
+    assert(
+      "18. 403 with error_description naming scope returns 403 insufficient_scope",
+      res1.status === 403 && www1.includes('error="insufficient_scope"') && www1.includes("Missing required scope aai:api"),
+      `${res1.status} ${www1}`
+    );
+
+    clearExchangeCache();
+    const { deps: deps2 } = stub([
+      new Response(JSON.stringify({ message: "Token lacks scope aai:api" }), {
+        status: 403,
+        headers: { "Content-Type": "application/json" },
+      }),
+    ]);
+    const handler2 = withOAuthExchange(async () => new Response("ok"), deps2);
+    const res2 = await handler2(mcpRequest(accessToken(undefined, "scope-msg")));
+    const www2 = res2.headers.get("WWW-Authenticate") ?? "";
+    assert(
+      "18. 403 with message naming scope returns 403 insufficient_scope",
+      res2.status === 403 && www2.includes('error="insufficient_scope"') && www2.includes("Token lacks scope aai:api"),
+      `${res2.status} ${www2}`
+    );
+  }
+
+  for (const [body, expected] of [
+    [{ detail: "first", error_description: "second", message: "third", error: "last" }, "first"],
+    [{ detail: "", error_description: "second", message: "third", error: "last" }, "second"],
+    [{ detail: {}, error_description: false, message: "third", error: "last" }, "third"],
+    [{ detail: null, error_description: [], message: "", error: "last" }, "last"],
+    [{ detail: 42, error_description: "", message: null, error: {} }, "HTTP 401"],
+  ] as const) {
+    clearExchangeCache();
+    const { deps } = stub([Response.json(body, { status: 401 })]);
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const res = await handler(mcpRequest(accessToken(undefined, "precedence")));
+    const challenge = res.headers.get("WWW-Authenticate") ?? "";
+    const { error_description } = await res.json();
+    assert(
+      `#317 OAuth error precedence selects "${expected}"`,
+      res.status === 401 && error_description === expected && challenge.includes(`error_description="${expected}"`),
+      challenge
+    );
+  }
+
+  for (const field of ["message", "error_description"]) {
+    clearExchangeCache();
+    const { deps, exchanges } = stub([
+      Response.json({ error: "Unknown client", [field]: "Service unavailable" }, { status: 401 }),
+      keyResponse("recovered"),
+    ]);
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const token = accessToken(undefined, "service-refusal");
+    const refused = await handler(mcpRequest(token));
+    const recovered = await handler(mcpRequest(token));
+    assert(
+      `#317 Unknown client survives ${field} without challenging or caching a user rejection`,
+      refused.status === 503 && !refused.headers.has("WWW-Authenticate") &&
+        recovered.status === 200 && exchanges.length === 2,
+      `statuses=${refused.status},${recovered.status} exchanges=${exchanges.length}`
+    );
+  }
+
+  for (const field of ["message", "error_description"]) {
+    clearExchangeCache();
+    const { deps } = stub([Response.json({ error: "insufficient_scope", [field]: "Consent required" }, { status: 403 })]);
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const res = await handler(mcpRequest(accessToken(undefined, field)));
+    const challenge = res.headers.get("WWW-Authenticate") ?? "";
+    assert(
+      `#317 explicit insufficient_scope survives a generic ${field}`,
+      res.status === 403 && challenge.includes('error="insufficient_scope"') && challenge.includes("Consent required"),
+      challenge
+    );
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 }

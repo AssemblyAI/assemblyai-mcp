@@ -135,9 +135,16 @@ async function jsonBody(response: Response): Promise<unknown> {
 }
 
 function detailOf(body: unknown, status: number): string {
-  const { detail, error } = (body ?? {}) as { detail?: unknown; error?: unknown };
-  const text = detail ?? error;
-  return typeof text === "string" ? text : `HTTP ${status}`;
+  const { detail, error_description, message, error } = (body ?? {}) as {
+    detail?: unknown;
+    error_description?: unknown;
+    message?: unknown;
+    error?: unknown;
+  };
+  for (const candidate of [detail, error_description, message, error]) {
+    if (typeof candidate === "string" && candidate.length > 0) return candidate;
+  }
+  return `HTTP ${status}`;
 }
 
 async function exchangeAccessToken(
@@ -325,7 +332,8 @@ async function exchangeUpstream(
     .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, "[redacted]");
   const detail = filteredDetail.slice(0, 1024);
   const loggedDetail = scrubForLog(filteredDetail) ?? `HTTP ${response.status}`;
-  if (response.status === 401 && detail === "Unknown client") {
+  const errorCode = (parsed as { error?: unknown } | null)?.error;
+  if (response.status === 401 && (detail === "Unknown client" || errorCode === "Unknown client")) {
     // "Unknown client": AssemblyAI refused this deployment's service token, which sign-in can't fix. Log its claims, never the token.
     const { iss, aud, project_id, environment } = claimsOf(serviceToken);
     log({
@@ -344,7 +352,7 @@ async function exchangeUpstream(
   if (response.status === 403) {
     log({ event: "oauth_exchange_rejected", level: "warn", tokenHash: tokenId, status: 403, detail: loggedDetail });
     // Only a missing-scope 403 is fixed by a new consent; other AssemblyAI 403s need a fresh sign-in, which a 401 starts.
-    return /scope/i.test(filteredDetail.replace(/https?:\/\/\S+/gi, ""))
+    return errorCode === "insufficient_scope" || /scope/i.test(filteredDetail.replace(/https?:\/\/\S+/gi, ""))
       ? { kind: "insufficient_scope", detail }
       : { kind: "rejected", detail };
   }
