@@ -3514,6 +3514,41 @@ async function run() {
     });
   }
 
+  for (const tool of ["submit_transcript", "understand_transcript"] as const) {
+    for (const field of ["name", "role"]) {
+      const opposite = field === "name" ? "role" : "name";
+      for (const invalid of [{ [field]: "  " }, { [opposite]: "Host" }, {}]) {
+        await withClientServer(async (client) => {
+          resetMock([]);
+          const result = await callTool(client, tool, {
+            ...(tool === "submit_transcript" ? { audio_url: "https://example.com/x.mp3", speaker_labels: true } : { transcript_id: "txn-id" }),
+            speech_understanding: { request: { speaker_identification: {
+              speaker_type: field, speakers: [{ [field]: "Pat" }, invalid],
+            } } },
+          }, "k");
+          assert(tool + " validates " + field + " for " + JSON.stringify(invalid), result.isError === true && calls.length === 0 &&
+            !!result.content?.[0]?.text?.includes("speakers[1]." + field));
+        });
+      }
+    }
+  }
+
+  for (const tool of ["submit_transcript", "understand_transcript"] as const) {
+    for (const hints of [{ speakers: [{ name: "Pat", team: "Sales" }] }, { known_values: ["Pat"] }, {}]) {
+      await withClientServer(async (client) => {
+        resetMock([jsonResponse(200, { id: "txn-id", status: "queued" })]);
+        const identification = { speaker_type: "name", ...hints };
+        const result = await callTool(client, tool, {
+          ...(tool === "submit_transcript" ? { audio_url: "https://example.com/x.mp3", speaker_labels: true } : { transcript_id: "txn-id" }),
+          speech_understanding: { request: { speaker_identification: identification } },
+        }, "k");
+        const sent = JSON.parse(calls[0]?.body ?? "{}");
+        assert(tool + " preserves speaker metadata", !result.isError && calls.length === 1 &&
+          JSON.stringify(sent.speech_understanding?.request?.speaker_identification) === JSON.stringify(identification));
+      });
+    }
+  }
+
   // 66. isOwnUploadLink blocks upload links on other PUBLIC_HOSTS, Vercel, and loopback hosts
   {
     const prevPublic = process.env.PUBLIC_HOSTS;
