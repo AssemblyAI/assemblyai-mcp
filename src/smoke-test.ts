@@ -819,6 +819,28 @@ async function run() {
   });
 
   await withClientServer(async (client) => {
+    for (const [speech_models, count, allowed] of [
+      [["universal-2"], 200, true],
+      [["universal-2"], 201, false],
+      [["assemblyai-stt-3-7", "universal-2"], 1000, true],
+      [undefined, 1001, false],
+    ] as const) {
+      resetMock([jsonResponse(200, { id: "txn-keyterms", status: "queued" })]);
+      const result = await callTool(client, "submit_transcript", {
+        audio_url: "https://example.com/x.mp3",
+        speech_models,
+        keyterms_prompt: Array.from({ length: count }, (_, i) => `term${i}`),
+      }, "k");
+      assert(
+        `submit_transcript: ${count} keyterms with ${speech_models ?? "default models"}`,
+        allowed ? !result.isError && calls.length === 1 :
+          result.isError === true && (result.content?.[0]?.text ?? "").includes("keyterms_prompt") && calls.length === 0,
+        `isError=${result.isError} calls=${calls.length}`
+      );
+    }
+  });
+
+  await withClientServer(async (client) => {
     resetMock([]);
     const result = await callTool(
       client,

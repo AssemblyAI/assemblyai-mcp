@@ -557,6 +557,12 @@ export function registerSubmitTranscript(server: McpServer): void {
             "audio_end_at must not be earlier than audio_start_from. Adjust or omit one of the audio offsets."
           );
         }
+        const keytermLimit = args.speech_models?.every((model) => model === "universal-2") ? 200 : 1000;
+        if (args.keyterms_prompt && args.keyterms_prompt.length > keytermLimit) {
+          throw new Error(
+            `keyterms_prompt contains ${args.keyterms_prompt.length} entries. Supply at most ${keytermLimit} for the selected speech models.`
+          );
+        }
         const minSpeakers = args.speaker_options?.min_speakers_expected;
         const maxSpeakers = args.speaker_options?.max_speakers_expected;
         if (minSpeakers !== undefined && maxSpeakers !== undefined && minSpeakers > maxSpeakers) {
