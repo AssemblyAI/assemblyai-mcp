@@ -10,14 +10,18 @@ export async function withProgress<T>(
   work: () => Promise<T>
 ): Promise<T> {
   const progressToken = extra._meta?.progressToken;
-  if (progressToken === undefined) return work();
+  if (progressToken === undefined || progressToken === null || progressToken === "") return work();
   let progress = 0;
   const timer = setInterval(() => {
     progress++;
-    extra
-      .sendNotification({ method: "notifications/progress", params: { progressToken, progress, message } })
-      .catch(() => {});
+    try {
+      Promise.resolve(
+        extra.sendNotification({ method: "notifications/progress", params: { progressToken, progress, message } })
+      ).catch(() => {});
+    } catch {
+    }
   }, PROGRESS_INTERVAL_MS);
+  timer.unref?.();
   try {
     return await work();
   } finally {

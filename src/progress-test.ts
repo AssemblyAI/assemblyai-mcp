@@ -164,6 +164,37 @@ async function run() {
     `${late.error instanceof Error ? late.error.message : JSON.stringify(late.result)} after ${progress.length} progress`);
 
   assert("the gateway was called once per tool call", gatewayCalls === 5, `${gatewayCalls} calls`);
+  const { withProgress } = await import("./progress");
+  let badTokenSent = 0;
+  for (const token of [null, ""]) {
+    await withProgress(
+      { _meta: { progressToken: token }, sendNotification: async () => { badTokenSent++; } } as never,
+      "msg",
+      async () => {
+        mock.timers.tick(INTERVAL_MS);
+        await flush();
+      }
+    );
+  }
+  assert("null and empty progressToken send no notifications", badTokenSent === 0, `${badTokenSent} sent`);
+  let syncThrowCaught = true;
+  const origUncaught = process.listeners("uncaughtException");
+  const onErr = () => { syncThrowCaught = false; };
+  process.on("uncaughtException", onErr);
+  try {
+    await withProgress(
+      { _meta: { progressToken: "tok-sync" }, sendNotification: () => { throw new Error("sync boom"); } } as never,
+      "msg",
+      async () => {
+        mock.timers.tick(INTERVAL_MS);
+        await flush();
+      }
+    );
+  } finally {
+    process.off("uncaughtException", onErr);
+    void origUncaught;
+  }
+  assert("synchronous throw in sendNotification does not escape interval", syncThrowCaught);
   mock.timers.reset();
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
