@@ -182,6 +182,14 @@ async function run() {
     [{ error: { code: "bad_param", field: "audio_url" } }, "audio_url: bad_param"],
     [{ error: { code: "invalid" }, message: "Invalid field" }, "Invalid field"],
     [{ code: "invalid_request" }, "invalid_request"],
+    [{ code: "invalid_request", errors: [{ field: "audio_url", message: "Invalid URL" }] },
+      "invalid_request; audio_url: Invalid URL"],
+    [{ code: "invalid_request", errors: ["audio_url required"] }, "invalid_request; audio_url required"],
+    [{ code: "invalid_request", title: "Bad", reason: "unsupported model" },
+      "invalid_request; Bad; unsupported model"],
+    [{ code: "invalid_request", errors: { audio_url: "required", input: "private-input-marker" } },
+      'invalid_request; {"audio_url":"required"}'],
+    [{ code: "invalid_request", reason: "x".repeat(600) }, ("invalid_request; " + "x".repeat(600)).slice(0, 500)],
     [{ error: {}, metadata: { errors: ["private reason"] } }, "private reason"],
   ] as const) {
     globalThis.fetch = async () => new Response(JSON.stringify(body), {
@@ -195,17 +203,26 @@ async function run() {
         err instanceof AssemblyAIError && err.message === `HTTP 422: ${message}` && err.detail === expected &&
           (!expected || (!err.message.includes(expected) && !err.stack?.includes(expected))) &&
           err.status === 422 && err.retryAfterSeconds === 12, String(err));
-      if (expected === "body.audio_url: required") {
+      if (expected === "body.audio_url: required" || "code" in body) {
+        const logs: string[] = [];
+        const originalLog = console.log;
+        let callerError: unknown;
+        console.log = (line) => logs.push(String(line));
         try {
           handleToolError(err, {
             tool: "submit_transcript", apiKey: "test-key", start: Date.now(), errorEvent: "submit_error",
           });
-        } catch (callerError) {
-          assert("caller receives validation detail and the original retry delay",
-            callerError instanceof AssemblyAIError && callerError.status === 422 &&
-              callerError.message === `HTTP 422: ${message} (${expected})` && callerError.retryAfterSeconds === 12,
-            String(callerError));
+        } catch (error) {
+          callerError = error;
+        } finally {
+          console.log = originalLog;
         }
+        assert("caller receives validation detail and the original retry delay",
+          callerError instanceof AssemblyAIError && callerError.status === 422 &&
+            callerError.message === `HTTP 422: ${message} (${expected})` && callerError.retryAfterSeconds === 12,
+          String(callerError));
+        assert("validation details stay out of the error log",
+          logs.length === 1 && !/invalid_request|audio_url|Invalid URL|Bad|unsupported model|private-input-marker|xxx/.test(logs.join("")));
       }
     }
   }

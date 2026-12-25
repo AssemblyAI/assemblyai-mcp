@@ -571,7 +571,14 @@ function errorFromText(status: number, text: string, retryAfterSeconds?: number)
       }
       return fallbackDetail(item);
     }).filter((part): part is string => Boolean(part));
-    if (!value && typeof body?.code === "string") details.push(body.code);
+    if (!value && typeof body?.code === "string") {
+      details.push(body.code);
+      for (const field of [body.title, body.reason, body.errors]) {
+        const detail = errorFieldText(field) ??
+          (field && typeof field === "object" ? fallbackDetail(field) : undefined);
+        if (detail) details.push(detail);
+      }
+    }
     if (details.length) reasons.unshift(details.join("; ").slice(0, 500));
     if (value || reasons.length) {
       const message = typeof value === "string" ? value : "API error";
