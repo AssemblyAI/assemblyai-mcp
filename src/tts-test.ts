@@ -1376,6 +1376,22 @@ async function run() {
     );
   }
 
+  // Malformed ASSEMBLYAI_TTS_BASE_URL fails before minting a TTS token.
+  await withClient(async (client) => {
+    process.env.ASSEMBLYAI_TTS_BASE_URL = "not-a-valid-url";
+    try {
+      resetMock([tokenOk()]);
+      const res = await speak(client, { text: "Hello.", delivery: "file" });
+      assert(
+        "create_speech rejects malformed ASSEMBLYAI_TTS_BASE_URL before minting a token",
+        res.isError === true && calls.length === 0,
+        `calls=${calls.length} text=${textOf(res)}`
+      );
+    } finally {
+      delete process.env.ASSEMBLYAI_TTS_BASE_URL;
+    }
+  });
+
   console.log(`\n${passed} passed, ${failed} failed`);
   finished = true;
   process.exit(failed === 0 ? 0 : 1);
