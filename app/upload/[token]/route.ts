@@ -92,7 +92,11 @@ function uploadError(err: unknown): Response {
   const status = err instanceof AssemblyAIError ? err.status : 502;
   if (status === 401) return json(401, { error: "AssemblyAI rejected the API key (401)." });
   if (status >= 500) return json(502, { error: "AssemblyAI upload failed. Try again shortly." });
-  return json(status, { error: (err as Error).message });
+  const headers: Record<string, string> = { "Cache-Control": "no-store" };
+  if (status === 429 && err instanceof AssemblyAIError && err.retryAfterSeconds !== undefined) {
+    headers["Retry-After"] = String(err.retryAfterSeconds);
+  }
+  return Response.json({ error: (err as Error).message }, { status, headers });
 }
 
 export { handle as POST, handle as PUT };
