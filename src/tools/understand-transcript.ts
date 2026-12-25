@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { understandTranscript } from "../llm-gateway";
-import { speechUnderstandingSchema } from "../speech-understanding-schema";
+import { speechUnderstandingSchema, validateSpeakerMetadata } from "../speech-understanding-schema";
 import { renderTranslations, renderTranslatedUtterances, renderSpeechUnderstanding } from "../transcript-sections";
 import { log, keyHash } from "../log";
 import { withProgress } from "../progress";
@@ -49,6 +49,7 @@ export function registerUnderstandTranscript(server: McpServer): void {
       const apiKey = requireApiKey(extra);
 
       try {
+        validateSpeakerMetadata(args.speech_understanding);
         if (Object.keys(args.speech_understanding.request).length === 0) {
           throw new Error("speech_understanding.request must name at least one feature.");
         }
