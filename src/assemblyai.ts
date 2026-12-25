@@ -597,7 +597,8 @@ function errorFromText(status: number, text: string, retryAfterSeconds?: number)
   } catch {
   }
   // A JSON body cut off at MAX_ERROR_BODY_BYTES does not parse but can still echo user input.
-  if (/^\s*(?:"|\{\s*"|\[\s*(?:["{[]|(?:-?\d[\d.eE+-]*|true|false|null)\s*,))/.test(text)) {
+  const cutOff = Buffer.byteLength(text) >= MAX_ERROR_BODY_BYTES;
+  if ((cutOff ? /^\s*["{[]/ : /^\s*(?:"|\{\s*"|\[\s*["{[])/).test(text)) {
     return new AssemblyAIError(`HTTP ${status}: API error`, status, undefined, text.slice(0, 500), retryAfterSeconds);
   }
   return new AssemblyAIError(`HTTP ${status}: ${text.slice(0, 500)}`, status, undefined, undefined, retryAfterSeconds);
