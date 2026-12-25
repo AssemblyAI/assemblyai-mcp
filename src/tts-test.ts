@@ -936,17 +936,17 @@ async function run() {
     } catch {
     }
     assert(
-      "19. the literals are: body file, JSON body (exact text), out file, -w, token header, content type, @, body file, URL, body file",
-      words.length === 10 && words[0] === bodyFile && body.text === hostile && words[2] === outputFile &&
+      "19. the literals are: body file, JSON body (exact text), out file, -w, token header, content type, @, body file, URL, body file (Test-Path), body file (Remove-Item)",
+      words.length === 11 && words[0] === bodyFile && body.text === hostile && words[2] === outputFile &&
         words[3] === "%{http_code}\\n" && words[4] === "Authorization: tok'en" &&
         words[5] === "Content-Type: application/json" && words[6] === "@" && words[7] === bodyFile &&
-        words[8] === "https://tts.us.assemblyai.com/v1/speech" && words[9] === bodyFile,
+        words[8] === "https://tts.us.assemblyai.com/v1/speech" && words[9] === bodyFile && words[10] === bodyFile,
       JSON.stringify(words)
     );
     const bare = rest.join("").replace(/\s+/g, " ").trim();
     assert(
-      "19. outside the literals there is only fixed code: WriteAllText, curl.exe (not the curl alias), Remove-Item with $PWD paths",
-      bare === "[IO.File]::WriteAllText((Join-Path $PWD ), ); curl.exe -sS --max-time 610 -o (Join-Path $PWD ) -w -H -H --data-binary ( + (Join-Path $PWD )) ; Remove-Item -LiteralPath (Join-Path $PWD )",
+      "19. outside the literals there is only fixed code: try/finally WriteAllText, curl.exe (not the curl alias), Test-Path and Remove-Item with $PWD paths",
+      bare === "try { [IO.File]::WriteAllText((Join-Path $PWD ), ); curl.exe -sS --max-time 610 -o (Join-Path $PWD ) -w -H -H --data-binary ( + (Join-Path $PWD )) } finally { if (Test-Path -LiteralPath (Join-Path $PWD )) { Remove-Item -LiteralPath (Join-Path $PWD ) } }",
       bare
     );
     assert("19. the PowerShell command never holds the API key", !ps.includes(KEY));
@@ -1375,6 +1375,20 @@ async function run() {
       `calls=${calls.length} err=${String(err)}`
     );
   }
+
+  // command_powershell wraps WriteAllText + curl.exe in try/finally with Test-Path cleanup.
+  await withClient(async (client) => {
+    resetMock([tokenOk()]);
+    const res = await speak(client, { text: "Hello.", delivery: "file" });
+    const ps = String(res.structuredContent?.command_powershell ?? "");
+    assert(
+      "command_powershell guards WriteAllText and cleans up inside try/finally with Test-Path",
+      ps.startsWith("try { [IO.File]::WriteAllText(") &&
+        ps.includes(" } finally { if (Test-Path -LiteralPath ") &&
+        ps.includes(") { Remove-Item -LiteralPath "),
+      ps
+    );
+  });
 
   console.log(`\n${passed} passed, ${failed} failed`);
   finished = true;

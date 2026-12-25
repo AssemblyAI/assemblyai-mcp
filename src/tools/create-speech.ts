@@ -343,11 +343,11 @@ export function registerCreateSpeech(server: McpServer): void {
         const bodyPath = `(Join-Path $PWD ${powershellQuote(bodyFile)})`;
         const outPath = `(Join-Path $PWD ${powershellQuote(outputFile)})`;
         const commandPowershell =
-          `[IO.File]::WriteAllText(${bodyPath}, ${powershellQuote(body)}); ` +
+          `try { [IO.File]::WriteAllText(${bodyPath}, ${powershellQuote(body)}); ` +
           `curl.exe -sS --max-time ${maxTimeSeconds} -o ${outPath} -w '%{http_code}\\n' ` +
           `-H ${powershellQuote(`Authorization: ${token}`)} -H 'Content-Type: application/json' ` +
-          `--data-binary ('@' + ${bodyPath}) ${powershellQuote(`${ttsBaseUrl()}/v1/speech`)}; ` +
-          `Remove-Item -LiteralPath ${bodyPath}`;
+          `--data-binary ('@' + ${bodyPath}) ${powershellQuote(`${ttsBaseUrl()}/v1/speech`)} } ` +
+          `finally { if (Test-Path -LiteralPath ${bodyPath}) { Remove-Item -LiteralPath ${bodyPath} } }`;
         const unknownVoice = args.voice_id !== undefined && voiceLanguage === undefined;
         const voiceWarning = unknownVoice
           ? `voice_id "${args.voice_id}" is not one of the voices this tool knows. Use it only if the user gave it to you; ` +
