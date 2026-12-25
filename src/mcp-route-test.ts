@@ -94,6 +94,9 @@ async function runCase() {
   const initialized = JSON.parse(data);
   assert.equal(initialized.id, 1);
   assert.equal(initialized.result.protocolVersion, "2025-03-26");
+  const manifest = (await import("../server.json", { with: { type: "json" } })).default;
+  assert.equal(initialized.result.serverInfo.name, manifest.name);
+  assert.equal(initialized.result.serverInfo.version, manifest.version);
   assert.ok(initialized.result.capabilities.tools);
 
   // A batch that cancels its own request must still get a complete response (#204).
