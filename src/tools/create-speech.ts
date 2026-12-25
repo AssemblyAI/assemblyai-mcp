@@ -72,7 +72,13 @@ function looksLikeSsml(text: string): boolean {
       if (end === -1) return false;
       i = end + 2;
     } else if (inDoctype) {
-      // Quoted literals and the internal subset can contain their own ">" characters.
+      // Quoted literals, comments, and the internal subset can contain their own ">" or "]" characters.
+      if (inSubset && text.startsWith("<!--", i)) {
+        const end = text.indexOf("-->", i + 4);
+        if (end === -1) return false;
+        i = end + 3;
+        continue;
+      }
       if (char === '"' || char === "'") {
         const end = text.indexOf(char, i + 1);
         if (end === -1) return false;
@@ -87,7 +93,7 @@ function looksLikeSsml(text: string): boolean {
       inDoctype = true;
       i += 10;
     } else {
-      return /^<speak[\s>/]/i.test(text.slice(i));
+      return /^<(?:[A-Za-z_][\w.-]*:)?speak[\s>/]/i.test(text.slice(i));
     }
   }
   return false;

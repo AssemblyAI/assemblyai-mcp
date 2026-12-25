@@ -1270,6 +1270,22 @@ async function run() {
     }
   }
 
+  // looksLikeSsml must handle comments inside DOCTYPE internal subsets and XML-namespaced <ssml:speak>
+  await withClient(async (client) => {
+    for (const [label, text] of [
+      ["comment inside DOCTYPE internal subset", "<!DOCTYPE foo [<!-- ]> -->]><speak>hi</speak>"],
+      ["XML-namespaced speak element", "<ssml:speak>Hello</ssml:speak>"],
+    ] as const) {
+      resetMock([tokenOk()]);
+      const res = await speak(client, { text, delivery: "file" });
+      assert(
+        `looksLikeSsml rejects ${label}`,
+        res.isError === true && textOf(res).includes("SSML") && calls.length === 0,
+        `${res.isError} ${textOf(res)} calls=${calls.length}`
+      );
+    }
+  });
+
   console.log(`\n${passed} passed, ${failed} failed`);
   finished = true;
   process.exit(failed === 0 ? 0 : 1);
