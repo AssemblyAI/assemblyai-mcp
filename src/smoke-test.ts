@@ -3543,6 +3543,15 @@ async function run() {
     );
   });
 
+  await withClientServer(async (client) => {
+    resetMock([]);
+    const result = await callTool(client, "submit_transcript", {
+      audio_url: "https://example.com/x.mp3", redact_pii: true, redact_pii_audio: false, redact_pii_audio_options: { override_audio_redaction_method: "silence" },
+    }, "k");
+    assert("redact_pii_audio required for options", result.isError === true && calls.length === 0 &&
+      !!result.content?.[0]?.text?.includes("redact_pii_audio: true"));
+  });
+
   for (const emptyError of ["", null] as const) {
     await withClientServer(async (client) => {
       resetMock([

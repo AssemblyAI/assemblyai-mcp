@@ -581,6 +581,9 @@ export function registerSubmitTranscript(server: McpServer): void {
             `${needsRedactPii.join(", ")} require redact_pii: true. Set redact_pii to enable redaction.`
           );
         }
+        if (args.redact_pii_audio_options && !args.redact_pii_audio) {
+          throw new Error("Set redact_pii_audio: true or remove redact_pii_audio_options.");
+        }
         const { audio_url: _url, file: _file, summarization: _ignored, ...rest } = args;
         const record = await submitTranscript(apiKey, { audio_url: audioUrl, ...rest });
         log({
