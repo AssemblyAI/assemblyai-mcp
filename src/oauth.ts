@@ -397,11 +397,11 @@ function clientIpOf(req: Request): string {
 
 function hasMalformedBearer(req: Request): boolean {
   const auth = req.headers.get("Authorization")?.trim() ?? "";
-  return /^bearer\b/i.test(auth) && !/^bearer\s+\S+$/i.test(auth);
+  return /^bearer\b/i.test(auth) && !/^bearer[ \t]+\S+$/i.test(auth);
 }
 
 function bearerOf(req: Request): string | undefined {
-  const match = /^bearer\s+(\S+)\s*$/i.exec(req.headers.get("Authorization")?.trim() ?? "");
+  const match = /^bearer[ \t]+(\S+)[ \t]*$/i.exec(req.headers.get("Authorization")?.trim() ?? "");
   return match?.[1];
 }
 

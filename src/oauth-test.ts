@@ -1127,6 +1127,24 @@ async function run() {
     );
   }
 
+  // non-ASCII whitespace such as NBSP in Authorization Bearer header must be rejected
+  {
+    clearExchangeCache();
+    const handler = withOAuthExchange(async () => new Response("ok"));
+    const res = await handler(
+      new Request("https://mcp.example.com/mcp", {
+        method: "POST",
+        headers: { Authorization: "Bearer\u00A0my-key-123" },
+      })
+    );
+    const challenge = res.headers.get("WWW-Authenticate") ?? "";
+    assert(
+      "Authorization Bearer with NBSP separator returns 401 invalid_token",
+      res.status === 401 && challenge.includes('error="invalid_token"'),
+      `${res.status} ${challenge}`
+    );
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 }
