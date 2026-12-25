@@ -45,6 +45,15 @@ export function scrubForLog(text: string | undefined): string | undefined {
     .replace(/\b[A-Za-z0-9_\-]{24,}\b/g, "[redacted]");
 }
 
+function scrubStack(stack: string | undefined): string | undefined {
+  if (!stack) return stack;
+  const frameAt = stack.indexOf("\n    at ");
+  if (frameAt === -1) return scrubForLog(stack);
+  const head = scrubForLog(stack.slice(0, frameAt));
+  const frames = stack.slice(frameAt).replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>)]+/gi, "[url]");
+  return `${head}${frames}`;
+}
+
 export function logError(event: Record<string, unknown>, error: unknown) {
   const err = error instanceof Error ? error : new Error(String(error));
   console.log(
@@ -55,7 +64,7 @@ export function logError(event: Record<string, unknown>, error: unknown) {
       error: {
         name: capText(err.name, MAX_LOG_FIELD_CHARS),
         message: capText(scrubForLog(err.message), MAX_LOG_FIELD_CHARS),
-        stack: capText(scrubForLog(err.stack), MAX_LOG_STACK_CHARS),
+        stack: capText(scrubStack(err.stack), MAX_LOG_STACK_CHARS),
       },
     })
   );

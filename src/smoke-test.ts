@@ -4021,6 +4021,29 @@ async function run() {
     });
   }
 
+  // logError preserves >=24-char function names in stack frames while still scrubbing secrets in the error message
+  {
+    const lines: string[] = [];
+    const origLog = console.log;
+    console.log = (line: string) => lines.push(String(line));
+    const secret = "sk_test_1234567890abcdefghijklmnop";
+    const err = new Error(`bad token ${secret}`);
+    err.stack = `Error: bad token ${secret}\n    at submitTranscriptWithRetry (src/assemblyai.ts:10:5)\n    at processTicksAndRejections (node:internal/process/task_queues:104:5)`;
+    try {
+      logError({ event: "stack_check" }, err);
+    } finally {
+      console.log = origLog;
+    }
+    const logged = JSON.parse(lines[0] ?? "{}") as { error?: { message?: string; stack?: string } };
+    assert(
+      "logError preserves stack frame names and still scrubs secrets from the message",
+      !String(logged.error?.stack).includes(secret) &&
+        String(logged.error?.stack).includes("submitTranscriptWithRetry") &&
+        String(logged.error?.stack).includes("processTicksAndRejections"),
+      logged.error?.stack
+    );
+  }
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);
