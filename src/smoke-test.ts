@@ -1697,7 +1697,7 @@ async function run() {
 
   for (const missing of [
     { errors: ["A redacted audio file for this transcript ID does not exist."] },
-    { error: { message: "A redacted audio file for this transcript ID does not exist." } },
+    { error: "A redacted audio file for this transcript ID doesn't exist.", pending: false },
   ]) {
     await withClientServer(async (client) => {
       resetMock([
@@ -1720,7 +1720,7 @@ async function run() {
     { error: { message: "The output file does not exist", reason: "Redacted audio is still processing" } },
     { error: { message: "Redacted audio is still processing" }, detail: { message: "The output file does not exist" } },
     { message: "Redacted audio is still processing", detail: { message: "The output file does not exist" } },
-    { errors: ["The redacted audio file does not exist yet"] },
+    { message: "Redacted audio is still being processed.", detail: { message: "The output file does not exist" } },
   ]) {
     await withClientServer(async (client) => {
       resetMock([
