@@ -82,7 +82,7 @@ export function registerGetTranscript(server: McpServer): void {
                 : undefined;
             redactedAudioPending = redactedAudioUrl === undefined;
           } catch (err) {
-            const reason = err instanceof AssemblyAIError ? `${err.message} ${err.detail ?? ""}` : "";
+            const reason = err instanceof AssemblyAIError ? `${err.message} ${err.responseText ?? ""}` : "";
             // Any other 400, 200 with no URL, or 504 from our own deadline means not ready yet; any other failure means unavailable (the link expires after ~24h).
             if (
               err instanceof AssemblyAIError && err.status === 400 &&

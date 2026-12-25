@@ -1716,6 +1716,8 @@ async function run() {
   }
 
   for (const pending of [
+    { error: { message: "The output file does not exist" }, message: "Redacted audio is still processing" },
+    { error: { message: "The output file does not exist", reason: "Redacted audio is still processing" } },
     { error: { message: "Redacted audio is still processing" }, detail: { message: "The output file does not exist" } },
     { message: "Redacted audio is still processing", detail: { message: "The output file does not exist" } },
     { errors: ["The redacted audio file does not exist yet"] },

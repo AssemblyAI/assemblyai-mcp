@@ -243,6 +243,7 @@ async function run() {
       const text = JSON.stringify([first, marker, "x".repeat(MAX_ERROR_BODY_BYTES)]);
       return [`array starting with ${first} cut off at the body cap`, text, text.slice(0, 500)] as const;
     }),
+    ["number cut off at the body cap", `${"1".repeat(MAX_ERROR_BODY_BYTES - 1)}e2`, "1".repeat(500)],
     ["array cut off before its first comma", `[1234567890${" ".repeat(MAX_ERROR_BODY_BYTES)},"${marker}"]`,
       `[1234567890${" ".repeat(489)}`],
     ["empty object", "{}", undefined],

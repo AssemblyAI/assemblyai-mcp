@@ -28,6 +28,8 @@ export class AssemblyAIError extends Error {
   /** Upstream error details can echo caller input, so they stay out of `message`, which is logged. */
   detail: string | undefined;
   retryAfterSeconds: number | undefined;
+  /** The raw upstream error body, for classifying the error. It can echo caller input, so never log it. */
+  responseText: string | undefined;
 
   constructor(message: string, status: number, transcriptId?: string, detail?: string, retryAfterSeconds?: number) {
     super(message);
@@ -389,7 +391,11 @@ async function attemptRequest<T>(
       lastError = errorFromText(response.status, text, retryAfterSeconds);
       continue;
     }
-    if (response.status >= 400) throw errorFromText(response.status, text, retryAfterSeconds);
+    if (response.status >= 400) {
+      const error = errorFromText(response.status, text, retryAfterSeconds);
+      error.responseText = text;
+      throw error;
+    }
     return JSON.parse(text) as T;
   }
 
@@ -598,7 +604,7 @@ function errorFromText(status: number, text: string, retryAfterSeconds?: number)
   }
   // A JSON body cut off at MAX_ERROR_BODY_BYTES does not parse but can still echo user input.
   const cutOff = Buffer.byteLength(text) >= MAX_ERROR_BODY_BYTES;
-  if ((cutOff ? /^\s*["{[]/ : /^\s*(?:"|\{\s*"|\[\s*["{[])/).test(text)) {
+  if ((cutOff ? /^\s*["{[\d-]/ : /^\s*(?:"|\{\s*"|\[\s*["{[])/).test(text)) {
     return new AssemblyAIError(`HTTP ${status}: API error`, status, undefined, text.slice(0, 500), retryAfterSeconds);
   }
   return new AssemblyAIError(`HTTP ${status}: ${text.slice(0, 500)}`, status, undefined, undefined, retryAfterSeconds);
