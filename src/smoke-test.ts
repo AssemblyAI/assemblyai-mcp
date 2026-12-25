@@ -901,6 +901,28 @@ async function run() {
   });
 
   await withClientServer(async (client) => {
+    const valid = { from: ["de carlo", "one two three four five"], to: "DeCarlo" };
+    for (const [entry, badField] of [
+      [valid, ""],
+      [{ from: ["ok", "one two three four five six"], to: "Six" }, "from[1]"],
+      [{ from: ["kay dee"], to: "KD Labs" }, "to"],
+      [{ from: ["sample"], to: "  " }, "to"],
+      [{ from: ["  "], to: "Sample" }, "from[0]"],
+    ] as const) {
+      const custom_spelling = [valid, entry];
+      resetMock([jsonResponse(200, { id: "txn-spelling", status: "queued" })]);
+      const result = await callTool(client, "submit_transcript", {
+        audio_url: "https://example.com/x.mp3", custom_spelling,
+      }, "k");
+      const text = result.content?.[0]?.text ?? "";
+      assert(`custom spelling phrase limits: ${badField || "valid boundary"}`, badField
+        ? result.isError === true && calls.length === 0 && text.includes(`custom_spelling[1].${badField}`)
+        : !result.isError && calls.length === 1 &&
+          JSON.stringify(JSON.parse(calls[0]?.body ?? "{}").custom_spelling) === JSON.stringify(custom_spelling), text);
+    }
+  });
+
+  await withClientServer(async (client) => {
     resetMock([]);
     const result = await callTool(
       client,

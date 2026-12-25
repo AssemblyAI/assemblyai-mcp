@@ -157,6 +157,20 @@ function pickAudioUrl(
   );
 }
 
+function validateCustomSpelling(entries: Array<{ from: string[]; to: string }>): void {
+  for (const [index, entry] of entries.entries()) {
+    if (!/^\s*\S+\s*$/u.test(entry.to)) {
+      throw new Error(`custom_spelling[${index}].to must contain exactly one word.`);
+    }
+    for (const [variant, phrase] of entry.from.entries()) {
+      const words = phrase.trim().split(/\s+/u);
+      if (!words[0] || words.length > 5) {
+        throw new Error(`custom_spelling[${index}].from[${variant}] must contain one to five words.`);
+      }
+    }
+  }
+}
+
 export function registerSubmitTranscript(server: McpServer): void {
   server.registerTool(
     "submit_transcript",
@@ -545,6 +559,7 @@ export function registerSubmitTranscript(server: McpServer): void {
       }
 
       try {
+        if (args.custom_spelling) validateCustomSpelling(args.custom_spelling);
         validateSpeakerMetadata(args.speech_understanding);
         if (args.speech_understanding && Object.keys(args.speech_understanding.request).length === 0) {
           throw new Error("speech_understanding.request must name at least one feature. Add a feature or omit speech_understanding.");
