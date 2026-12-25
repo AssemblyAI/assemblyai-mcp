@@ -82,7 +82,7 @@ export function registerGetTranscript(server: McpServer): void {
             redactedAudioPending = redactedAudioUrl === undefined;
           } catch (err) {
             // Any other 400, 200 with no URL, or 504 from our own deadline means not ready yet; any other failure means unavailable (the link expires after ~24h).
-            if (err instanceof AssemblyAIError && err.status === 400 && REDACTED_AUDIO_MISSING.test(err.message)) {
+            if (err instanceof AssemblyAIError && err.status === 400 && REDACTED_AUDIO_MISSING.test(`${err.message} ${err.detail ?? ""}`)) {
               redactedAudioMissing = true;
               redactedAudioError = "HTTP 400";
             } else if (err instanceof AssemblyAIError && (err.status === 400 || err.status === 504)) {

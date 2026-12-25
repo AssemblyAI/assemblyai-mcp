@@ -1695,6 +1695,26 @@ async function run() {
     );
   });
 
+  for (const missing of [
+    { errors: ["A redacted audio file for this transcript ID does not exist."] },
+    { error: { message: "A redacted audio file for this transcript ID does not exist." } },
+  ]) {
+    await withClientServer(async (client) => {
+      resetMock([
+        jsonResponse(200, { id: "txn-rd", status: "completed", text: "hi", audio_duration: 3, redact_pii_audio: true }),
+        jsonResponse(400, missing),
+      ]);
+      const result = await callTool(client, "get_transcript", { transcript_id: "txn-rd" }, "k");
+      assert(
+        `37. missing redacted audio reported in ${Object.keys(missing)[0]} is not pending (#407)`,
+        result.isError !== true &&
+          result.structuredContent?.redacted_audio_error === "HTTP 400" &&
+          result.structuredContent?.redacted_audio_pending === undefined,
+        JSON.stringify(result.structuredContent)
+      );
+    });
+  }
+
   await withClientServer(async (client) => {
     resetMock([]);
     let rejected = false;
@@ -2037,6 +2057,25 @@ async function run() {
     resetMock([jsonResponse(401, { error: "Invalid API key" })]);
     const rejected = await POST(new Request("https://mcp.assemblyai.com/upload/x", { method: "POST", body }), ctx(uploadToken));
     assert("48. AssemblyAI's 401 passes through as 401", rejected.status === 401, String(rejected.status));
+
+    resetMock([jsonResponse(422, { errors: ["unsupported codec"] })]);
+    const uploadLogs: string[] = [];
+    const uploadLog = console.log;
+    console.log = (line) => uploadLogs.push(String(line));
+    let invalid: Response;
+    try {
+      invalid = await POST(new Request("https://mcp.assemblyai.com/upload/x", { method: "POST", body }), ctx(uploadToken));
+    } finally {
+      console.log = uploadLog;
+    }
+    const invalidError = ((await invalid.json()) as { error?: string }).error;
+    assert(
+      "48. an upload validation error reaches the caller but not the log (#407)",
+      invalid.status === 422 && calls.length === 1 &&
+        invalidError === 'HTTP 422: API error ({"errors":["unsupported codec"]})' &&
+        uploadLogs.length === 1 && !uploadLogs[0]?.includes("unsupported codec"),
+      `${invalid.status} ${invalidError} ${uploadLogs.join("")}`
+    );
 
     resetMock([jsonResponse(503, { error: "unavailable" })]);
     const down = await POST(new Request("https://mcp.assemblyai.com/upload/x", { method: "POST", body }), ctx(uploadToken));
