@@ -172,7 +172,9 @@ export function withJsonBodyCheck(
     }
     const bytes = read.bytes;
     const contentType = req.headers.get("content-type") ?? "";
-    if (contentType.includes("application/json")) {
+    const json = contentType.split(";", 1)[0]?.trim().toLowerCase() === "application/json";
+    const unquoted = contentType.replace(/"(?:[^"\\]|\\.)*"/g, "");
+    if (json && !unquoted.includes(",")) {
       // req.json(), which mcp-handler reads the body with, ignores one leading UTF-8 BOM.
       const text = bytes.toString("utf8").replace(/^\uFEFF/, "");
       if (exceedsJsonDepth(text, MAX_JSON_DEPTH)) return tooDeep();
@@ -189,6 +191,18 @@ export function withJsonBodyCheck(
         return rpcError(400, -32600, "Invalid Request: a batch cannot contain duplicate request IDs.");
       }
       if (cancelsOwnRequest(body)) return selfCancelling();
+      // mcp-handler selects its JSON reader using a case-sensitive substring check.
+      if (contentType !== "application/json") {
+        const headers = new Headers(req.headers);
+        headers.set("content-type", "application/json");
+        headers.delete("content-length");
+        // NextRequest can come from a different realm. Preserve the auth attached by withMcpAuth.
+        const normalized = new Request(req.url, { method: req.method, headers, body: text, signal: req.signal });
+        void req.body?.cancel().catch(() => {});
+        return handler(Object.assign(normalized, { auth: Reflect.get(req, "auth") }));
+      }
+    } else if (json || contentType.toLowerCase().includes("application/json")) {
+      return rpcError(415, -32000, "Unsupported Media Type: Content-Type must be application/json");
     }
     return handler(req);
   };
