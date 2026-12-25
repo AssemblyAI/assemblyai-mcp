@@ -557,6 +557,9 @@ export function registerSubmitTranscript(server: McpServer): void {
             "audio_end_at must not be earlier than audio_start_from. Adjust or omit one of the audio offsets."
           );
         }
+        if (args.speaker_options && !args.speaker_labels) {
+          throw new Error("Set speaker_labels: true or remove speaker_options.");
+        }
         const minSpeakers = args.speaker_options?.min_speakers_expected;
         const maxSpeakers = args.speaker_options?.max_speakers_expected;
         if (minSpeakers !== undefined && maxSpeakers !== undefined && minSpeakers > maxSpeakers) {

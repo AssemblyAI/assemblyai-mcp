@@ -3360,6 +3360,15 @@ async function run() {
   });
 
   delete process.env.UPLOAD_TOKEN_SECRET;
+  await withClientServer(async (client) => {
+    resetMock([]);
+    const result = await callTool(client, "submit_transcript", {
+      audio_url: "https://example.com/x.mp3", speaker_labels: false, speaker_options: { min_speakers_expected: 2 },
+    }, "k");
+    assert("speaker_labels required for options", result.isError === true && calls.length === 0 &&
+      !!result.content?.[0]?.text?.includes("speaker_labels: true"));
+  });
+
   // 65. a blank custom_prompt falls back to the style prompt instead of an empty instruction
   for (const blank of ["", "   "]) {
     await withClientServer(async (client) => {
