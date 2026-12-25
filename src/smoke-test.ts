@@ -11,7 +11,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { registerTools } from "./server";
 import { log, logError, MAX_LOG_FIELD_CHARS, MAX_LOG_STACK_CHARS } from "./log";
 import { MAX_BODY_BYTES, MAX_JSON_DEPTH, withJsonBodyCheck } from "./json-body";
-import { renderSuSummary } from "./transcript-sections";
+import { renderContentSafety, renderSuSummary } from "./transcript-sections";
 
 interface FetchCall {
   url: string;
@@ -4019,6 +4019,24 @@ async function run() {
         pastText
       );
     });
+  }
+
+  // renderContentSafety ignores inherited Object.prototype keys in severity_score_summary
+  {
+    const lines = renderContentSafety({
+      summary: { toString: 0.9, hate_speech: 0.8 },
+      severity_score_summary: { hate_speech: { low: 0.1, medium: 0.2, high: 0.7 } },
+    });
+    assert(
+      "renderContentSafety does not fabricate severity for inherited prototype keys",
+      lines.includes("toString: 0.90") && !lines.some((l) => l.startsWith("toString:") && l.includes("severity")),
+      JSON.stringify(lines)
+    );
+    assert(
+      "renderContentSafety preserves own severity scores",
+      lines.includes("hate_speech: 0.80 (severity low=0.10 medium=0.20 high=0.70)"),
+      JSON.stringify(lines)
+    );
   }
 
   globalThis.fetch = originalFetch;

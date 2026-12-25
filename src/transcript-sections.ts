@@ -258,7 +258,10 @@ export function renderContentSafety(labels: ContentSafetyLabels): string[] {
   }
   const lines = ["", "--- content_safety (label: confidence 0–1) ---"];
   for (const [label, confidence] of Object.entries(labels.summary ?? {})) {
-    const sev = labels.severity_score_summary?.[label];
+    const sev =
+      labels.severity_score_summary && Object.hasOwn(labels.severity_score_summary, label)
+        ? labels.severity_score_summary[label]
+        : undefined;
     const sevText = sev
       ? ` (severity low=${formatScore(sev.low ?? 0)} medium=${formatScore(sev.medium ?? 0)} high=${formatScore(sev.high ?? 0)})`
       : "";
