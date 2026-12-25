@@ -1289,6 +1289,41 @@ async function run() {
     }
   }
 
+  await withClient(async (client) => {
+    for (const type of ["text/html; charset=utf-8", "application/json"]) {
+      const body = type === "application/json" ? '{"error":"proxy error"}' : "<html>Proxy Error</html>";
+      resetMock([new Response(body, { headers: { "Content-Type": type } })]);
+      const res = await speak(client, { text: "Hello.", delivery: "inline" });
+      const text = textOf(res);
+      assert(
+        `#343 inline 200 ${type} is rejected without suggesting a retry`,
+        res.isError === true && calls.length === 1 && !res.content?.some((c) => c.type === "audio") &&
+          text.includes("may have been billed") && text.includes("Do not retry the same text") &&
+          !text.includes("Call again once"),
+        text
+      );
+    }
+    for (const type of ["application/octet-stream", "audio/mpeg", null]) {
+      const bytes = new Uint8Array([1, 2, 3]);
+      resetMock([new Response(bytes, { headers: type ? { "Content-Type": type } : {} })]);
+      const res = await speak(client, { text: "Hello.", delivery: "inline" });
+      const audio = res.content?.find((c) => c.type === "audio");
+      assert(
+        `#343 inline 200 with ${type ?? "no Content-Type"} returns the original bytes`,
+        !res.isError && calls.length === 1 && audio?.mimeType === (type ?? "audio/mpeg") &&
+          audio.data === Buffer.from(bytes).toString("base64"),
+        textOf(res)
+      );
+    }
+    resetMock([json(200, { token: "   " })]);
+    const wsToken = await speak(client, { text: "Hello.", delivery: "file" });
+    assert(
+      "24. whitespace-only token response is rejected with no curl command",
+      wsToken.isError === true && !textOf(wsToken).includes("curl"),
+      textOf(wsToken)
+    );
+  });
+
   console.log(`\n${passed} passed, ${failed} failed`);
   finished = true;
   process.exit(failed === 0 ? 0 : 1);
