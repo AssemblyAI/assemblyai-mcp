@@ -256,7 +256,8 @@ function formatTranscript(
     return [`status=error transcript_id=${s.transcript_id}${throttle} error="${s.error ?? ""}"`, ...webhookLines].join("\n");
   }
   if (s.status !== "completed") {
-    return [`status=${s.status} transcript_id=${s.transcript_id}${throttle}. Not finished yet — call get_transcript again with the same id in ~3 seconds.`, ...webhookLines].join("\n");
+    const guidance = s.next_step ?? "Not finished yet — call get_transcript again with the same id in ~3 seconds.";
+    return [`status=${s.status} transcript_id=${s.transcript_id}${throttle}. ${guidance}`, ...webhookLines].join("\n");
   }
 
   const lines: string[] = [];

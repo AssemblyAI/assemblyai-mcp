@@ -144,7 +144,8 @@ async function run() {
           !result.isError && calls.length === 1 && structured.status === "queued" &&
             (expected ? structured.throttled === throttled && text.includes(`throttled=${throttled}`)
               : !("throttled" in structured) && !text.includes("throttled=")) &&
-            (throttled !== true || String(structured.next_step).includes("throttl")),
+            text.includes("AssemblyAI reports this transcript is throttled.") === (throttled === true) &&
+            String(structured.next_step).includes("AssemblyAI reports this transcript is throttled.") === (throttled === true),
           JSON.stringify({ structured, text, calls: calls.length })
         );
       }
