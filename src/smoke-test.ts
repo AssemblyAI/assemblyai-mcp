@@ -3996,6 +3996,26 @@ async function run() {
     });
   }
 
+  // 68. handleToolError preserves retryAfterSeconds when re-wrapping AssemblyAIError with detail
+  {
+    const { handleToolError } = await import("./tool-errors");
+    const { AssemblyAIError } = await import("./assemblyai");
+    let caught: unknown;
+    try {
+      handleToolError(
+        new AssemblyAIError("HTTP 429: rate limited", 429, "tid-1", "quota exceeded", 42),
+        { tool: "test", apiKey: "k", start: Date.now(), errorEvent: "e" }
+      );
+    } catch (e) {
+      caught = e;
+    }
+    assert(
+      "68. handleToolError preserves retryAfterSeconds on re-wrapped AssemblyAIError",
+      caught instanceof AssemblyAIError && caught.retryAfterSeconds === 42 && caught.message.includes("quota exceeded"),
+      String(caught)
+    );
+  }
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);

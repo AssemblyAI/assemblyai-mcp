@@ -55,7 +55,7 @@ export function handleToolError(err: unknown, ctx: ToolErrorContext): never {
   logError({ ...payload, event: ctx.errorEvent }, err);
   // Gateway reasons can echo caller input, so they go to the caller only, never to the log.
   if (err instanceof AssemblyAIError && err.detail) {
-    throw new AssemblyAIError(`${err.message} (${err.detail})`, err.status, err.transcriptId);
+    throw new AssemblyAIError(`${err.message} (${err.detail})`, err.status, err.transcriptId, undefined, err.retryAfterSeconds);
   }
   throw err;
 }
