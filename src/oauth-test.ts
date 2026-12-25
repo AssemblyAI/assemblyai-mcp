@@ -914,7 +914,8 @@ async function run() {
   }
 
   for (const [label, delay, expected] of [
-    ["HTTP-date", new Date(NOW + 27_000).toUTCString(), "27"],
+    ["HTTP-date", new Date(NOW + 27_000).toUTCString(), "24"],
+    ["zero", "0", "0"],
     ["missing", null, "5"],
     ["invalid", "bogus", "5"],
     ["dropped body", "42", "42"],
@@ -925,7 +926,12 @@ async function run() {
     const body = label === "dropped body"
       ? new ReadableStream({ pull() { throw new Error("terminated"); } })
       : "{}";
-    const { deps, exchanges } = stub([new Response(body, { status: 429, headers })]);
+    const { deps, exchanges, advance } = stub([new Response(body, { status: 429, headers })]);
+    const fetchUpstream = deps.fetch;
+    deps.fetch = async (...args) => {
+      advance(3_000);
+      return fetchUpstream(...args);
+    };
     const handler = withOAuthExchange(async () => new Response("ok"), deps);
     const limited = await handler(mcpRequest(accessToken(undefined, "limited")));
     assert(

@@ -262,7 +262,7 @@ async function exchangeUpstream(
 
   if (response.status === 429) {
     void response.body?.cancel().catch(() => {});
-    const retryAfterSeconds = parseRetryAfter(response.headers.get("retry-after"), now) ?? 5;
+    const retryAfterSeconds = parseRetryAfter(response.headers.get("retry-after"), deps.now()) ?? 5;
     log({
       event: "oauth_exchange_rate_limited",
       level: "warn",
