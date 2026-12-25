@@ -57,29 +57,40 @@ function knownVoiceLanguage(voiceId: string): SpeechLanguage | undefined {
 /** SSML is not supported: the tags would be spoken, and billed. */
 function looksLikeSsml(text: string): boolean {
   let i = 0;
+  let inDoctype = false;
+  let inSubset = false;
   while (i < text.length) {
-    while (i < text.length && /\s/.test(text[i]!)) i++;
-    if (text.startsWith("<?xml", i) && /\s/.test(text[i + 5] ?? "")) {
-      const end = text.indexOf("?>", i + 6);
-      if (end === -1) return false;
-      i = end + 2;
-      continue;
-    }
-    if (text.startsWith("<!--", i)) {
+    const char = text[i]!;
+    if (/\s/.test(char)) {
+      i++;
+    } else if (text.startsWith("<!--", i)) {
       const end = text.indexOf("-->", i + 4);
       if (end === -1) return false;
       i = end + 3;
-      continue;
-    }
-    if (text.slice(i, i + 9).toLowerCase() === "<!doctype") {
-      const end = text.indexOf(">", i + 9);
+    } else if (text.startsWith("<?", i)) {
+      const end = text.indexOf("?>", i + 2);
       if (end === -1) return false;
-      i = end + 1;
-      continue;
+      i = end + 2;
+    } else if (inDoctype) {
+      // Quoted literals and the internal subset can contain their own ">" characters.
+      if (char === '"' || char === "'") {
+        const end = text.indexOf(char, i + 1);
+        if (end === -1) return false;
+        i = end + 1;
+        continue;
+      }
+      if (char === "[") inSubset = true;
+      if (char === "]") inSubset = false;
+      if (char === ">" && !inSubset) inDoctype = false;
+      i++;
+    } else if (/^<!doctype\s/i.test(text.slice(i, i + 10))) {
+      inDoctype = true;
+      i += 10;
+    } else {
+      return /^<speak[\s>/]/i.test(text.slice(i));
     }
-    break;
   }
-  return /^<speak[\s>/]/i.test(text.slice(i));
+  return false;
 }
 
 /** The API counts Unicode code points, not UTF-16 units. */
