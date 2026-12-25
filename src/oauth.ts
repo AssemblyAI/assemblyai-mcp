@@ -260,6 +260,23 @@ async function exchangeUpstream(
     return { kind: "unavailable", detail: "AssemblyAI could not be reached" };
   }
 
+  if (response.status === 429) {
+    void response.body?.cancel().catch(() => {});
+    const retryAfterSeconds = parseRetryAfter(response.headers.get("retry-after"), now) ?? 5;
+    log({
+      event: "oauth_exchange_rate_limited",
+      level: "warn",
+      reason: "upstream",
+      status: 429,
+      retryAfterSeconds,
+    });
+    return {
+      kind: "rate_limited",
+      detail: "AssemblyAI is temporarily rate limiting sign-in exchanges; try again",
+      retryAfterSeconds,
+    };
+  }
+
   const tokenId = keyHash(accessToken);
   let parsed: unknown;
   try {
@@ -330,22 +347,6 @@ async function exchangeUpstream(
     return /scope/i.test(filteredDetail.replace(/https?:\/\/\S+/gi, ""))
       ? { kind: "insufficient_scope", detail }
       : { kind: "rejected", detail };
-  }
-  if (response.status === 429) {
-    const retryAfterSeconds = parseRetryAfter(response.headers.get("retry-after"), now) ?? 5;
-    log({
-      event: "oauth_exchange_rate_limited",
-      level: "warn",
-      reason: "upstream",
-      status: 429,
-      retryAfterSeconds,
-      detail: loggedDetail,
-    });
-    return {
-      kind: "rate_limited",
-      detail: "AssemblyAI is temporarily rate limiting sign-in exchanges; try again",
-      retryAfterSeconds,
-    };
   }
   log({
     event: "oauth_exchange_unavailable",

@@ -913,6 +913,28 @@ async function run() {
     );
   }
 
+  for (const [label, delay, expected] of [
+    ["HTTP-date", new Date(NOW + 27_000).toUTCString(), "27"],
+    ["missing", null, "5"],
+    ["invalid", "bogus", "5"],
+    ["dropped body", "42", "42"],
+  ] as const) {
+    clearExchangeCache();
+    const headers = new Headers();
+    if (delay !== null) headers.set("Retry-After", delay);
+    const body = label === "dropped body"
+      ? new ReadableStream({ pull() { throw new Error("terminated"); } })
+      : "{}";
+    const { deps, exchanges } = stub([new Response(body, { status: 429, headers })]);
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const limited = await handler(mcpRequest(accessToken(undefined, "limited")));
+    assert(
+      `#318 upstream 429 with ${label} preserves the wait without retrying`,
+      limited.status === 429 && limited.headers.get("Retry-After") === expected && exchanges.length === 1,
+      `${limited.status} Retry-After=${limited.headers.get("Retry-After")}`
+    );
+  }
+
   // #170. withMcpAuth splits the header on exactly one space, so an API key needs the canonical form.
   {
     clearExchangeCache();
