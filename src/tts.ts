@@ -104,7 +104,7 @@ async function safeErrorText(response: Response): Promise<{ text: string; readFa
   try {
     return { text: await readErrorText(response), readFailed: false };
   } catch {
-    await response.body?.cancel().catch(() => {});
+    void response.body?.cancel().catch(() => {});
     return { text: "", readFailed: true };
   }
 }
@@ -155,7 +155,7 @@ export class AudioCutOffError extends Error {
 async function readCapped(response: Response, maxBytes: number): Promise<Buffer> {
   const declared = numberHeader(response, "content-length");
   if (declared !== undefined && declared > maxBytes) {
-    await response.body?.cancel().catch(() => {});
+    void response.body?.cancel().catch(() => {});
     throw new AudioTooLargeError(declared, true);
   }
   if (!response.body) return Buffer.alloc(0);
@@ -167,7 +167,7 @@ async function readCapped(response: Response, maxBytes: number): Promise<Buffer>
     if (done) break;
     total += value.byteLength;
     if (total > maxBytes) {
-      await reader.cancel().catch(() => {});
+      void reader.cancel().catch(() => {});
       throw new AudioTooLargeError(maxBytes, false);
     }
     chunks.push(value);

@@ -108,6 +108,30 @@ async function run() {
     );
   }
 
+  {
+    const src = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(64));
+      },
+    });
+    const [b1, b2] = src.tee();
+    globalThis.fetch = (async () =>
+      new Response(b1, { status: 200, headers: { "content-length": String(FIVE_MB) } })) as typeof fetch;
+    const outcome = await Promise.race([
+      createSpeech("test-key", { text: "hi", format: "mp3" }, { maxBytes: 1024 }).then(
+        () => "unexpected-ok",
+        (err: unknown) => (err instanceof Error ? err.name : String(err))
+      ),
+      new Promise<string>((r) => setTimeout(() => r("HUNG"), 500)),
+    ]);
+    assert(
+      "createSpeech oversized teed response returns without waiting on cancel()",
+      outcome === "AudioTooLargeError",
+      outcome
+    );
+    void b2.cancel().catch(() => {});
+  }
+
   globalThis.fetch = originalFetch;
   console.log(`\n${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
