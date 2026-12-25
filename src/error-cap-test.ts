@@ -78,6 +78,30 @@ async function run() {
   void original.body?.cancel();
   await cancelledRead;
 
+  {
+    const src = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(64));
+      },
+    });
+    const [b1, b2] = src.tee();
+    globalThis.fetch = (async () =>
+      new Response(b1, { status: 200, headers: { "content-length": String(FIVE_MB) } })) as typeof fetch;
+    const outcome = await Promise.race([
+      createSpeech("test-key", { text: "hi", format: "mp3" }, { maxBytes: 1024 }).then(
+        () => "unexpected-ok",
+        (err: unknown) => (err instanceof Error ? err.name : String(err))
+      ),
+      new Promise<string>((r) => setTimeout(() => r("HUNG"), 500)),
+    ]);
+    assert(
+      "createSpeech oversized teed response returns without waiting on cancel()",
+      outcome === "AudioTooLargeError",
+      outcome
+    );
+    void b2.cancel().catch(() => {});
+  }
+
   let assemblyBytes = 0;
   globalThis.fetch = (async () => new Response(countingBody(FIVE_MB, n => { assemblyBytes += n; }), { status: 400 })) as typeof fetch;
   try {
@@ -106,30 +130,6 @@ async function run() {
       message === `HTTP 400: ${"x".repeat(500)}`,
       `got ${message.length} chars`
     );
-  }
-
-  {
-    const src = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(new Uint8Array(64));
-      },
-    });
-    const [b1, b2] = src.tee();
-    globalThis.fetch = (async () =>
-      new Response(b1, { status: 200, headers: { "content-length": String(FIVE_MB) } })) as typeof fetch;
-    const outcome = await Promise.race([
-      createSpeech("test-key", { text: "hi", format: "mp3" }, { maxBytes: 1024 }).then(
-        () => "unexpected-ok",
-        (err: unknown) => (err instanceof Error ? err.name : String(err))
-      ),
-      new Promise<string>((r) => setTimeout(() => r("HUNG"), 500)),
-    ]);
-    assert(
-      "createSpeech oversized teed response returns without waiting on cancel()",
-      outcome === "AudioTooLargeError",
-      outcome
-    );
-    void b2.cancel().catch(() => {});
   }
 
   globalThis.fetch = originalFetch;
