@@ -111,10 +111,10 @@ async function run() {
   for (const [body, expected] of [
     [{ detail: [{ loc: ["body", "speech_models", 0], msg: "Invalid model" }] }, "body.speech_models.0: Invalid model"],
     [{ error: { code: "bad_request", message: "Invalid audio_url scheme" } }, "Invalid audio_url scheme"],
-    [{ error: { code: "bad_param", field: "audio_url" } }, "bad_param"],
+    [{ error: { code: "bad_param", field: "audio_url" } }, "audio_url: bad_param"],
     [{ error: { code: "invalid" }, message: "Invalid field" }, "Invalid field"],
     [{ code: "invalid_request" }, "invalid_request"],
-    [{ error: "plain string" }, "plain string"],
+    [{ error: {}, metadata: { errors: ["private reason"] } }, "private reason"],
   ] as const) {
     globalThis.fetch = async () => new Response(JSON.stringify(body), {
       status: 422, headers: { "Retry-After": "12" },
@@ -124,7 +124,7 @@ async function run() {
       assert("validation error throws", false);
     } catch (err) {
       assert(`readable error with status and retry delay: ${expected}`,
-        err instanceof AssemblyAIError && err.message === `HTTP 422: ${expected}` &&
+        err instanceof AssemblyAIError && err.detail === expected && !err.message.includes(expected) && !err.stack?.includes(expected) &&
           err.status === 422 && err.retryAfterSeconds === 12, String(err));
     }
   }

@@ -521,24 +521,29 @@ function errorFieldText(value: unknown, depth = 0): string | undefined {
   if (!msg) return undefined;
   const loc = Array.isArray(obj.loc)
     ? obj.loc.filter((part): part is string | number => typeof part === "string" || typeof part === "number").join(".")
-    : "";
+    : typeof obj.field === "string" ? obj.field : "";
   return loc ? `${loc}: ${msg}` : msg;
 }
 
 function errorFromText(status: number, text: string, retryAfterSeconds?: number): AssemblyAIError {
   try {
     const body = JSON.parse(text);
-    for (const value of [body?.error, body?.message, body?.detail, body?.error?.code, body?.code]) {
-      const message = errorFieldText(value);
-      if (!message) continue;
-      // The LLM Gateway puts the real reason in metadata.errors; message is only "invalid request body".
-      const reasons = gatewayErrorReasons(body);
+    const reasons = gatewayErrorReasons(body);
+    const value = body?.error || body?.message || body?.detail;
+    if (typeof value === "string") {
       return new AssemblyAIError(
-        `HTTP ${status}: ${message}`,
-        status,
-        undefined,
-        reasons.length > 0 ? reasons.join("; ") : undefined,
-        retryAfterSeconds
+        `HTTP ${status}: ${value}`, status, undefined, reasons.join("; ") || undefined, retryAfterSeconds
+      );
+    }
+    // Structured validation errors can echo input. Only detail is excluded from logs.
+    const field = typeof body?.error?.field === "string" ? body.error.field : undefined;
+    const code = errorFieldText(body?.error?.code ?? body?.code);
+    const detail = errorFieldText(value) ?? errorFieldText(body?.message) ?? errorFieldText(body?.detail) ??
+      (field && code ? `${field}: ${code}` : code);
+    if (value || detail || reasons.length) {
+      if (detail) reasons.unshift(detail.slice(0, 500));
+      return new AssemblyAIError(
+        `HTTP ${status}: API error`, status, undefined, reasons.join("; ") || undefined, retryAfterSeconds
       );
     }
   } catch {
