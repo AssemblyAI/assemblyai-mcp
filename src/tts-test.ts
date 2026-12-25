@@ -792,6 +792,25 @@ async function run() {
         next
       );
     }
+    for (const voice_id of ["aai-wallace", "aai-horstpeter", "aai-kanon", "aai-tuan"]) {
+      resetMock([tokenOk()]);
+      res = await speak(client, { text: "Hello.", voice_id });
+      next = String(res.structuredContent?.next_step ?? "");
+      assert(
+        `16. ${voice_id}, a voice the docs list, has no warning in next_step or in the text`,
+        res.isError !== true && calls.length === 1 && !next.includes("not one of the voices") &&
+          !textOf(res).includes("not one of the voices"),
+        next
+      );
+    }
+    resetMock([tokenOk()]);
+    res = await speak(client, { text: "Hello.", voice_id: "aai-kanon", language: "english" });
+    next = String(res.structuredContent?.next_step ?? "");
+    assert(
+      "16. aai-kanon in English gets the accent notice, not the unknown-voice warning",
+      res.isError !== true && next.includes("recorded in japanese") && !next.includes("not one of the voices"),
+      next
+    );
   });
 
   await withClient(async (client) => {
