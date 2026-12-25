@@ -275,7 +275,7 @@ export async function uploadFile(
       try {
         err = await errorFromResponse(response);
       } catch {
-        await response.body?.cancel().catch(() => {});
+        void response.body?.cancel().catch(() => {});
         err = new AssemblyAIError(`HTTP ${response.status}: failed to read AssemblyAI error response.`, response.status);
       }
       throw err;

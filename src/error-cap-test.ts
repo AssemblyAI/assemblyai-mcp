@@ -8,9 +8,9 @@
  *   3. readErrorText preserves small bodies exactly
  *   4. createSpeech keeps the `HTTP <status>: <first 500 chars>` format on a huge body
  */
-import { AssemblyAIError, MAX_ERROR_BODY_BYTES, readErrorText, requestWithRetry } from "./assemblyai";
+import { AssemblyAIError, MAX_ERROR_BODY_BYTES, readErrorText, requestWithRetry, uploadFile } from "./assemblyai";
 import { handleToolError } from "./tool-errors";
-import { createSpeech } from "./tts";
+import { createSpeech, TtsError } from "./tts";
 
 let passed = 0;
 let failed = 0;
@@ -78,6 +78,60 @@ async function run() {
   assert("an oversized cloned response returns without waiting for its unread sibling", capped?.length === MAX_ERROR_BODY_BYTES);
   void original.body?.cancel();
   await cancelledRead;
+
+  for (const declared of [true, false]) {
+    const src = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(declared ? 64 : 2048));
+      },
+    });
+    const [b1, b2] = src.tee();
+    globalThis.fetch = (async () =>
+      new Response(b1, { status: 200, headers: declared ? { "content-length": String(FIVE_MB) } : {} })) as typeof fetch;
+    const outcome = await Promise.race([
+      createSpeech("test-key", { text: "hi", format: "mp3" }, { maxBytes: 1024 }).then(
+        () => "unexpected-ok",
+        (err: unknown) => (err instanceof Error ? err.name : String(err))
+      ),
+      new Promise<string>((r) => setTimeout(() => r("HUNG"), 500)),
+    ]);
+    assert(
+      `createSpeech rejects oversized ${declared ? "declared" : "streamed"} audio without waiting on cancel()`,
+      outcome === "AudioTooLargeError",
+      outcome
+    );
+    void b2.cancel().catch(() => {});
+  }
+
+  for (const operation of ["uploadFile", "createSpeech"] as const) {
+    const body = new ReadableStream<Uint8Array>({
+      pull() { throw new Error("interrupted"); },
+    });
+    let cancelled = false;
+    body.cancel = () => {
+      cancelled = true;
+      return new Promise<void>(() => {});
+    };
+    const status = operation === "uploadFile" ? 401 : 429;
+    let calls = 0;
+    globalThis.fetch = async () => {
+      calls++;
+      return new Response(body, { status, headers: { "Retry-After": "12" } });
+    };
+    const request = operation === "uploadFile"
+      ? uploadFile("test-key", new ArrayBuffer(1))
+      : createSpeech("test-key", { text: "hi", format: "mp3" });
+    const outcome = await Promise.race([
+      request.catch((err: unknown) => err),
+      new Promise<string>((resolve) => setTimeout(() => resolve("HUNG"), 500)),
+    ]);
+    assert(
+      `${operation} preserves ${status} without waiting on failed body cancellation`,
+      cancelled && calls === 1 && outcome instanceof AssemblyAIError && outcome.status === status &&
+        (operation === "uploadFile" || (outcome instanceof TtsError && outcome.retryAfterSeconds === 12)),
+      String(outcome)
+    );
+  }
 
   let assemblyBytes = 0;
   globalThis.fetch = (async () => new Response(countingBody(FIVE_MB, n => { assemblyBytes += n; }), { status: 400 })) as typeof fetch;
