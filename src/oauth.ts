@@ -6,7 +6,7 @@ import { getVercelOidcToken } from "@vercel/oidc";
 import { getPublicOrigin } from "mcp-handler";
 
 import { keyHash, log, scrubForLog } from "./log";
-import { readErrorText } from "./assemblyai";
+import { parseRetryAfter, readErrorText } from "./assemblyai";
 
 export const OAUTH_ISSUER = (
   process.env.ASSEMBLYAI_OAUTH_ISSUER ?? "https://auth.assemblyai.com"
@@ -258,6 +258,23 @@ async function exchangeUpstream(
       detail: scrubForLog(error instanceof Error ? error.message : String(error)),
     });
     return { kind: "unavailable", detail: "AssemblyAI could not be reached" };
+  }
+
+  if (response.status === 429) {
+    void response.body?.cancel().catch(() => {});
+    const retryAfterSeconds = parseRetryAfter(response.headers.get("retry-after"), deps.now()) ?? 5;
+    log({
+      event: "oauth_exchange_rate_limited",
+      level: "warn",
+      reason: "upstream",
+      status: 429,
+      retryAfterSeconds,
+    });
+    return {
+      kind: "rate_limited",
+      detail: "AssemblyAI is temporarily rate limiting sign-in exchanges; try again",
+      retryAfterSeconds,
+    };
   }
 
   const tokenId = keyHash(accessToken);

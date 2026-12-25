@@ -885,6 +885,64 @@ async function run() {
     );
   }
 
+  {
+    clearExchangeCache();
+    const { deps, exchanges } = stub([
+      new Response(JSON.stringify({ error: "rate_limited" }), {
+        status: 429,
+        headers: { "Content-Type": "application/json", "Retry-After": "45" },
+      }),
+      new Response(JSON.stringify({ api_key: "key-after-429" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    ]);
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const tok = accessToken(undefined, "upstream-429");
+    const limited = await handler(mcpRequest(tok));
+    assert(
+      "#318 upstream 429 preserves 429 status and Retry-After header",
+      limited.status === 429 && limited.headers.get("Retry-After") === "45",
+      `${limited.status} Retry-After=${String(limited.headers.get("Retry-After"))}`
+    );
+    const recovered = await handler(mcpRequest(tok));
+    assert(
+      "#318 upstream 429 is not negatively cached",
+      recovered.status === 200 && exchanges.length === 2,
+      `${recovered.status} exchanges=${exchanges.length}`
+    );
+  }
+
+  for (const [label, delay, expected] of [
+    ["HTTP-date", new Date(NOW + 27_000).toUTCString(), "24"],
+    ["zero", "0", "0"],
+    ["missing", null, "5"],
+    ["invalid", "bogus", "5"],
+    ["malformed date", "wait 10", "5"],
+    ["overflow", "9".repeat(310), "5"],
+    ["dropped body", "42", "42"],
+  ] as const) {
+    clearExchangeCache();
+    const headers = new Headers();
+    if (delay !== null) headers.set("Retry-After", delay);
+    const body = label === "dropped body"
+      ? new ReadableStream({ pull() { throw new Error("terminated"); } })
+      : "{}";
+    const { deps, exchanges, advance } = stub([new Response(body, { status: 429, headers })]);
+    const fetchUpstream = deps.fetch;
+    deps.fetch = async (...args) => {
+      advance(3_000);
+      return fetchUpstream(...args);
+    };
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const limited = await handler(mcpRequest(accessToken(undefined, "limited")));
+    assert(
+      `#318 upstream 429 with ${label} preserves the wait without retrying`,
+      limited.status === 429 && limited.headers.get("Retry-After") === expected && exchanges.length === 1,
+      `${limited.status} Retry-After=${limited.headers.get("Retry-After")}`
+    );
+  }
+
   // #170. withMcpAuth splits the header on exactly one space, so an API key needs the canonical form.
   {
     clearExchangeCache();
