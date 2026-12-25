@@ -410,13 +410,8 @@ function bearerOf(req: Request): string | undefined {
 }
 
 function resourceMetadataUrl(req: Request): string {
-  let fallbackHost = "";
-  try {
-    fallbackHost = new URL(req.url).host;
-  } catch {
-    fallbackHost = "";
-  }
-  return `${publicOrigin(req.headers.get("x-forwarded-host"), req.headers.get("host") || fallbackHost)}${RESOURCE_METADATA_PATH}`;
+  const host = req.headers.get("host") || new URL(req.url).host;
+  return publicOrigin(req.headers.get("x-forwarded-host"), host) + RESOURCE_METADATA_PATH;
 }
 
 function challenge(req: Request, status: 401 | 403, error: string, description: string): Response {
