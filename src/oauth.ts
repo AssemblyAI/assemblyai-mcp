@@ -3,9 +3,9 @@
 import { createHash } from "node:crypto";
 
 import { getVercelOidcToken } from "@vercel/oidc";
-import { getPublicOrigin } from "mcp-handler";
 
 import { keyHash, log, scrubForLog } from "./log";
+import { publicOrigin } from "./origin";
 import { parseRetryAfter, readErrorText } from "./assemblyai";
 
 export const OAUTH_ISSUER = (
@@ -409,8 +409,13 @@ function bearerOf(req: Request): string | undefined {
   return match?.[1];
 }
 
+function resourceMetadataUrl(req: Request): string {
+  const host = req.headers.get("host") || new URL(req.url).host;
+  return publicOrigin(req.headers.get("x-forwarded-host"), host) + RESOURCE_METADATA_PATH;
+}
+
 function challenge(req: Request, status: 401 | 403, error: string, description: string): Response {
-  const metadata = `${getPublicOrigin(req)}${RESOURCE_METADATA_PATH}`;
+  const metadata = resourceMetadataUrl(req);
   // Header values take printable ASCII only; anything else makes `new Response` throw.
   const quoted = description.replace(/[^\x20-\x7E]|["\\]/g, "");
   const scope = status === 403 ? `, scope="${OAUTH_SCOPES.join(" ")}"` : "";
@@ -476,10 +481,10 @@ export function withMissingCredentialsChallenge(
   return async (req) => {
     const res = await handler(req);
     if (res.status !== 401 || bearerOf(req) !== undefined) return res;
-    const metadata = /resource_metadata="[^"]*"/.exec(res.headers.get("WWW-Authenticate") ?? "")?.[0];
-    if (!metadata) return res;
+    const hasMetadata = /resource_metadata="[^"]*"/.test(res.headers.get("WWW-Authenticate") ?? "");
+    if (!hasMetadata) return res;
     const headers = new Headers(res.headers);
-    headers.set("WWW-Authenticate", `Bearer ${metadata}`);
+    headers.set("WWW-Authenticate", `Bearer resource_metadata="${resourceMetadataUrl(req)}"`);
     return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
   };
 }

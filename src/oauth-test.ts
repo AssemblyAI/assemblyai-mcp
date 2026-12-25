@@ -98,6 +98,7 @@ function mcpRequest(bearer?: string): Request {
 }
 
 async function run() {
+  process.env.PUBLIC_HOSTS = "mcp.example.com";
   console.log("oauth exchange");
 
   {
@@ -784,6 +785,37 @@ async function run() {
       pathAware.status === 200 && pathAwareBody === root && JSON.parse(pathAwareBody).resource === "https://mcp.example.com/mcp",
       pathAwareBody
     );
+  }
+
+  {
+    for (const [host, forwarded, origin] of [
+      ["app:3000", "localhost:8080", "http://localhost:8080"],
+      ["proxy.internal", "mcp.example.com", "https://mcp.example.com"],
+    ] as const) {
+      const response = await mcpPost(new Request("http://app:3000/mcp", {
+        method: "POST", headers: { host, "x-forwarded-host": forwarded },
+      }));
+      assert("discovery uses the configured proxy origin " + origin,
+        response.headers.get("WWW-Authenticate") === `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`);
+    }
+    const proxyHeaders: Record<string, string>[] = [
+      { forwarded: "host=untrusted.example;proto=http" },
+      { "x-forwarded-host": "mcp.assemblyai.com", "x-forwarded-proto": "http" },
+      { "x-forwarded-host": 'invalid.example",realm="other' },
+    ];
+    for (const headers of proxyHeaders) {
+      for (const token of ["", "Bearer"]) {
+        const req = new Request("https://mcp.assemblyai.com/mcp", {
+          method: "POST", headers: { ...headers, ...(token ? { authorization: token } : {}) },
+        });
+        const response = await mcpPost(req);
+        const challenge = response.headers.get("WWW-Authenticate") ?? "";
+        const metadata = 'resource_metadata="https://mcp.assemblyai.com/.well-known/oauth-protected-resource"';
+        assert("401 uses the validated origin with " + Object.keys(headers).join(","),
+          response.status === 401 && (token ? challenge.endsWith(metadata) && challenge.includes('error="invalid_token"')
+            : challenge === "Bearer " + metadata), challenge);
+      }
+    }
   }
 
   {
