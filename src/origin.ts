@@ -19,6 +19,16 @@ export function allowedHostnames(): Set<string> {
   return hosts;
 }
 
+function isLocalHostname(value: string | null | undefined): boolean {
+  const raw = value?.trim();
+  if (!raw || !HOST.test(raw)) return false;
+  try {
+    return LOCAL_HOSTNAMES.has(new URL(`https://${raw}`).hostname);
+  } catch {
+    return false;
+  }
+}
+
 /** Behind several proxies x-forwarded-host is a comma-separated list; the first entry is the client's host. */
 export function publicOrigin(forwardedHost: string | null | undefined, host: string | null | undefined): string {
   const candidate = forwardedHost?.split(",")[0]?.trim() || host?.trim() || "";
@@ -33,7 +43,9 @@ export function publicOrigin(forwardedHost: string | null | undefined, host: str
   // new URL normalizes (lowercase, IPv4 shorthand like "127.1"): use its
   // hostname for the checks and its host for the result.
   const hostname = parsed.hostname;
-  if (LOCAL_HOSTNAMES.has(hostname)) return `http://${parsed.host}`;
+  if (LOCAL_HOSTNAMES.has(hostname)) {
+    return !host?.trim() || isLocalHostname(host) ? `http://${parsed.host}` : PRODUCTION_ORIGIN;
+  }
   if (!allowedHostnames().has(hostname)) return PRODUCTION_ORIGIN;
   return `https://${parsed.host}`;
 }

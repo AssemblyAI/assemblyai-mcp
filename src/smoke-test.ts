@@ -3996,6 +3996,31 @@ async function run() {
     });
   }
 
+  // 68. spoofed local x-forwarded-host on non-local host falls back to production, and well-known sets Vary
+  {
+    const { publicOrigin } = await import("./origin");
+    const prod = "https://mcp.assemblyai.com";
+    assert(
+      "68. x-forwarded-host localhost is rejected when host is production",
+      publicOrigin("localhost:9999", "mcp.assemblyai.com") === prod &&
+        publicOrigin("127.0.0.1:8888", "mcp.assemblyai.com") === prod &&
+        publicOrigin("[::1]:7777", "mcp.assemblyai.com") === prod &&
+        publicOrigin("127.1:6666", "mcp.assemblyai.com") === prod
+    );
+    const { GET: wellKnownGet } = await import("../app/.well-known/oauth-protected-resource/route");
+    const res = wellKnownGet(
+      new Request("https://mcp.assemblyai.com/.well-known/oauth-protected-resource", {
+        headers: { host: "mcp.assemblyai.com" },
+      })
+    );
+    const vary = (res.headers.get("vary") ?? "").toLowerCase();
+    assert(
+      "68. well-known protected resource metadata varies on host and x-forwarded-host",
+      vary.includes("host") && vary.includes("x-forwarded-host"),
+      `vary=${res.headers.get("vary")}`
+    );
+  }
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);

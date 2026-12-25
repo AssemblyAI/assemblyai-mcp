@@ -20,6 +20,7 @@ export function GET(req: Request) {
     {
       headers: {
         "Cache-Control": "public, max-age=3600",
+        Vary: "Host, X-Forwarded-Host",
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Methods": "GET, OPTIONS",
         "Access-Control-Allow-Headers": "Authorization, Content-Type",
