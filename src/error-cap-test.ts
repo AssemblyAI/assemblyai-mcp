@@ -8,7 +8,8 @@
  *   3. readErrorText preserves small bodies exactly
  *   4. createSpeech keeps the `HTTP <status>: <first 500 chars>` format on a huge body
  */
-import { MAX_ERROR_BODY_BYTES, readErrorText, requestWithRetry } from "./assemblyai";
+import { AssemblyAIError, MAX_ERROR_BODY_BYTES, readErrorText, requestWithRetry } from "./assemblyai";
+import { handleToolError } from "./tool-errors";
 import { createSpeech } from "./tts";
 
 let passed = 0;
@@ -106,6 +107,53 @@ async function run() {
       message === `HTTP 400: ${"x".repeat(500)}`,
       `got ${message.length} chars`
     );
+  }
+
+  for (const [body, expected, message = "API error"] of [
+    [{ message: "validation failed", detail: [{ loc: ["body", "audio_url"], msg: "required" }] },
+      "body.audio_url: required", "validation failed"],
+    [{ error: { reason: "unsupported model" } }, "unsupported model"],
+    [{ detail: [{ code: "invalid", field: "audio_url" }] }, "audio_url: invalid"],
+    [{ error: { unknown: "x".repeat(600) } }, JSON.stringify({ unknown: "x".repeat(600) }).slice(0, 500)],
+    [{ error: {}, message: "useful message" }, "useful message"],
+    [{ error: { custom: "invalid", input: "private", api_key: "secret" } }, '{"custom":"invalid"}'],
+    [{ error: true }, "true"],
+    [{ error: true, message: "invalid field" }, "true; invalid field"],
+    [{ detail: false }, "false"],
+    [{ message: 98765 }, "98765"],
+    [{ detail: 98766 }, "98766"],
+    [{ error: "plain string" }, undefined, "plain string"],
+    [{ detail: [{ loc: ["body", "speech_models", 0], msg: "Invalid model" }] }, "body.speech_models.0: Invalid model"],
+    [{ error: { code: "bad_request", message: "Invalid audio_url scheme" } }, "Invalid audio_url scheme"],
+    [{ error: { code: "bad_param", field: "audio_url" } }, "audio_url: bad_param"],
+    [{ error: { code: "invalid" }, message: "Invalid field" }, "Invalid field"],
+    [{ code: "invalid_request" }, "invalid_request"],
+    [{ error: {}, metadata: { errors: ["private reason"] } }, "private reason"],
+  ] as const) {
+    globalThis.fetch = async () => new Response(JSON.stringify(body), {
+      status: 422, headers: { "Retry-After": "12" },
+    });
+    try {
+      await requestWithRetry("test-key", "POST", "/v2/transcript", {}, 1);
+      assert("validation error throws", false);
+    } catch (err) {
+      assert(`readable error with status and retry delay: ${expected}`,
+        err instanceof AssemblyAIError && err.message === `HTTP 422: ${message}` && err.detail === expected &&
+          (!expected || (!err.message.includes(expected) && !err.stack?.includes(expected))) &&
+          err.status === 422 && err.retryAfterSeconds === 12, String(err));
+      if (expected === "body.audio_url: required") {
+        try {
+          handleToolError(err, {
+            tool: "submit_transcript", apiKey: "test-key", start: Date.now(), errorEvent: "submit_error",
+          });
+        } catch (callerError) {
+          assert("caller receives validation detail and the original retry delay",
+            callerError instanceof AssemblyAIError && callerError.status === 422 &&
+              callerError.message === `HTTP 422: ${message} (${expected})` && callerError.retryAfterSeconds === 12,
+            String(callerError));
+        }
+      }
+    }
   }
 
   globalThis.fetch = originalFetch;
