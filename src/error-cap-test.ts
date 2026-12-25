@@ -149,6 +149,28 @@ async function run() {
     (await readErrorText(new Response(smallBody, { status: 400 }))) === smallBody
   );
 
+  {
+    const ttsErr = new TtsError("HTTP 422: bad voice", 422, "voice_not_found", 7);
+    ttsErr.detail = "voice_id: unknown";
+    const logs: string[] = [];
+    const origLog = console.log;
+    console.log = (line) => logs.push(String(line));
+    let out: unknown;
+    try {
+      handleToolError(ttsErr, { tool: "create_speech", apiKey: "test-key", start: Date.now(), errorEvent: "tts_error" });
+    } catch (e) {
+      out = e;
+    } finally {
+      console.log = origLog;
+    }
+    assert(
+      "handleToolError preserves TtsError subclass, code, and original stack when appending detail",
+      out instanceof TtsError && out.code === "voice_not_found" && out.retryAfterSeconds === 7 &&
+        out.message === "HTTP 422: bad voice (voice_id: unknown)" && out.stack === ttsErr.stack,
+      String(out)
+    );
+  }
+
   const huge = "x".repeat(FIVE_MB);
   globalThis.fetch = (async () => new Response(huge, { status: 400 })) as typeof fetch;
   try {
