@@ -786,7 +786,7 @@ async function run() {
   });
 
   await withClient(async (client) => {
-    for (const text of ['<speak>Hello <break time="1s"/> world</speak>', '  \n<SPEAK version="1.1">Hi</SPEAK>', "<speak/>"]) {
+    for (const text of ['<speak>Hello <break time="1s"/> world</speak>', '  \n<SPEAK version="1.1">Hi</SPEAK>', "<speak/>", '<?xml version="1.0"?>\n<speak>Hello</speak>']) {
       for (const delivery of ["file", "inline"]) {
         resetMock([tokenOk(), audioOk(new Uint8Array([1]))]);
         const res = await speak(client, { text, delivery });
