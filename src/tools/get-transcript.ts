@@ -253,6 +253,8 @@ function formatTranscript(
     lines.push("");
     lines.push("--- text ---");
     lines.push(s.text);
+  } else if ((s.text === "" || s.text === null) && !s.error && !s.speakers?.length && !s.words?.length) {
+    lines.push("", "--- text ---", "No speech was transcribed. This result is final.");
   }
 
   if (s.speakers && s.speakers.length > 0) {
