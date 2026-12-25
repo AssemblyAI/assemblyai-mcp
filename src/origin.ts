@@ -22,7 +22,8 @@ export function allowedHostnames(): Set<string> {
 function parseHost(value: string | undefined): URL | undefined {
   if (!value || !HOST.test(value)) return undefined;
   try {
-    return new URL(`https://${value}`);
+    const parsed = new URL(`https://${value}`);
+    return parsed.port === "0" ? undefined : parsed;
   } catch {
     return undefined;
   }
