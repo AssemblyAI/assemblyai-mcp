@@ -3996,6 +3996,31 @@ async function run() {
     });
   }
 
+  // 68. get_transcript surfaces 401/403 from redacted-audio instead of reporting an expired link
+  {
+    await withClientServer(async (client) => {
+      for (const status of [401, 403] as const) {
+        resetMock([
+          new Response(JSON.stringify({ id: "txn-ra-auth", status: "completed", text: "Hello", redact_pii_audio: true }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+          new Response(JSON.stringify({ error: "Authentication error" }), {
+            status,
+            headers: { "Content-Type": "application/json" },
+          }),
+        ]);
+        const res = await callTool(client, "get_transcript", { transcript_id: "txn-ra-auth" }, "k");
+        const text = res.content?.[0]?.text ?? "";
+        assert(
+          `68. get_transcript surfaces redacted-audio HTTP ${status} as auth failure`,
+          res.isError === true && text.includes(String(status)) && !text.includes("may have expired"),
+          `${res.isError} ${text}`
+        );
+      }
+    });
+  }
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);
