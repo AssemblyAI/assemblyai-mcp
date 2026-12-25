@@ -359,6 +359,11 @@ function clientIpOf(req: Request): string {
   return forwarded || req.headers.get("x-real-ip")?.trim() || "unknown";
 }
 
+function hasMalformedBearer(req: Request): boolean {
+  const auth = req.headers.get("Authorization")?.trim() ?? "";
+  return /^bearer\b/i.test(auth) && !/^bearer\s+\S+$/i.test(auth);
+}
+
 function bearerOf(req: Request): string | undefined {
   const match = /^bearer\s+(\S+)\s*$/i.exec(req.headers.get("Authorization")?.trim() ?? "");
   return match?.[1];
@@ -383,6 +388,9 @@ export function withOAuthExchange(
   deps: ExchangeDeps = defaultDeps
 ): (req: Request) => Promise<Response> {
   return async (req) => {
+    if (hasMalformedBearer(req)) {
+      return challenge(req, 401, "invalid_token", "Malformed Authorization Bearer header.");
+    }
     const bearer = bearerOf(req);
     if (!bearer) return handler(req);
     if (!looksLikeAccessToken(bearer)) {
