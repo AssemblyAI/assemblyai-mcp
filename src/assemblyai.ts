@@ -119,6 +119,7 @@ export interface TranscriptRecord {
   language_code?: string | null;
   language_confidence?: number | null;
   language_detection?: boolean | null;
+  webhook_url?: string | null;
   webhook_status_code?: number | null;
   webhook_auth?: boolean | null;
   speech_model_used?: string;

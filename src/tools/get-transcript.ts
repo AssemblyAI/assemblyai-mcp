@@ -245,11 +245,11 @@ function withoutStatus<T extends { status?: string }>(result: T): T {
 /** Some MCP clients show the model only content[].text, so everything the agent needs must appear here. */
 function formatTranscript(
   s: ShapedTranscript,
-  requested: Pick<TranscriptRecord, "content_safety" | "iab_categories" | "auto_highlights" | "words">,
+  requested: Pick<TranscriptRecord, "content_safety" | "iab_categories" | "auto_highlights" | "words" | "webhook_url">,
   redactedAudioMissing: boolean
 ): string {
   const webhookLines: string[] = [];
-  if (s.webhook_status_code !== undefined || s.webhook_auth !== undefined) {
+  if (requested.webhook_url !== null && (s.webhook_status_code !== undefined || s.webhook_auth !== undefined)) {
     webhookLines.push("", "--- webhook delivery (reported values) ---");
     if (s.webhook_status_code !== undefined) webhookLines.push(`webhook_status_code=${s.webhook_status_code}`);
     if (s.webhook_auth !== undefined) webhookLines.push(`webhook_auth=${s.webhook_auth}`);
