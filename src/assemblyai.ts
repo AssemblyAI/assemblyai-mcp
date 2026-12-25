@@ -547,10 +547,11 @@ function errorFromText(status: number, text: string, retryAfterSeconds?: number)
     const reasons = gatewayErrorReasons(body);
     const value = body?.error || body?.message || body?.detail;
     // Validation fields can echo user input. Keep them in caller-only detail, never in the logged message.
-    const structured = [body?.error, body?.message, body?.detail].filter(
-      (item): item is object => item !== null && typeof item === "object"
-    );
-    const details = structured.map((item) => {
+    const fields: unknown[] = [body?.error, body?.message, body?.detail];
+    const details = fields.map((item) => {
+      if (typeof item === "boolean" || typeof item === "number") return String(item);
+      if (typeof item === "string" && (typeof value === "boolean" || typeof value === "number")) return item;
+      if (item === null || typeof item !== "object") return undefined;
       const formatted = errorFieldText(item);
       if (formatted) return formatted;
       if (item === body.error) {
@@ -565,9 +566,7 @@ function errorFromText(status: number, text: string, retryAfterSeconds?: number)
     if (!value && typeof body?.code === "string") details.push(body.code);
     if (details.length) reasons.unshift(details.join("; ").slice(0, 500));
     if (value || reasons.length) {
-      const message = typeof value === "string" || typeof value === "number" || typeof value === "boolean"
-        ? String(value)
-        : "API error";
+      const message = typeof value === "string" ? value : "API error";
       return new AssemblyAIError(
         `HTTP ${status}: ${message}`, status, undefined, reasons.join("; ") || undefined, retryAfterSeconds
       );
