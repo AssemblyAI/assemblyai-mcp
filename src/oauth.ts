@@ -69,7 +69,7 @@ const cache = new Map<string, CachedKey>();
 type Refusal = Extract<ExchangeOutcome, { kind: "rejected" | "insufficient_scope" }>;
 const refused = new Map<string, { outcome: Refusal; until: number }>();
 const exchangesByIp = new Map<string, { windowStart: number; count: number }>();
-const inProgress = new Map<string, Promise<ExchangeOutcome>>();
+const inProgress = new Map<string, { promise: Promise<ExchangeOutcome>; waiters: number; controller: AbortController }>();
 let inFlight = 0;
 
 function cacheKey(accessToken: string): string {
@@ -150,7 +150,8 @@ function detailOf(body: unknown, status: number): string {
 async function exchangeAccessToken(
   accessToken: string,
   deps: ExchangeDeps = defaultDeps,
-  clientIp = "unknown"
+  clientIp = "unknown",
+  callerSignal?: AbortSignal
 ): Promise<ExchangeOutcome> {
   const entry = cacheKey(accessToken);
   const now = deps.now();
@@ -168,8 +169,22 @@ async function exchangeAccessToken(
     return { kind: "rejected", detail: local };
   }
 
+  const awaitWithCaller = async (slot: { promise: Promise<ExchangeOutcome>; waiters: number; controller: AbortController }): Promise<ExchangeOutcome> => {
+    slot.waiters++;
+    const onAbort = () => {
+      slot.waiters--;
+      if (slot.waiters === 0) slot.controller.abort(callerSignal?.reason);
+    };
+    callerSignal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      return await slot.promise;
+    } finally {
+      callerSignal?.removeEventListener("abort", onAbort);
+    }
+  };
+
   const shared = inProgress.get(entry);
-  if (shared) return shared;
+  if (shared) return awaitWithCaller(shared);
 
   const window = exchangesByIp.get(clientIp);
   const count = window && now - window.windowStart < RATE_WINDOW_MS ? window.count : 0;
@@ -186,9 +201,10 @@ async function exchangeAccessToken(
   setBounded(exchangesByIp, clientIp, { windowStart, count: count + 1 }, MAX_TRACKED_IPS);
 
   inFlight++;
-  const exchange = (async () => {
+  const controller = new AbortController();
+  const promise = (async () => {
     try {
-      const outcome = await exchangeUpstream(accessToken, entry, now, deps);
+      const outcome = await exchangeUpstream(accessToken, entry, now, deps, controller.signal);
       if (outcome.kind === "rejected" || outcome.kind === "insufficient_scope") {
         setBounded(refused, entry, { outcome, until: now + REFUSED_CACHE_MS }, MAX_CACHE_ENTRIES);
       }
@@ -202,8 +218,9 @@ async function exchangeAccessToken(
       inProgress.delete(entry);
     }
   })();
-  inProgress.set(entry, exchange);
-  return exchange;
+  const slot = { promise, waiters: 0, controller };
+  inProgress.set(entry, slot);
+  return awaitWithCaller(slot);
 }
 
 function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -228,9 +245,11 @@ async function exchangeUpstream(
   accessToken: string,
   entry: string,
   now: number,
-  deps: ExchangeDeps
+  deps: ExchangeDeps,
+  callerSignal?: AbortSignal
 ): Promise<ExchangeOutcome> {
-  const deadline = AbortSignal.timeout(deps.timeoutMs);
+  const timeout = AbortSignal.timeout(deps.timeoutMs);
+  const deadline = callerSignal ? AbortSignal.any([timeout, callerSignal]) : timeout;
   let serviceToken: string;
   try {
     serviceToken = await untilAborted(deps.serviceToken(), deadline);
@@ -435,7 +454,7 @@ export function withOAuthExchange(
       return handler(canonical ? req : withBearer(req, bearer));
     }
 
-    const outcome = await exchangeAccessToken(bearer, deps, clientIpOf(req));
+    const outcome = await exchangeAccessToken(bearer, deps, clientIpOf(req), req.signal);
     switch (outcome.kind) {
       case "key":
         return handler(withBearer(req, outcome.apiKey));

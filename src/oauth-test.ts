@@ -1127,6 +1127,39 @@ async function run() {
     );
   }
 
+  // aborted client request cancels an unshared upstream OAuth exchange
+  {
+    clearExchangeCache();
+    let upstreamAborted = false;
+    let release!: () => void;
+    const ac = new AbortController();
+    const now = Date.now();
+    const tok = accessToken(now + 3_600_000, "abort-cancel");
+    const handler = withOAuthExchange(async () => new Response("ok"), {
+      fetch: async (_url, init) => {
+        init?.signal?.addEventListener("abort", () => { upstreamAborted = true; }, { once: true });
+        await new Promise<void>((r) => { release = r; });
+        return Response.json({ api_key: "late-key" });
+      },
+      serviceToken: async () => "svc",
+      now: () => now,
+      timeoutMs: 5000,
+    });
+    const req = new Request("https://mcp.example.com/mcp", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${tok}` },
+      signal: ac.signal,
+    });
+    const pending = handler(req);
+    await new Promise((r) => setTimeout(r, 20));
+    ac.abort();
+    await new Promise((r) => setTimeout(r, 20));
+    const aborted = upstreamAborted;
+    release();
+    await pending;
+    assert("client abort cancels an unshared upstream OAuth exchange", aborted, `upstreamAborted=${aborted}`);
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 }
