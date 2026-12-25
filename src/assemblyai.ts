@@ -509,7 +509,10 @@ function errorFieldText(value: unknown, depth = 0): string | undefined {
   if (typeof value === "string") return value.trim() || undefined;
   if (depth >= 2 || value === null || typeof value !== "object") return undefined;
   if (Array.isArray(value)) {
-    const parts = value.slice(0, 10).map((item) => errorFieldText(item, depth + 1)).filter((v): v is string => Boolean(v));
+    const parts = value.slice(0, 10)
+      .map((item) => errorFieldText(item, depth + 1) ??
+        (item && typeof item === "object" ? fallbackDetail(item) : undefined))
+      .filter((v): v is string => Boolean(v));
     return parts.length > 0 ? parts.join("; ") : undefined;
   }
   const obj = value as Record<string, unknown>;
@@ -517,7 +520,9 @@ function errorFieldText(value: unknown, depth = 0): string | undefined {
     errorFieldText(obj.msg, depth + 1) ??
     errorFieldText(obj.message, depth + 1) ??
     errorFieldText(obj.error, depth + 1) ??
-    errorFieldText(obj.detail, depth + 1);
+    errorFieldText(obj.detail, depth + 1) ??
+    errorFieldText(obj.reason, depth + 1) ??
+    (depth > 0 ? errorFieldText(obj.code, depth + 1) : undefined);
   if (!msg) return undefined;
   const loc = Array.isArray(obj.loc)
     ? obj.loc.filter((part): part is string | number => typeof part === "string" || typeof part === "number").join(".")
@@ -525,25 +530,44 @@ function errorFieldText(value: unknown, depth = 0): string | undefined {
   return loc ? `${loc}: ${msg}` : msg;
 }
 
+function fallbackDetail(value: object): string | undefined {
+  try {
+    const text = JSON.stringify(value, (key, item) =>
+      /input|token|password|secret|auth|api[_-]?key/i.test(key) ? undefined : item
+    );
+    return text === "{}" || text === "[]" ? undefined : text.slice(0, 500);
+  } catch {
+    return undefined;
+  }
+}
+
 function errorFromText(status: number, text: string, retryAfterSeconds?: number): AssemblyAIError {
   try {
     const body = JSON.parse(text);
     const reasons = gatewayErrorReasons(body);
     const value = body?.error || body?.message || body?.detail;
-    if (typeof value === "string") {
+    // Validation fields can echo user input. Keep them in caller-only detail, never in the logged message.
+    const structured = [body?.error, body?.message, body?.detail].filter(
+      (item): item is object => item !== null && typeof item === "object"
+    );
+    const details = structured.map((item) => {
+      const formatted = errorFieldText(item);
+      if (formatted) return formatted;
+      if (item === body.error) {
+        if (typeof body.message === "string" && body.message) return body.message;
+        if (typeof body.detail === "string" && body.detail) return body.detail;
+        if (typeof body.error.code !== "string") return fallbackDetail(item);
+        const field = typeof body.error.field === "string" ? body.error.field : "";
+        return field ? `${field}: ${body.error.code}` : body.error.code;
+      }
+      return fallbackDetail(item);
+    }).filter((part): part is string => Boolean(part));
+    if (!value && typeof body?.code === "string") details.push(body.code);
+    if (details.length) reasons.unshift(details.join("; ").slice(0, 500));
+    if (value || reasons.length) {
+      const message = typeof value === "string" ? value : "API error";
       return new AssemblyAIError(
-        `HTTP ${status}: ${value}`, status, undefined, reasons.join("; ") || undefined, retryAfterSeconds
-      );
-    }
-    // Structured validation errors can echo input. Only detail is excluded from logs.
-    const field = typeof body?.error?.field === "string" ? body.error.field : undefined;
-    const code = errorFieldText(body?.error?.code ?? body?.code);
-    const detail = errorFieldText(value) ?? errorFieldText(body?.message) ?? errorFieldText(body?.detail) ??
-      (field && code ? `${field}: ${code}` : code);
-    if (value || detail || reasons.length) {
-      if (detail) reasons.unshift(detail.slice(0, 500));
-      return new AssemblyAIError(
-        `HTTP ${status}: API error`, status, undefined, reasons.join("; ") || undefined, retryAfterSeconds
+        `HTTP ${status}: ${message}`, status, undefined, reasons.join("; ") || undefined, retryAfterSeconds
       );
     }
   } catch {

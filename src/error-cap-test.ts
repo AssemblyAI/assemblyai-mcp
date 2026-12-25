@@ -108,7 +108,15 @@ async function run() {
     );
   }
 
-  for (const [body, expected] of [
+  for (const [body, expected, message = "API error"] of [
+    [{ message: "validation failed", detail: [{ loc: ["body", "audio_url"], msg: "required" }] },
+      "body.audio_url: required", "validation failed"],
+    [{ error: { reason: "unsupported model" } }, "unsupported model"],
+    [{ detail: [{ code: "invalid", field: "audio_url" }] }, "audio_url: invalid"],
+    [{ error: { unknown: "x".repeat(600) } }, JSON.stringify({ unknown: "x".repeat(600) }).slice(0, 500)],
+    [{ error: {}, message: "useful message" }, "useful message"],
+    [{ error: { custom: "invalid", input: "private", api_key: "secret" } }, '{"custom":"invalid"}'],
+    [{ error: "plain string" }, undefined, "plain string"],
     [{ detail: [{ loc: ["body", "speech_models", 0], msg: "Invalid model" }] }, "body.speech_models.0: Invalid model"],
     [{ error: { code: "bad_request", message: "Invalid audio_url scheme" } }, "Invalid audio_url scheme"],
     [{ error: { code: "bad_param", field: "audio_url" } }, "audio_url: bad_param"],
@@ -124,7 +132,8 @@ async function run() {
       assert("validation error throws", false);
     } catch (err) {
       assert(`readable error with status and retry delay: ${expected}`,
-        err instanceof AssemblyAIError && err.detail === expected && !err.message.includes(expected) && !err.stack?.includes(expected) &&
+        err instanceof AssemblyAIError && err.message === `HTTP 422: ${message}` && err.detail === expected &&
+          (!expected || (!err.message.includes(expected) && !err.stack?.includes(expected))) &&
           err.status === 422 && err.retryAfterSeconds === 12, String(err));
     }
   }
