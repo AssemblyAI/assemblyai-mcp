@@ -867,17 +867,17 @@ async function run() {
     } catch {
     }
     assert(
-      "19. the literals are: body file, JSON body (exact text), out file, -w, token header, content type, @body file, URL, body file",
-      words.length === 9 && words[0] === bodyFile && body.text === hostile && words[2] === outputFile &&
+      "19. the literals are: body file, JSON body (exact text), out file, -w, token header, content type, @, body file, URL, body file",
+      words.length === 10 && words[0] === bodyFile && body.text === hostile && words[2] === outputFile &&
         words[3] === "%{http_code}\\n" && words[4] === "Authorization: tok'en" &&
-        words[5] === "Content-Type: application/json" && words[6] === `@${bodyFile}` &&
-        words[7] === "https://tts.us.assemblyai.com/v1/speech" && words[8] === bodyFile,
+        words[5] === "Content-Type: application/json" && words[6] === "@" && words[7] === bodyFile &&
+        words[8] === "https://tts.us.assemblyai.com/v1/speech" && words[9] === bodyFile,
       JSON.stringify(words)
     );
     const bare = rest.join("").replace(/\s+/g, " ").trim();
     assert(
-      "19. outside the literals there is only fixed code: WriteAllText, curl.exe (not the curl alias), Remove-Item",
-      bare === "[IO.File]::WriteAllText((Join-Path $PWD ), ); curl.exe -sS -o -w -H -H --data-binary ; Remove-Item",
+      "19. outside the literals there is only fixed code: WriteAllText, curl.exe (not the curl alias), Remove-Item with $PWD paths",
+      bare === "[IO.File]::WriteAllText((Join-Path $PWD ), ); curl.exe -sS -o (Join-Path $PWD ) -w -H -H --data-binary ( + (Join-Path $PWD )) ; Remove-Item -LiteralPath (Join-Path $PWD )",
       bare
     );
     assert("19. the PowerShell command never holds the API key", !ps.includes(KEY));
