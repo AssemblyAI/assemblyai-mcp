@@ -309,15 +309,17 @@ export function registerCreateSpeech(server: McpServer): void {
           speechRequestBody({ text: args.text, voice_id: args.voice_id, language: args.language, format })
         );
         // No --fail-with-body: it needs curl 7.76+.
+        // The buffered speech endpoint allows up to 600 seconds per request.
+        const maxTimeSeconds = 610;
         const command =
-          `curl -sS -o ${shellQuote(outputFile)} -w '%{http_code}\\n' ` +
+          `curl -sS --max-time ${maxTimeSeconds} -o ${shellQuote(outputFile)} -w '%{http_code}\\n' ` +
           `-H ${shellQuote(`Authorization: ${token}`)} -H 'Content-Type: application/json' ` +
           `-d ${shellQuote(body)} ${shellQuote(`${ttsBaseUrl()}/v1/speech`)}`;
         // PowerShell: curl aliases Invoke-WebRequest, and 5.1 strips double quotes from native-program args, so use curl.exe and a JSON file.
         const bodyFile = outputFile.replace(/\.\w+$/, ".json");
         const commandPowershell =
           `[IO.File]::WriteAllText((Join-Path $PWD ${powershellQuote(bodyFile)}), ${powershellQuote(body)}); ` +
-          `curl.exe -sS -o ${powershellQuote(outputFile)} -w '%{http_code}\\n' ` +
+          `curl.exe -sS --max-time ${maxTimeSeconds} -o ${powershellQuote(outputFile)} -w '%{http_code}\\n' ` +
           `-H ${powershellQuote(`Authorization: ${token}`)} -H 'Content-Type: application/json' ` +
           `--data-binary ${powershellQuote(`@${bodyFile}`)} ${powershellQuote(`${ttsBaseUrl()}/v1/speech`)}; ` +
           `Remove-Item ${powershellQuote(bodyFile)}`;
@@ -329,6 +331,7 @@ export function registerCreateSpeech(server: McpServer): void {
         // Claude Code shows the model only structuredContent, so the rules go here too.
         const transferCheck =
           "Check curl's exit code first ($? in a POSIX shell; $LASTEXITCODE for curl.exe in PowerShell). " +
+          "Exit code 28 means the download timed out. " +
           "A nonzero exit means the transfer failed, even if it printed HTTP 200. Treat any saved file as incomplete. " +
           "Do not deliver it or automatically retry: speech may already have been billed. ";
         const nextStep =

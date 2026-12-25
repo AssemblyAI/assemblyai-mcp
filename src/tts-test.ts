@@ -258,7 +258,7 @@ async function run() {
     assert(
       "3. the command posts a buffered MP3 JSON request to the TTS host and saves speech-<random>.mp3",
       /^speech-[0-9a-f]{8}\.mp3$/.test(outputFile) &&
-        command.startsWith(`curl -sS -o '${outputFile}' `) && command.endsWith("'https://tts.us.assemblyai.com/v1/speech'") &&
+        command.startsWith(`curl -sS --max-time 610 -o '${outputFile}' `) && command.endsWith("'https://tts.us.assemblyai.com/v1/speech'") &&
         command.includes("-H 'Content-Type: application/json' -d '") &&
         command.includes('"encoding":"mp3"') && command.includes('"stream":false') &&
         text.includes(`saves the audio as ${outputFile}`) && res.structuredContent?.delivery === "file",
@@ -317,7 +317,7 @@ async function run() {
     );
     assert(
       "4. the words are exactly curl's arguments, nothing extra",
-      words.filter((w) => w !== "").length === 12 && words[11] === "https://tts.us.assemblyai.com/v1/speech",
+      words.filter((w) => w !== "").length === 14 && words[13] === "https://tts.us.assemblyai.com/v1/speech",
       JSON.stringify(words)
     );
     assert(
@@ -738,7 +738,8 @@ async function run() {
     for (const [view, guidance] of [["text", textOf(res)], ["structured", next]] as const) {
       assert(
         `file delivery: ${view} distinguishes a partial HTTP 200 transfer from a complete one`,
-        guidance.includes("$LASTEXITCODE") && guidance.includes("nonzero") &&
+        guidance.includes("Exit code 28") && guidance.includes("timed out") &&
+          guidance.includes("$LASTEXITCODE") && guidance.includes("nonzero") &&
           guidance.includes("incomplete") && guidance.includes("may already have been billed"),
         guidance
       );
@@ -885,7 +886,7 @@ async function run() {
     const bare = rest.join("").replace(/\s+/g, " ").trim();
     assert(
       "19. outside the literals there is only fixed code: WriteAllText, curl.exe (not the curl alias), Remove-Item",
-      bare === "[IO.File]::WriteAllText((Join-Path $PWD ), ); curl.exe -sS -o -w -H -H --data-binary ; Remove-Item",
+      bare === "[IO.File]::WriteAllText((Join-Path $PWD ), ); curl.exe -sS --max-time 610 -o -w -H -H --data-binary ; Remove-Item",
       bare
     );
     assert("19. the PowerShell command never holds the API key", !ps.includes(KEY));
