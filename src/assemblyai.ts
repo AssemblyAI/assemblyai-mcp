@@ -25,7 +25,7 @@ const DEFAULT_REDACT_PII_POLICIES = [
 export class AssemblyAIError extends Error {
   status: number;
   transcriptId: string | undefined;
-  /** LLM Gateway reasons can echo caller input, so they stay out of `message`, which is logged. */
+  /** Upstream error details can echo caller input, so they stay out of `message`, which is logged. */
   detail: string | undefined;
   retryAfterSeconds: number | undefined;
 
@@ -597,7 +597,7 @@ function errorFromText(status: number, text: string, retryAfterSeconds?: number)
   } catch {
   }
   // A JSON body cut off at MAX_ERROR_BODY_BYTES does not parse but can still echo user input.
-  if (/^\s*(?:"|\{\s*"|\[\s*["{[])/.test(text)) {
+  if (/^\s*(?:"|\{\s*"|\[\s*(?:["{[]|(?:-?\d[\d.eE+-]*|true|false|null)\s*,))/.test(text)) {
     return new AssemblyAIError(`HTTP ${status}: API error`, status, undefined, text.slice(0, 500), retryAfterSeconds);
   }
   return new AssemblyAIError(`HTTP ${status}: ${text.slice(0, 500)}`, status, undefined, undefined, retryAfterSeconds);

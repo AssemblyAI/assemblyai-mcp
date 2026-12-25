@@ -1715,6 +1715,25 @@ async function run() {
     });
   }
 
+  for (const pending of [
+    { message: "Redacted audio is still processing", detail: { message: "The output file does not exist" } },
+    { errors: ["The redacted audio file does not exist yet"] },
+  ]) {
+    await withClientServer(async (client) => {
+      resetMock([
+        jsonResponse(200, { id: "txn-rd", status: "completed", text: "hi", audio_duration: 3, redact_pii_audio: true }),
+        jsonResponse(400, pending),
+      ]);
+      const result = await callTool(client, "get_transcript", { transcript_id: "txn-rd" }, "k");
+      assert(
+        `37. redacted audio still processing in ${Object.keys(pending)[0]} stays pending (#407)`,
+        result.structuredContent?.redacted_audio_pending === true &&
+          result.structuredContent?.redacted_audio_error === undefined,
+        JSON.stringify(result.structuredContent)
+      );
+    });
+  }
+
   await withClientServer(async (client) => {
     resetMock([]);
     let rejected = false;

@@ -239,6 +239,10 @@ async function run() {
     ["JSON string", JSON.stringify(marker), `"${marker}"`],
     ["JSON number", "1234567890", "1234567890"],
     ["JSON cut off at the body cap", cutOff, cutOff.slice(0, 500)],
+    ...[null, true, false, -1.5].map((first) => {
+      const text = JSON.stringify([first, marker, "x".repeat(MAX_ERROR_BODY_BYTES)]);
+      return [`array starting with ${first} cut off at the body cap`, text, text.slice(0, 500)] as const;
+    }),
     ["empty object", "{}", undefined],
   ] as const) {
     let calls = 0;
@@ -274,7 +278,7 @@ async function run() {
       String(callerError));
   }
 
-  for (const text of ["upstream connect error", "[proxy] upstream connect error"]) {
+  for (const text of ["upstream connect error", "[proxy] upstream connect error", "[2026-12-25 08:00:00] upstream connect error"]) {
     globalThis.fetch = async () => new Response(text, { status: 422 });
     const plain = await requestWithRetry("test-key", "GET", "/v2/transcript/test", undefined, 1).catch((err: unknown) => err);
     assert(`a plain-text error body stays in the message: ${text}`,
