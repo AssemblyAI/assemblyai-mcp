@@ -338,7 +338,11 @@ async function attemptRequest<T>(
   for (let attempt = 0; attempt < retries; attempt++) {
     if (attempt > 0) {
       // Back off only between attempts, and only if the next one still fits.
-      const delayMs = 2 ** (attempt - 1) * 1000;
+      const retryAfterMs =
+        lastError instanceof AssemblyAIError && lastError.retryAfterSeconds !== undefined
+          ? lastError.retryAfterSeconds * 1000
+          : 0;
+      const delayMs = Math.max(2 ** (attempt - 1) * 1000, retryAfterMs);
       if (deadline - Date.now() < delayMs + MIN_ATTEMPT_MS) break;
       await sleep(delayMs);
     }
