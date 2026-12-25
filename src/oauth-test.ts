@@ -1127,6 +1127,20 @@ async function run() {
     );
   }
 
+  // non-scope 403 messages containing substring "scope" or "out of scope" must not become insufficient_scope
+  for (const msg of ["Account blocked: microscope policy violation", "Resource is out of scope for this org"]) {
+    clearExchangeCache();
+    const { deps } = stub([Response.json({ detail: msg }, { status: 403 })]);
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const res = await handler(mcpRequest(accessToken(Date.now() + 3_600_000, msg.slice(0, 12))));
+    const challenge = res.headers.get("WWW-Authenticate") ?? "";
+    assert(
+      `non-scope 403 "${msg}" returns 401 invalid_token`,
+      res.status === 401 && challenge.includes('error="invalid_token"') && !challenge.includes('scope="'),
+      `${res.status} ${challenge}`
+    );
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 }
