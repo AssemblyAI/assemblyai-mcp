@@ -346,6 +346,33 @@ async function run() {
     }
   }
 
+  // The API always sends webhook_auth, so a null webhook_url is what says no webhook was set.
+  for (const status of ["completed", "queued", "processing", "error"]) {
+    await withClientServer(async (client) => {
+      const base = { id: "txn-no-webhook", status, text: "Synthetic transcript.", error: status === "error" ? "Synthetic failure." : undefined };
+      const read = async (webhookFields: object) => {
+        resetMock([jsonResponse(200, { ...base, ...webhookFields })]);
+        return callTool(client, "get_transcript", { transcript_id: base.id }, "k");
+      };
+      const absent = await read({});
+      const none = await read({ webhook_url: null, webhook_status_code: null, webhook_auth: false });
+      assert(
+        `no webhook ${status}: text is the same as without webhook fields`,
+        !none.isError && none.content?.[0]?.text === absent.content?.[0]?.text,
+        none.content?.[0]?.text
+      );
+      assert(`no webhook ${status}: webhook_auth stays in structuredContent`, none.structuredContent?.webhook_auth === false);
+
+      const pending = await read({ webhook_url: "https://example.com/hook", webhook_status_code: null, webhook_auth: false });
+      assert(
+        `webhook set, no delivery yet ${status}: section kept, URL not returned`,
+        (pending.content?.[0]?.text ?? "").endsWith("\n--- webhook delivery (reported values) ---\nwebhook_auth=false") &&
+          !JSON.stringify(pending).includes("example.com/hook"),
+        JSON.stringify(pending)
+      );
+    });
+  }
+
   for (const metadata of [
     { confidence: 0.42, language_code: "es", language_confidence: 0.98, language_detection: true },
     { confidence: 0, language_code: "en", language_confidence: 0, language_detection: false },
