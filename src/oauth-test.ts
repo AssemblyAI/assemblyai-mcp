@@ -863,6 +863,30 @@ async function run() {
         noAuth.headers.get("WWW-Authenticate") === 'Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"',
       String(noAuth.headers.get("WWW-Authenticate"))
     );
+
+    // Malformed multi-token or empty Bearer headers must be rejected with 401 invalid_token
+    // instead of bypassing withOAuthExchange and letting withMcpAuth accept the first token.
+    for (const [label, header] of [
+      ["multi-token", `Bearer ${accessToken(undefined, "smuggled")} extra`],
+      ["multi-token api key", `Bearer ${apiKey} extra`],
+      ["empty bearer", "Bearer"],
+      ["whitespace bearer", "Bearer   "],
+    ] as const) {
+      keys.length = 0;
+      const res = await authed(new Request("https://mcp.example.com/mcp", {
+        method: "POST",
+        headers: { Authorization: header },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      }));
+      assert(
+        `17. malformed ${label} Authorization header returns 401 invalid_token`,
+        res.status === 401 &&
+          (res.headers.get("WWW-Authenticate") ?? "").includes('error="invalid_token"') &&
+          keys.length === 0,
+        `${res.status} ${String(res.headers.get("WWW-Authenticate"))} keys=${keys.length}`
+      );
+    }
+    assert("17. and never triggers an OAuth exchange", exchanges.length === 0);
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);
