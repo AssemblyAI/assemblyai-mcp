@@ -1376,6 +1376,19 @@ async function run() {
     );
   }
 
+  // File-delivery error guidance accounts for non-JSON proxy/empty error bodies.
+  await withClient(async (client) => {
+    resetMock([tokenOk()]);
+    const res = await speak(client, { text: "Hello.", delivery: "file" });
+    const next = String(res.structuredContent?.next_step ?? "");
+    const text = textOf(res);
+    assert(
+      "create_speech file guidance does not assume every non-200 body is JSON",
+      !next.includes("holds a JSON error;") && !text.includes("holds a JSON error instead of audio;"),
+      next
+    );
+  });
+
   console.log(`\n${passed} passed, ${failed} failed`);
   finished = true;
   process.exit(failed === 0 ? 0 : 1);
