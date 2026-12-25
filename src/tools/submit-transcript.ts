@@ -641,6 +641,10 @@ export function registerSubmitTranscript(server: McpServer): void {
           tool: "submit_transcript",
           apiKey,
           start,
+          rateLimitMessage: (seconds) =>
+            seconds !== undefined
+              ? `Rate limited by AssemblyAI. Wait ${seconds} second${seconds === 1 ? "" : "s"} before calling submit_transcript again.`
+              : "Rate limited by AssemblyAI. Wait before calling submit_transcript again.",
           errorEvent: "tool_error",
         });
       }

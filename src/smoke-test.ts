@@ -3843,6 +3843,58 @@ async function run() {
     );
   });
 
+  // #324 submit_transcript and delete_transcript honor Retry-After on HTTP 429
+  {
+    await withClientServer(async (client) => {
+      for (const [tool, args] of [
+        ["submit_transcript", { audio_url: "https://example.com/a.mp3" }],
+        ["delete_transcript", { transcript_id: "txn-429" }],
+      ] as const) {
+        for (const [delay, expected] of [
+          ["0", "Wait 0 seconds"],
+          ["Sun, 06 Nov 1994 08:49:37 GMT", "Wait 0 seconds"],
+          ["1", "Wait 1 second before"],
+          ["42", "Wait 42 seconds"],
+          [null, "Wait before"],
+          ["wait 10", "Wait before"],
+          ["9".repeat(310), "Wait before"],
+        ] as const) {
+          const headers = new Headers({ "Content-Type": "application/json" });
+          if (delay !== null) headers.set("Retry-After", delay);
+          resetMock([new Response('{"error":"Too many requests"}', { status: 429, headers })]);
+          const result = await callTool(client, tool, args, "k");
+          const text = result.content?.[0]?.text ?? "";
+          assert(
+            `#324 ${tool} handles Retry-After=${delay} without retrying`,
+            result.isError === true && text.includes(expected) && calls.length === 1,
+            text
+          );
+        }
+      }
+
+      const originalNow = Date.now;
+      const originalTZ = process.env.TZ;
+      try {
+        process.env.TZ = "America/Los_Angeles";
+        Date.now = () => Date.UTC(2025, 0, 5, 12, 0, 0);
+        for (const date of ["Sunday, 05-Jan-25 12:00:30 GMT", "Sun Jan  5 12:00:30 2025"]) {
+          resetMock([new Response("{}", { status: 429, headers: { "Retry-After": date } })]);
+          const result = await callTool(client, "delete_transcript", { transcript_id: "txn-429" }, "k");
+          const text = result.content?.[0]?.text ?? "";
+          assert(
+            `#324 interprets ${date} as GMT outside UTC`,
+            result.isError === true && text.includes("Wait 30 seconds") && calls.length === 1,
+            text
+          );
+        }
+      } finally {
+        Date.now = originalNow;
+        if (originalTZ === undefined) delete process.env.TZ;
+        else process.env.TZ = originalTZ;
+      }
+    });
+  }
+
   // 66. dropped 4xx error bodies preserve 401/404/429 handling in handleToolError
   {
     const droppedBody = (status: number) =>
