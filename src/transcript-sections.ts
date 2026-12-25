@@ -267,13 +267,17 @@ export function renderContentSafety(labels: ContentSafetyLabels): string[] {
   return lines;
 }
 
+function finiteScore(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : -Infinity;
+}
+
 export function renderTopics(result: IabCategoriesResult): string[] {
   if (result.status !== undefined && result.status !== "success") {
     return ["", `(topics: ${result.status})`];
   }
   const lines = ["", "--- topics (IAB categories; relevance 0–1; top 10) ---"];
   const entries = Object.entries(result.summary ?? {})
-    .sort((a, b) => b[1] - a[1])
+    .sort((a, b) => finiteScore(b[1]) - finiteScore(a[1]))
     .slice(0, 10);
   for (const [topic, relevance] of entries) lines.push(`${topic}: ${formatScore(relevance)}`);
   return lines;
@@ -284,7 +288,7 @@ export function renderHighlights(result: AutoHighlightsResult): string[] {
     return ["", `(highlights: ${result.status})`];
   }
   const lines = ["", "--- highlights (key phrases; count = occurrences) ---"];
-  const results = [...(result.results ?? [])].sort((a, b) => b.rank - a.rank);
+  const results = [...(result.results ?? [])].sort((a, b) => finiteScore(b.rank) - finiteScore(a.rank));
   for (const r of results) lines.push(`${r.count}× "${r.text}"`);
   const evidence: string[] = [];
   for (const r of results) {

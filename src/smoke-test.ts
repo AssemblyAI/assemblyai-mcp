@@ -11,7 +11,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { registerTools } from "./server";
 import { log, logError, MAX_LOG_FIELD_CHARS, MAX_LOG_STACK_CHARS } from "./log";
 import { MAX_BODY_BYTES, MAX_JSON_DEPTH, withJsonBodyCheck } from "./json-body";
-import { renderSuSummary } from "./transcript-sections";
+import { renderHighlights, renderSuSummary, renderTopics } from "./transcript-sections";
 
 interface FetchCall {
   url: string;
@@ -4019,6 +4019,33 @@ async function run() {
         pastText
       );
     });
+  }
+
+  // renderTopics and renderHighlights push non-finite scores/ranks to the end instead of corrupting TimSort
+  {
+    const summary: Record<string, number> = { bad: Number.NaN };
+    for (let i = 1; i <= 10; i++) summary[`t${i}`] = i / 10;
+    const topicLines = renderTopics({ summary });
+    assert(
+      "renderTopics keeps top 10 finite topics ahead of NaN",
+      !topicLines.some((l) => l.startsWith("bad:")) && topicLines.includes("t10: 1.00") && topicLines.includes("t1: 0.10"),
+      JSON.stringify(topicLines)
+    );
+    const hlLines = renderHighlights({
+      results: [
+        { count: 1, rank: Number.NaN, text: "nan-phrase" },
+        { count: 2, rank: 0.5, text: "low-phrase" },
+        { count: 3, rank: 0.9, text: "top-phrase" },
+      ],
+    });
+    const topIdx = hlLines.indexOf('3× "top-phrase"');
+    const lowIdx = hlLines.indexOf('2× "low-phrase"');
+    const nanIdx = hlLines.indexOf('1× "nan-phrase"');
+    assert(
+      "renderHighlights sorts finite ranks descending ahead of NaN",
+      topIdx !== -1 && lowIdx !== -1 && nanIdx !== -1 && topIdx < lowIdx && lowIdx < nanIdx,
+      JSON.stringify(hlLines)
+    );
   }
 
   globalThis.fetch = originalFetch;
