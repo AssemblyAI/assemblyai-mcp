@@ -239,6 +239,7 @@ export async function createTtsToken(
       });
       if (response.status >= 500) {
         lastError = new AssemblyAIError(await errorMessage(response), response.status);
+        if (signal.aborted) throw lastError;
         continue;
       }
       if (!response.ok) {

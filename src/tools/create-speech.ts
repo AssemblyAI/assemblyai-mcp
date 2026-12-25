@@ -74,7 +74,7 @@ function countChars(text: string): number {
 }
 
 function hintFor(err: TtsError): string {
-  switch (err.code) {
+  switch (err.code ?? (err.status === 429 ? "rate_limited" : undefined)) {
     case "voice_not_found":
       return ` Leave voice_id out for the default voice, or ask the user to copy a voice ID from ${VOICE_CATALOG}.`;
     case "insufficient_funds":

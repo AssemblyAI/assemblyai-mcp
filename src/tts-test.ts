@@ -974,6 +974,15 @@ async function run() {
         textOf(authDrop)
       );
 
+      resetMock([new Response(brokenStream(), { status: 429, headers: { "Retry-After": "7" } })]);
+      const limited = await speak(client, { text: "Hello.", delivery: "inline" });
+      assert(
+        "#233. dropped 429 body keeps the wait hint without retrying speech",
+        limited.isError === true && textOf(limited).includes("HTTP 429") &&
+          textOf(limited).includes("Wait 7 seconds") && calls.length === 1,
+        textOf(limited)
+      );
+
       resetMock([new Response(brokenStream(), { status: 500 })]);
       const err500Drop = await speak(client, { text: "Hello.", delivery: "inline" });
       assert(
@@ -1025,6 +1034,18 @@ async function run() {
           errBodyTimeout.status === 500 &&
           errBodyTimeout.name !== "TimeoutError",
         `${(errBodyTimeout as Error)?.name} status=${(errBodyTimeout as { status?: unknown })?.status} ${String(errBodyTimeout)}`
+      );
+
+      let stalledTokenError: unknown;
+      try {
+        await createTtsToken(KEY, SPEECH_TOKEN_TTL_SECONDS, 150);
+      } catch (e) {
+        stalledTokenError = e;
+      }
+      assert(
+        "#233. stalled token error body preserves HTTP 500 at the deadline",
+        stalledTokenError instanceof AssemblyAIError && stalledTokenError.status === 500,
+        String(stalledTokenError)
       );
 
       globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
