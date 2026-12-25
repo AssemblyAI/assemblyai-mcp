@@ -12,6 +12,7 @@ import { registerTools } from "./server";
 import { log, logError, MAX_LOG_FIELD_CHARS, MAX_LOG_STACK_CHARS } from "./log";
 import { MAX_BODY_BYTES, MAX_JSON_DEPTH, withJsonBodyCheck } from "./json-body";
 import { renderSuSummary } from "./transcript-sections";
+import { publicOrigin } from "./origin";
 
 interface FetchCall {
   url: string;
@@ -3817,6 +3818,40 @@ async function run() {
         del.content?.[0]?.text
       );
     });
+  }
+
+  // 66. isOwnUploadLink blocks loopback aliases and allowedHostnames preserves IPv6 PUBLIC_HOSTS
+  {
+    const prevPublic = process.env.PUBLIC_HOSTS;
+    process.env.PUBLIC_HOSTS = "[2001:db8::1], [2001:db8::2]:8443";
+    try {
+      assert(
+        "66. PUBLIC_HOSTS preserves bracketed IPv6 literals",
+        publicOrigin("[2001:db8::1]", null) === "https://[2001:db8::1]" &&
+          publicOrigin("[2001:db8::2]:8443", null) === "https://[2001:db8::2]:8443",
+        `${publicOrigin("[2001:db8::1]", null)} | ${publicOrigin("[2001:db8::2]:8443", null)}`
+      );
+      await withClientServer(async (client) => {
+        for (const uploadUrl of [
+          "http://[::ffff:127.0.0.1]:3000/upload/tok123",
+          "http://127.0.0.2:3000/upload/tok123",
+          "http://sub.localhost:3000/upload/tok123",
+          "https://[2001:db8::1]/upload/tok123",
+        ]) {
+          resetMock([]);
+          const res = await callTool(client, "submit_transcript", { audio_url: uploadUrl }, "k");
+          const text = res.content?.[0]?.text ?? "";
+          assert(
+            `66. upload link on ${new URL(uploadUrl).host} is refused before calling AssemblyAI`,
+            res.isError === true && text.includes("create_upload_url") && calls.length === 0,
+            `isError=${res.isError} calls=${calls.length} text=${text}`
+          );
+        }
+      });
+    } finally {
+      if (prevPublic === undefined) delete process.env.PUBLIC_HOSTS;
+      else process.env.PUBLIC_HOSTS = prevPublic;
+    }
   }
 
   globalThis.fetch = originalFetch;

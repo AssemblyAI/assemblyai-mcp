@@ -3,7 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { submitTranscript } from "../assemblyai";
 import { log, keyHash } from "../log";
-import { allowedHostnames, LOCAL_HOSTNAMES, publicOrigin } from "../origin";
+import { allowedHostnames, isLocalHostname, LOCAL_HOSTNAMES, publicOrigin } from "../origin";
 import { speechUnderstandingSchema, validateSpeakerMetadata } from "../speech-understanding-schema";
 import { handleToolError, requireApiKey } from "../tool-errors";
 import { uploadsConfigured } from "../upload-token";
@@ -108,7 +108,7 @@ function isOwnUploadLink(audioUrl: string, ownHosts: ReadonlySet<string>): boole
   try {
     const parsed = new URL(audioUrl);
     const hostname = parsed.hostname.replace(TRAILING_DOTS, "").toLowerCase();
-    let ours = false;
+    let ours = isLocalHostname(hostname);
     for (const own of ownHosts) {
       if (hostname === own.replace(/:\d+$/, "").replace(TRAILING_DOTS, "")) ours = true;
     }

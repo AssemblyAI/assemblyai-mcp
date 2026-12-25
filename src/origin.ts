@@ -4,6 +4,16 @@ const PRODUCTION_HOST = "mcp.assemblyai.com";
 const PRODUCTION_ORIGIN = `https://${PRODUCTION_HOST}`;
 export const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
+export function isLocalHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return (
+    LOCAL_HOSTNAMES.has(lower) ||
+    lower.endsWith(".localhost") ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(lower) ||
+    /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/i.test(lower)
+  );
+}
+
 export function allowedHostnames(): Set<string> {
   const hosts = new Set([PRODUCTION_HOST]);
   const listed = [
@@ -13,7 +23,10 @@ export function allowedHostnames(): Set<string> {
     ...(process.env.PUBLIC_HOSTS ?? "").split(","),
   ];
   for (const entry of listed) {
-    const hostname = entry?.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/[:/].*$/, "");
+    const stripped = entry?.trim().toLowerCase().replace(/^https?:\/\//, "") ?? "";
+    const hostname = stripped.startsWith("[")
+      ? stripped.replace(/^(\[[^\]]+\]).*$/, "$1")
+      : stripped.replace(/[:/].*$/, "");
     if (hostname) hosts.add(hostname);
   }
   return hosts;
@@ -33,7 +46,7 @@ export function publicOrigin(forwardedHost: string | null | undefined, host: str
   // new URL normalizes (lowercase, IPv4 shorthand like "127.1"): use its
   // hostname for the checks and its host for the result.
   const hostname = parsed.hostname;
-  if (LOCAL_HOSTNAMES.has(hostname)) return `http://${parsed.host}`;
+  if (isLocalHostname(hostname)) return `http://${parsed.host}`;
   if (!allowedHostnames().has(hostname)) return PRODUCTION_ORIGIN;
   return `https://${parsed.host}`;
 }
