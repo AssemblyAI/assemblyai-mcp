@@ -1213,6 +1213,47 @@ async function run() {
     );
   }
 
+  // Blocked IP stays at the MRU end of exchangesByIp so churn under MAX_TRACKED_IPS doesn't evict it early
+  {
+    clearExchangeCache();
+    let upstream = 0;
+    const deps: ExchangeDeps = {
+      fetch: async () => {
+        upstream++;
+        return Response.json({ detail: "Invalid access token" }, { status: 401 });
+      },
+      serviceToken: async () => "vercel-oidc-token",
+      now: () => NOW,
+      timeoutMs: 10_000,
+    };
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const attacker = "203.0.113.200";
+    const originalLog = console.log;
+    console.log = () => {};
+    let stillBlocked: Response;
+    let afterChurn = 0;
+    try {
+      for (let i = 0; i < MAX_EXCHANGES_PER_IP_PER_MINUTE; i++) {
+        await handler(fromIp(accessToken(undefined, `atk-${i}`), attacker));
+      }
+      for (let i = 0; i < 10_000; i++) {
+        await handler(fromIp(accessToken(undefined, `u-${i}`), `10.${Math.floor(i / 250)}.${i % 250}.1`));
+        if (i === 5_000) {
+          await handler(fromIp(accessToken(undefined, "atk-hit"), attacker));
+        }
+      }
+      afterChurn = upstream;
+      stillBlocked = await handler(fromIp(accessToken(undefined, "atk-after"), attacker));
+    } finally {
+      console.log = originalLog;
+    }
+    assert(
+      "actively flooding rate-limited IP is not evicted before newer IPs",
+      stillBlocked.status === 429 && upstream === afterChurn,
+      `status=${stillBlocked.status} upstream=${upstream} afterChurn=${afterChurn}`
+    );
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 }
