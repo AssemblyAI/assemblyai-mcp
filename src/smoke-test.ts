@@ -4021,6 +4021,23 @@ async function run() {
     });
   }
 
+  // Empty speech_understanding.request check ignores undefined-valued keys
+  {
+    const { hasSpeechUnderstandingFeature } = await import("./speech-understanding-schema");
+    assert(
+      "hasSpeechUnderstandingFeature treats { translation: undefined } as empty",
+      !hasSpeechUnderstandingFeature({ request: { translation: undefined } })
+    );
+    assert(
+      "hasSpeechUnderstandingFeature treats {} as empty",
+      !hasSpeechUnderstandingFeature({ request: {} })
+    );
+    assert(
+      "hasSpeechUnderstandingFeature accepts { action_items: {} }",
+      hasSpeechUnderstandingFeature({ request: { action_items: {} } })
+    );
+  }
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);

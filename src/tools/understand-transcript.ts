@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { understandTranscript } from "../llm-gateway";
-import { speechUnderstandingSchema, validateSpeakerMetadata } from "../speech-understanding-schema";
+import { hasSpeechUnderstandingFeature, speechUnderstandingSchema, validateSpeakerMetadata } from "../speech-understanding-schema";
 import { renderTranslations, renderTranslatedUtterances, renderSpeechUnderstanding } from "../transcript-sections";
 import { log, keyHash } from "../log";
 import { withProgress } from "../progress";
@@ -49,7 +49,7 @@ export function registerUnderstandTranscript(server: McpServer): void {
 
       try {
         validateSpeakerMetadata(args.speech_understanding);
-        if (Object.keys(args.speech_understanding.request).length === 0) {
+        if (!hasSpeechUnderstandingFeature(args.speech_understanding)) {
           throw new Error("speech_understanding.request must name at least one feature.");
         }
         const response = await withProgress(extra, "Waiting for Speech Understanding", () =>

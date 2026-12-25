@@ -75,6 +75,10 @@ export const speechUnderstandingSchema = z.strictObject({
     .describe("Feature requests. This 'request' wrapper is required by the API."),
 });
 
+export function hasSpeechUnderstandingFeature(input: z.infer<typeof speechUnderstandingSchema>): boolean {
+  return Object.values(input.request).some((value) => value !== undefined);
+}
+
 export function validateSpeakerMetadata(input?: z.infer<typeof speechUnderstandingSchema>): void {
   const identification = input?.request.speaker_identification;
   if (!identification?.speakers) return;

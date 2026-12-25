@@ -4,7 +4,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { submitTranscript } from "../assemblyai";
 import { log, keyHash } from "../log";
 import { allowedHostnames, LOCAL_HOSTNAMES, publicOrigin } from "../origin";
-import { speechUnderstandingSchema, validateSpeakerMetadata } from "../speech-understanding-schema";
+import { hasSpeechUnderstandingFeature, speechUnderstandingSchema, validateSpeakerMetadata } from "../speech-understanding-schema";
 import { handleToolError, requireApiKey } from "../tool-errors";
 import { uploadsConfigured } from "../upload-token";
 
@@ -546,7 +546,7 @@ export function registerSubmitTranscript(server: McpServer): void {
 
       try {
         validateSpeakerMetadata(args.speech_understanding);
-        if (args.speech_understanding && Object.keys(args.speech_understanding.request).length === 0) {
+        if (args.speech_understanding && !hasSpeechUnderstandingFeature(args.speech_understanding)) {
           throw new Error("speech_understanding.request must name at least one feature. Add a feature or omit speech_understanding.");
         }
         if (
