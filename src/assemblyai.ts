@@ -592,13 +592,12 @@ function errorFromText(status: number, text: string, retryAfterSeconds?: number)
         `HTTP ${status}: ${message}`, status, undefined, reasons.join("; ") || undefined, retryAfterSeconds
       );
     }
-    if (body !== null && typeof body === "object") {
-      return new AssemblyAIError(`HTTP ${status}: API error`, status, undefined, fallbackDetail(body), retryAfterSeconds);
-    }
+    const detail = body !== null && typeof body === "object" ? fallbackDetail(body) : text.slice(0, 500);
+    return new AssemblyAIError(`HTTP ${status}: API error`, status, undefined, detail, retryAfterSeconds);
   } catch {
   }
   // A JSON body cut off at MAX_ERROR_BODY_BYTES does not parse but can still echo user input.
-  if (/^\s*[[{"]/.test(text)) {
+  if (/^\s*(?:"|\{\s*"|\[\s*["{[])/.test(text)) {
     return new AssemblyAIError(`HTTP ${status}: API error`, status, undefined, text.slice(0, 500), retryAfterSeconds);
   }
   return new AssemblyAIError(`HTTP ${status}: ${text.slice(0, 500)}`, status, undefined, undefined, retryAfterSeconds);

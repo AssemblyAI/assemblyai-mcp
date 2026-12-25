@@ -237,6 +237,7 @@ async function run() {
     ["title only", JSON.stringify({ title: marker }), `{"title":"${marker}"}`],
     ["top-level array", JSON.stringify([{ msg: marker }]), `[{"msg":"${marker}"}]`],
     ["JSON string", JSON.stringify(marker), `"${marker}"`],
+    ["JSON number", "1234567890", "1234567890"],
     ["JSON cut off at the body cap", cutOff, cutOff.slice(0, 500)],
     ["empty object", "{}", undefined],
   ] as const) {
@@ -273,11 +274,13 @@ async function run() {
       String(callerError));
   }
 
-  globalThis.fetch = async () => new Response("upstream connect error", { status: 422 });
-  const plain = await requestWithRetry("test-key", "GET", "/v2/transcript/test", undefined, 1).catch((err: unknown) => err);
-  assert("a plain-text error body stays in the message",
-    plain instanceof AssemblyAIError && plain.message === "HTTP 422: upstream connect error" && plain.detail === undefined,
-    String(plain));
+  for (const text of ["upstream connect error", "[proxy] upstream connect error"]) {
+    globalThis.fetch = async () => new Response(text, { status: 422 });
+    const plain = await requestWithRetry("test-key", "GET", "/v2/transcript/test", undefined, 1).catch((err: unknown) => err);
+    assert(`a plain-text error body stays in the message: ${text}`,
+      plain instanceof AssemblyAIError && plain.message === `HTTP 422: ${text}` && plain.detail === undefined,
+      String(plain));
+  }
 
   globalThis.fetch = originalFetch;
   console.log(`\n${passed} passed, ${failed} failed`);
