@@ -61,12 +61,14 @@ function looksLikeSsml(text: string): boolean {
   let inSubset = false;
   while (i < text.length) {
     const char = text[i]!;
-    if (/\s/.test(char)) {
+    if (/[\s\p{Cf}]/u.test(char)) {
       i++;
     } else if (text.startsWith("<!--", i)) {
       const end = text.indexOf("-->", i + 4);
       if (end === -1) return false;
       i = end + 3;
+    } else if (text.startsWith("<![CDATA[", i)) {
+      i += 9;
     } else if (text.startsWith("<?", i)) {
       const end = text.indexOf("?>", i + 2);
       if (end === -1) return false;
