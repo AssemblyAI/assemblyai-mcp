@@ -951,6 +951,34 @@ async function run() {
     assert("17. and never triggers an OAuth exchange", exchanges.length === 0);
   }
 
+  {
+    clearExchangeCache();
+    const { deps, exchanges } = stub([
+      new Response(JSON.stringify({ error: "rate_limited" }), {
+        status: 429,
+        headers: { "Content-Type": "application/json", "Retry-After": "45" },
+      }),
+      new Response(JSON.stringify({ api_key: "key-after-429" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    ]);
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const tok = accessToken(undefined, "upstream-429");
+    const limited = await handler(mcpRequest(tok));
+    assert(
+      "18. upstream 429 preserves 429 status and Retry-After header",
+      limited.status === 429 && limited.headers.get("Retry-After") === "45",
+      `${limited.status} Retry-After=${String(limited.headers.get("Retry-After"))}`
+    );
+    const recovered = await handler(mcpRequest(tok));
+    assert(
+      "18. upstream 429 is not negatively cached",
+      recovered.status === 200 && exchanges.length === 2,
+      `${recovered.status} exchanges=${exchanges.length}`
+    );
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 }
