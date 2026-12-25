@@ -12,6 +12,7 @@ import { registerTools } from "./server";
 import { log, logError, MAX_LOG_FIELD_CHARS, MAX_LOG_STACK_CHARS } from "./log";
 import { MAX_BODY_BYTES, MAX_JSON_DEPTH, withJsonBodyCheck } from "./json-body";
 import { renderSuSummary } from "./transcript-sections";
+import { parseRetryAfter } from "./assemblyai";
 
 interface FetchCall {
   url: string;
@@ -4019,6 +4020,27 @@ async function run() {
         pastText
       );
     });
+  }
+
+  // parseRetryAfter rejects invalid HTTP-date weekday names
+  {
+    const now = Date.parse("2025-12-31T00:00:00Z");
+    assert(
+      "parseRetryAfter rejects invalid IMF-fixdate weekday",
+      parseRetryAfter("Foo, 01 Jan 2026 00:00:00 GMT", now) === undefined
+    );
+    assert(
+      "parseRetryAfter rejects invalid RFC 850 weekday",
+      parseRetryAfter("Funday, 01-Jan-26 00:00:00 GMT", now) === undefined
+    );
+    assert(
+      "parseRetryAfter rejects invalid asctime weekday",
+      parseRetryAfter("Foo Jan  1 00:00:00 2026", now) === undefined
+    );
+    assert(
+      "parseRetryAfter still accepts valid HTTP-date weekday",
+      parseRetryAfter("Thu, 01 Jan 2026 00:00:00 GMT", now) === 86400
+    );
   }
 
   globalThis.fetch = originalFetch;
