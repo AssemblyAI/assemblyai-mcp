@@ -10,6 +10,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 import { registerTools } from "./server";
 import { log, logError, MAX_LOG_FIELD_CHARS, MAX_LOG_STACK_CHARS } from "./log";
+import { requireApiKey } from "./tool-errors";
 import { MAX_BODY_BYTES, MAX_JSON_DEPTH, withJsonBodyCheck } from "./json-body";
 import { renderSuSummary } from "./transcript-sections";
 
@@ -4019,6 +4020,18 @@ async function run() {
         pastText
       );
     });
+  }
+
+  // requireApiKey trims and rejects whitespace-only tokens
+  {
+    let threw = false;
+    try {
+      requireApiKey({ authInfo: { token: "   \t\n " } });
+    } catch {
+      threw = true;
+    }
+    assert("requireApiKey rejects whitespace-only token", threw);
+    assert("requireApiKey trims surrounding whitespace", requireApiKey({ authInfo: { token: "  abc  " } }) === "abc");
   }
 
   globalThis.fetch = originalFetch;

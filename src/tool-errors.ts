@@ -17,7 +17,7 @@ export const REJECTED_KEY_MESSAGE =
   "Check the Bearer token configured in your MCP client connection (or re-authenticate if connected via Claude.ai).";
 
 export function requireApiKey(extra: { authInfo?: { token: string } }): string {
-  const apiKey = extra.authInfo?.token;
+  const apiKey = extra.authInfo?.token?.trim();
   if (!apiKey) {
     throw new Error(
       "No AssemblyAI API key in request context. Configure your AssemblyAI API key " +
