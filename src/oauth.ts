@@ -135,9 +135,16 @@ async function jsonBody(response: Response): Promise<unknown> {
 }
 
 function detailOf(body: unknown, status: number): string {
-  const { detail, error } = (body ?? {}) as { detail?: unknown; error?: unknown };
-  const text = detail ?? error;
-  return typeof text === "string" ? text : `HTTP ${status}`;
+  const { detail, error_description, message, error } = (body ?? {}) as {
+    detail?: unknown;
+    error_description?: unknown;
+    message?: unknown;
+    error?: unknown;
+  };
+  for (const candidate of [detail, error_description, message, error]) {
+    if (typeof candidate === "string" && candidate.length > 0) return candidate;
+  }
+  return `HTTP ${status}`;
 }
 
 async function exchangeAccessToken(

@@ -951,6 +951,40 @@ async function run() {
     assert("17. and never triggers an OAuth exchange", exchanges.length === 0);
   }
 
+  {
+    clearExchangeCache();
+    const { deps } = stub([
+      new Response(JSON.stringify({ error: "access_denied", error_description: "Missing required scope aai:api" }), {
+        status: 403,
+        headers: { "Content-Type": "application/json" },
+      }),
+    ]);
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const res1 = await handler(mcpRequest(accessToken(undefined, "scope-desc")));
+    const www1 = res1.headers.get("WWW-Authenticate") ?? "";
+    assert(
+      "18. 403 with error_description naming scope returns 403 insufficient_scope",
+      res1.status === 403 && www1.includes('error="insufficient_scope"') && www1.includes("Missing required scope aai:api"),
+      `${res1.status} ${www1}`
+    );
+
+    clearExchangeCache();
+    const { deps: deps2 } = stub([
+      new Response(JSON.stringify({ message: "Token lacks scope aai:api" }), {
+        status: 403,
+        headers: { "Content-Type": "application/json" },
+      }),
+    ]);
+    const handler2 = withOAuthExchange(async () => new Response("ok"), deps2);
+    const res2 = await handler2(mcpRequest(accessToken(undefined, "scope-msg")));
+    const www2 = res2.headers.get("WWW-Authenticate") ?? "";
+    assert(
+      "18. 403 with message naming scope returns 403 insufficient_scope",
+      res2.status === 403 && www2.includes('error="insufficient_scope"') && www2.includes("Token lacks scope aai:api"),
+      `${res2.status} ${www2}`
+    );
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 }
