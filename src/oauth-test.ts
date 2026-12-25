@@ -817,6 +817,20 @@ async function run() {
   }
 
 
+  {
+    clearExchangeCache();
+    const { deps, exchanges } = stub([
+      new Response(JSON.stringify({ detail: "Unknown client" }), { status: 401 }),
+    ], { serviceToken: async () => "" });
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const res = await handler(mcpRequest(accessToken(undefined, "empty-svc")));
+    assert(
+      "#346 empty serviceToken returns 503 without calling fetch or corrupting error detail",
+      res.status === 503 && exchanges.length === 0,
+      `${res.status} exchanges=${exchanges.length} www=${String(res.headers.get("WWW-Authenticate"))}`
+    );
+  }
+
   // #133. Concurrent requests with the same access token share one exchange.
   {
     clearExchangeCache();
@@ -949,20 +963,6 @@ async function run() {
       );
     }
     assert("17. and never triggers an OAuth exchange", exchanges.length === 0);
-  }
-
-  {
-    clearExchangeCache();
-    const { deps, exchanges } = stub([
-      new Response(JSON.stringify({ detail: "Unknown client" }), { status: 401 }),
-    ], { serviceToken: async () => "" });
-    const handler = withOAuthExchange(async () => new Response("ok"), deps);
-    const res = await handler(mcpRequest(accessToken(undefined, "empty-svc")));
-    assert(
-      "18. empty serviceToken returns 503 without calling fetch or corrupting error detail",
-      res.status === 503 && exchanges.length === 0,
-      `${res.status} exchanges=${exchanges.length} www=${String(res.headers.get("WWW-Authenticate"))}`
-    );
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);
