@@ -118,7 +118,7 @@ export interface TranscriptRecord {
   webhook_status_code?: number | null;
   webhook_auth?: boolean | null;
   speech_model_used?: string;
-  audio_duration?: number;
+  audio_duration?: number | null;
   words?: Array<{ text: string; start: number; end: number; confidence: number; speaker: string | null }>;
   utterances?: Array<{
     speaker: string;

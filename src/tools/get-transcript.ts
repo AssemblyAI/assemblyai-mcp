@@ -175,7 +175,7 @@ function shape(record: TranscriptRecord, redactedAudioUrl?: string, includeWords
   if (record.webhook_status_code != null) out.webhook_status_code = record.webhook_status_code;
   if (record.webhook_auth != null) out.webhook_auth = record.webhook_auth;
   if (record.speech_model_used !== undefined) out.speech_model_used = record.speech_model_used;
-  if (record.audio_duration !== undefined) out.audio_duration = record.audio_duration;
+  if (typeof record.audio_duration === "number") out.audio_duration = record.audio_duration;
   // The API sends explicit nulls for missing data.
   if (record.utterances != null && record.utterances.length > 0) {
     out.speakers = includeWords ? record.utterances : record.utterances.map(({ words: _words, ...u }) => u);
