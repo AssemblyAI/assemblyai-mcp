@@ -4,7 +4,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { submitTranscript } from "../assemblyai";
 import { log, keyHash } from "../log";
 import { allowedHostnames, LOCAL_HOSTNAMES, publicOrigin } from "../origin";
-import { speechUnderstandingSchema } from "../speech-understanding-schema";
+import { speechUnderstandingSchema, validateSpeakerMetadata } from "../speech-understanding-schema";
 import { handleToolError, requireApiKey } from "../tool-errors";
 import { uploadsConfigured } from "../upload-token";
 
@@ -545,6 +545,30 @@ export function registerSubmitTranscript(server: McpServer): void {
       }
 
       try {
+        validateSpeakerMetadata(args.speech_understanding);
+        if (args.speech_understanding && Object.keys(args.speech_understanding.request).length === 0) {
+          throw new Error("speech_understanding.request must name at least one feature. Add a feature or omit speech_understanding.");
+        }
+        if (
+          args.audio_start_from !== undefined &&
+          args.audio_end_at !== undefined &&
+          args.audio_end_at < args.audio_start_from
+        ) {
+          throw new Error(
+            "audio_end_at must not be earlier than audio_start_from. Adjust or omit one of the audio offsets."
+          );
+        }
+        if (args.speaker_options && !args.speaker_labels) {
+          throw new Error("Set speaker_labels: true or remove speaker_options.");
+        }
+        const minSpeakers = args.speaker_options?.min_speakers_expected;
+        const maxSpeakers = args.speaker_options?.max_speakers_expected;
+        if (minSpeakers !== undefined && maxSpeakers !== undefined && minSpeakers > maxSpeakers) {
+          throw new Error(
+            `speaker_options.min_speakers_expected (${minSpeakers}) cannot be greater than ` +
+              `speaker_options.max_speakers_expected (${maxSpeakers}). Adjust the bounds or remove one.`
+          );
+        }
         const needsRedactPii = (
           [
             "redact_pii_policies",
@@ -560,6 +584,9 @@ export function registerSubmitTranscript(server: McpServer): void {
           throw new Error(
             `${needsRedactPii.join(", ")} require redact_pii: true. Set redact_pii to enable redaction.`
           );
+        }
+        if (args.redact_pii_audio_options && !args.redact_pii_audio) {
+          throw new Error("Set redact_pii_audio: true or remove redact_pii_audio_options.");
         }
         const { audio_url: _url, file: _file, summarization: _ignored, ...rest } = args;
         const record = await submitTranscript(apiKey, { audio_url: audioUrl, ...rest });

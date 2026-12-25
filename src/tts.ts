@@ -27,16 +27,21 @@ export const TOKEN_DEADLINE_MS = 15_000;
 const TOKEN_ATTEMPTS = 2;
 const TOKEN_BACKOFF_MS = 1_000;
 
-export const SPEECH_LANGUAGES = ["english", "spanish", "german", "italian", "portuguese", "french"] as const;
+export const SPEECH_LANGUAGES = [
+  "english", "spanish", "german", "italian", "portuguese", "french", "japanese", "vietnamese",
+  "chinese", "swedish", "dutch", "russian", "danish", "hindi", "arabic", "norwegian", "romanian",
+  "finnish", "korean", "urdu", "catalan", "hebrew", "turkish", "cantonese", "afrikaans",
+] as const;
 export type SpeechLanguage = (typeof SPEECH_LANGUAGES)[number];
 
 /** Not the whole catalog: the API has no endpoint to list voices, so an unknown voice ID only gets a warning. */
 export const KNOWN_VOICES: Readonly<Record<string, SpeechLanguage>> = {
   "aai-aaliyah": "english", "aai-abdiel": "english", "aai-annabelle": "english", "aai-april": "english",
-  "aai-audrey": "english", "aai-buford": "english", "aai-carrie": "english", "aai-cloyd": "english",
-  "aai-dorsey": "english", "aai-ernest": "english", "aai-ewald": "english", "aai-gunnar": "english",
-  "aai-hailey": "english", "aai-kyla": "english", "aai-lilla": "english", "aai-nancy": "english",
-  "aai-percival": "english", "aai-peter": "english", "aai-sara": "english", "aai-steven": "english",
+  "aai-arno": "english", "aai-audrey": "english", "aai-buford": "english", "aai-carrie": "english",
+  "aai-charlotte": "english", "aai-cloyd": "english", "aai-dorsey": "english", "aai-ernest": "english",
+  "aai-ewald": "english", "aai-gunnar": "english", "aai-hailey": "english", "aai-kyla": "english",
+  "aai-lilla": "english", "aai-montgomery": "english", "aai-nancy": "english", "aai-percival": "english",
+  "aai-peter": "english", "aai-sara": "english", "aai-selena": "english", "aai-steven": "english",
   "aai-titus": "english", "aai-troy": "english", "aai-yasmin": "english",
   "aai-antonioluis": "spanish", "aai-constanza": "spanish", "aai-malvina": "spanish", "aai-oriol": "spanish",
   "aai-gunther": "german", "aai-jorg": "german", "aai-magdalena": "german",
@@ -182,12 +187,22 @@ export async function createSpeech(
   limits: SpeechLimits = {}
 ): Promise<SpeechResult> {
   const signal = AbortSignal.timeout(limits.timeoutMs ?? SPEECH_TIMEOUT_MS);
-  const response = await fetch(`${ttsBaseUrl()}/v1/speech`, {
-    method: "POST",
-    headers: { Authorization: apiKey, "Content-Type": "application/json" },
-    body: JSON.stringify(speechRequestBody(options)),
-    signal,
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${ttsBaseUrl()}/v1/speech`, {
+      method: "POST",
+      headers: { Authorization: apiKey, "Content-Type": "application/json" },
+      body: JSON.stringify(speechRequestBody(options)),
+      signal,
+    });
+  } catch (err) {
+    if (signal.aborted || (err instanceof Error && err.name === "TimeoutError")) throw err;
+    throw new TtsError(
+      "The speech service could not be reached. The request may have been billed. Do not retry the same text.",
+      502,
+      "delivery_uncertain"
+    );
+  }
   if (!response.ok) throw await ttsError(response);
   let audio: Buffer;
   try {
@@ -214,11 +229,21 @@ export async function createSpeech(
   };
 }
 
-// product: "tts" alone does not keep the token off the LLM Gateway, so deny it explicitly.
-export const TTS_TOKEN_ACCESS = {
-  tts: { enabled: true },
-  llm_gateway: { enabled: false },
-} as const;
+// product: "tts" alone does not keep the token off other products, so deny every other one explicitly.
+export const TOKEN_PRODUCTS = [
+  "tts",
+  "streaming",
+  "speech_to_speech",
+  "sync",
+  "dictation",
+  "llm_gateway",
+] as const;
+
+export const TTS_TOKEN_ACCESS: Readonly<Record<(typeof TOKEN_PRODUCTS)[number], { readonly enabled: boolean }>> =
+  Object.fromEntries(TOKEN_PRODUCTS.map((product) => [product, { enabled: product === "tts" }])) as Record<
+    (typeof TOKEN_PRODUCTS)[number],
+    { readonly enabled: boolean }
+  >;
 
 export async function createTtsToken(
   apiKey: string,

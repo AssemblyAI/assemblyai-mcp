@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -169,6 +169,16 @@ async function run() {
       JSON.stringify(tool?.annotations)
     );
     const description = tool?.description ?? "";
+    const language = tool?.inputSchema.properties?.language as { enum?: string[] } | undefined;
+    const advertised = language?.enum ?? [];
+    const expected = [
+      "english", "spanish", "german", "italian", "portuguese", "french", "japanese", "vietnamese",
+      "chinese", "swedish", "dutch", "russian", "danish", "hindi", "arabic", "norwegian", "romanian",
+      "finnish", "korean", "urdu", "catalan", "hebrew", "turkish", "cantonese", "afrikaans",
+    ];
+    assert("tools/list advertises all 25 HTTP speech languages",
+      advertised.length === expected.length && expected.every(value => advertised.includes(value)),
+      JSON.stringify(advertised));
     assert(
       "2. the description states the cost and asks for an explicit request",
       description.includes("billed") && description.includes("explicitly asks"),
@@ -179,6 +189,28 @@ async function run() {
       tools.length === 6 || tools.length === 7,
       String(tools.length)
     );
+  });
+
+  await withClient(async (client) => {
+    const args = { text: "こんにちは", language: "japanese" };
+    resetMock([audioOk(new Uint8Array([1]), { "X-TTS-Language": "japanese" })]);
+    const inline = await speak(client, { ...args, delivery: "inline" });
+    assert("Japanese reaches the inline speech request",
+      !inline.isError && calls.length === 1 && JSON.parse(calls[0]?.body ?? "{}").language === "japanese",
+      textOf(inline));
+
+    resetMock([tokenOk()]);
+    const file = await speak(client, { ...args, delivery: "file" });
+    for (const field of ["command", "command_powershell"]) {
+      assert(`Japanese reaches the speech body in ${field}`,
+        !file.isError && String(file.structuredContent?.[field]).includes('"language":"japanese"'), textOf(file));
+    }
+
+    resetMock([]);
+    const mismatch = await speak(client, { ...args, voice_id: "aai-kyla" });
+    assert("a mismatched voice suggests the Japanese default without an empty voice list",
+      mismatch.isError === true && calls.length === 0 && textOf(mismatch).includes("default japanese voice") &&
+      !textOf(mismatch).includes("use one of:"), textOf(mismatch));
   });
 
   await withClient(async (client) => {
@@ -196,15 +228,24 @@ async function run() {
           JSON.stringify({
             product: "tts",
             expires_in_seconds: SPEECH_TOKEN_TTL_SECONDS,
-            access: { tts: { enabled: true }, llm_gateway: { enabled: false } },
+            access: {
+              tts: { enabled: true },
+              streaming: { enabled: false },
+              speech_to_speech: { enabled: false },
+              sync: { enabled: false },
+              dictation: { enabled: false },
+              llm_gateway: { enabled: false },
+            },
           }),
       JSON.stringify(call)
     );
     const access = (JSON.parse(call?.body ?? "{}") as { access?: Record<string, { enabled?: unknown }> }).access;
     assert(
-      "3. the token request denies the LLM Gateway and allows only TTS (#108)",
-      access?.llm_gateway?.enabled === false &&
-        access?.tts?.enabled === true &&
+      "3. the token request denies all non-TTS products and allows only TTS (#108, #240)",
+      access?.tts?.enabled === true &&
+        ["streaming", "speech_to_speech", "sync", "dictation", "llm_gateway"].every(
+          (product) => access?.[product]?.enabled === false
+        ) &&
         Object.entries(access ?? {}).every(([product, rule]) => product === "tts" || rule.enabled === false),
       JSON.stringify(access)
     );
@@ -732,6 +773,16 @@ async function run() {
     res = await speak(client, { text: "Hallo.", voice_id: "aai-magdalena", language: "german" });
     next = String(res.structuredContent?.next_step ?? "");
     assert("16. a known library voice has no warning", res.isError !== true && !next.includes("not one of the voices"), next);
+    for (const voice_id of ["aai-montgomery", "aai-selena", "aai-charlotte", "aai-arno"]) {
+      resetMock([tokenOk()]);
+      res = await speak(client, { text: "Hello.", voice_id });
+      next = String(res.structuredContent?.next_step ?? "");
+      assert(
+        `16. ${voice_id}, an American English voice the voice_id description names, has no warning`,
+        res.isError !== true && calls.length === 1 && !next.includes("not one of the voices"),
+        next
+      );
+    }
   });
 
   await withClient(async (client) => {
@@ -873,6 +924,45 @@ async function run() {
     }
   });
 
+  // Issue #189: the homepage lists create_speech exactly when tools/list offers it.
+  // next/headers needs a request scope, so the page renders in a child process with it mocked.
+  const homepageTools = (ttsEnabled: string | undefined): string[] => {
+    const env = { ...process.env };
+    if (ttsEnabled === undefined) delete env.TTS_ENABLED;
+    else env.TTS_ENABLED = ttsEnabled;
+    const render = [
+      'import { mock } from "node:test";',
+      'mock.module("next/headers", { exports: { headers: async () => new Headers({ host: "localhost:3000" }) } });',
+      'const { renderToStaticMarkup } = await import("react-dom/server");',
+      'const { default: Home } = await import("./app/page.tsx");',
+      "console.log(JSON.stringify([...renderToStaticMarkup(await Home()).matchAll(/<code>([a-z_]+)<\\/code>/g)].map((m) => m[1])));",
+    ].join("\n");
+    const child = spawnSync(
+      process.execPath,
+      ["--import", "tsx", "--experimental-test-module-mocks", "--input-type=module", "--eval", render],
+      { cwd: join(import.meta.dirname, ".."), env, encoding: "utf8", timeout: 30_000 }
+    );
+    try {
+      return JSON.parse(child.stdout.trim().split("\n").pop() ?? "");
+    } catch {
+      return [`(render failed: ${child.stderr.slice(0, 300)})`];
+    }
+  };
+  for (const value of [undefined, "0", "true"]) {
+    const listed = homepageTools(value);
+    assert(
+      `22. the homepage does not list create_speech with TTS_ENABLED=${JSON.stringify(value)}`,
+      listed.includes("submit_transcript") && !listed.includes("create_speech"),
+      listed.join(", ")
+    );
+  }
+  const listedWithTts = homepageTools("1");
+  assert(
+    "22. the homepage lists create_speech once with TTS_ENABLED=1, as tools/list does (#189)",
+    listedWithTts.includes("submit_transcript") && listedWithTts.filter((name) => name === "create_speech").length === 1,
+    listedWithTts.join(", ")
+  );
+
   // #150. Inline audio cut off after a 200 says the speech may have been billed, not just "terminated".
   {
     const cutOff = (headers: Record<string, string> = {}) =>
@@ -952,6 +1042,80 @@ async function run() {
       "22. file commands escape non-ASCII JSON payloads as printable 7-bit ASCII and preserve text",
       isAscii(command) && isAscii(ps) && bashJson.text === sample && psJson.text === sample,
       `${command} | ${ps}`
+    );
+
+    const savedFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = (async () => {
+        throw new TypeError("fetch failed");
+      }) as typeof fetch;
+      let directErr: unknown;
+      try {
+        await createSpeech(KEY, { text: "Hello.", format: "mp3" });
+      } catch (err) {
+        directErr = err;
+      }
+      assert(
+        "23. createSpeech wraps pre-response network errors as 502 AssemblyAIError",
+        directErr instanceof AssemblyAIError &&
+          directErr.status === 502 &&
+          directErr.message.includes("could not be reached"),
+        String(directErr)
+      );
+
+      const inlineErr = await speak(client, { text: "Hello.", delivery: "inline" });
+      const inlineMsg = textOf(inlineErr);
+      assert(
+        "23. create_speech inline surfaces 502 and a warning against retries on pre-response network error",
+        inlineErr.isError === true &&
+          inlineMsg.includes("could not be reached") &&
+          inlineMsg.includes("may have been billed") && !inlineMsg.includes("Call again once"),
+        inlineMsg
+      );
+
+      globalThis.fetch = (async () => {
+        throw Object.assign(new Error("timed out"), { name: "TimeoutError" });
+      }) as typeof fetch;
+      const timeoutErr = await speak(client, { text: "Hello.", delivery: "inline" });
+      assert(
+        "23. pre-response TimeoutError stays speech_timeout instead of becoming 502",
+        timeoutErr.isError === true && textOf(timeoutErr).includes("did not finish within"),
+        textOf(timeoutErr)
+      );
+    } finally {
+      globalThis.fetch = savedFetch;
+    }
+  });
+
+  await withClient(async (client) => {
+    const sample = "Open C:\\Users\\x\\file.txt, read \\frac{a}{b}, match \\d+";
+    resetMock([tokenOk()]);
+    const res = await speak(client, { text: sample });
+    const command = String(res.structuredContent?.command ?? "");
+    const ps = String(res.structuredContent?.command_powershell ?? "");
+    assert(
+      "23. file commands carry no backslash pair, which the Windows argv boundary halves",
+      !command.includes("\\\\") && !ps.includes("\\\\"),
+      `${command} | ${ps}`
+    );
+    let printed = "";
+    try {
+      printed = execFileSync("sh", ["-c", command.replace(/^curl /, "printf '%s\\n' ")], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+    } catch {
+    }
+    const words = printed.split("\n");
+    let parsed: { text?: string } = {};
+    try {
+      parsed = JSON.parse(words[words.indexOf("-d") + 1] ?? "");
+    } catch {
+    }
+    assert(
+      "23. a backslash in the text reaches curl through sh -c as the exact text",
+      parsed.text === sample,
+      words[words.indexOf("-d") + 1]
     );
   });
 

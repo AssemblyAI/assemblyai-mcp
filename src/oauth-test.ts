@@ -265,6 +265,68 @@ async function run() {
 
   {
     clearExchangeCache();
+    const { deps: echoDeps } = stub([
+      Response.json({ detail: "Rejected vercel-oidc-token at https://example.org/scope" }, { status: 403 }),
+    ]);
+    const echo = await withOAuthExchange(recorder().handler, echoDeps)(mcpRequest(accessToken(undefined, "echo")));
+    assert("7b. URL paths do not imply missing scope and credentials stay private",
+      echo.status === 401 && !(await echo.text()).includes("vercel-oidc-token") &&
+      !echo.headers.get("WWW-Authenticate")?.includes("vercel-oidc-token"));
+    const { deps: longDeps } = stub([
+      Response.json({ detail: "x".repeat(1100) + " missing_required_aai_api_scope" }, { status: 403 }),
+    ]);
+    const long = await withOAuthExchange(recorder().handler, longDeps)(mcpRequest(accessToken(undefined, "long")));
+    assert("7b. scope detection precedes the client detail limit", long.status === 403 &&
+      (await long.json()).error_description.length === 1024);
+    const key = "0123456789abcdef".repeat(2);
+    const boundaryDetail = "https://example.org/".padEnd(1007, "x") + " " + key;
+    const scopeDetail = "missing_required_aai_api_scope";
+    const urlDetail = "Re-authorize at https://www.assemblyai.com/app/connections";
+    const { deps } = stub([
+      Response.json({ detail: scopeDetail }, { status: 403 }),
+      Response.json({ detail: urlDetail }, { status: 401 }),
+      Response.json({ detail: boundaryDetail }, { status: 401 }),
+    ]);
+    const { handler } = recorder();
+    const wrapped = withOAuthExchange(handler, deps);
+    const lines: string[] = [];
+    const originalLog = console.log;
+    console.log = (line: string) => lines.push(line);
+    let scopeRes: Response;
+    let urlRes: Response;
+    try {
+      scopeRes = await wrapped(mcpRequest(accessToken(undefined, "scope24")));
+      urlRes = await wrapped(mcpRequest(accessToken(undefined, "url401")));
+      await wrapped(mcpRequest(accessToken(undefined, "boundary401")));
+    } finally {
+      console.log = originalLog;
+    }
+    const scopeBody = (await scopeRes.json()) as { error_description?: string };
+    const urlBody = (await urlRes.json()) as { error_description?: string };
+    const joinedLogs = lines.join("\n");
+    assert(
+      "7b. log redaction sees the complete key across the client description cutoff",
+      joinedLogs.includes("[url] [redacted]") && !joinedLogs.includes(key.slice(0, 16))
+    );
+    assert(
+      "7b. a 24+ char scope refusal stays 403 insufficient_scope with unscrubbed error_description",
+      scopeRes.status === 403 &&
+        scopeBody.error_description === scopeDetail &&
+        (scopeRes.headers.get("WWW-Authenticate") ?? "").includes(`error_description="${scopeDetail}"`),
+      `status=${scopeRes.status} body=${JSON.stringify(scopeBody)}`
+    );
+    assert(
+      "7b. a 401 detail preserves URLs for the client while logs remain scrubbed",
+      urlRes.status === 401 &&
+        urlBody.error_description === urlDetail &&
+        !joinedLogs.includes(scopeDetail) &&
+        !joinedLogs.includes("https://www.assemblyai.com/app/connections"),
+      `body=${JSON.stringify(urlBody)} logs=${joinedLogs}`
+    );
+  }
+
+  {
+    clearExchangeCache();
     const detail = "This app\u2019s access was revoked;\nauthorize the app again";
     const { deps } = stub([Response.json({ detail }, { status: 401 })]);
     const { handler } = recorder();
@@ -372,7 +434,11 @@ async function run() {
   }
 
   {
+    const savedHosts = process.env.PUBLIC_HOSTS;
+    process.env.PUBLIC_HOSTS = "mcp.example.com";
     const res = resourceMetadata(new Request("https://mcp.example.com/.well-known/oauth-protected-resource"));
+    if (savedHosts === undefined) delete process.env.PUBLIC_HOSTS;
+    else process.env.PUBLIC_HOSTS = savedHosts;
     const body = (await res.json()) as Record<string, unknown>;
     assert(
       "10. the metadata names the authorization server and scopes",
@@ -380,6 +446,17 @@ async function run() {
         JSON.stringify(body.scopes_supported) === JSON.stringify(["aai:api", "offline_access"]) &&
         body.resource === "https://mcp.example.com/mcp",
       JSON.stringify(body)
+    );
+    const forwardedRes = resourceMetadata(
+      new Request("http://localhost:3000/.well-known/oauth-protected-resource", {
+        headers: { "x-forwarded-host": "mcp.assemblyai.com" },
+      })
+    );
+    const forwardedBody = (await forwardedRes.json()) as Record<string, unknown>;
+    assert(
+      "10b. uses x-forwarded-host for resource metadata when behind reverse proxy",
+      forwardedBody.resource === "https://mcp.assemblyai.com/mcp",
+      JSON.stringify(forwardedBody)
     );
     assert(
       "10. metadata response carries CORS headers",
@@ -658,8 +735,17 @@ async function run() {
 
   // #117. Discovery follows RFC 9728 / RFC 6750.
   {
-    const root = await resourceMetadata(new Request("https://mcp.example.com/.well-known/oauth-protected-resource")).text();
-    const pathAware = pathAwareResourceMetadata(new Request("https://mcp.example.com/.well-known/oauth-protected-resource/mcp"));
+    const savedHosts = process.env.PUBLIC_HOSTS;
+    process.env.PUBLIC_HOSTS = "mcp.example.com";
+    let root: string;
+    let pathAware: Response;
+    try {
+      root = await resourceMetadata(new Request("https://mcp.example.com/.well-known/oauth-protected-resource")).text();
+      pathAware = pathAwareResourceMetadata(new Request("https://mcp.example.com/.well-known/oauth-protected-resource/mcp"));
+    } finally {
+      if (savedHosts === undefined) delete process.env.PUBLIC_HOSTS;
+      else process.env.PUBLIC_HOSTS = savedHosts;
+    }
     const pathAwareBody = await pathAware.text();
     assert(
       "15. the path-aware metadata URL serves the same document as the root URL",
@@ -730,6 +816,75 @@ async function run() {
     );
   }
 
+
+  // #133. Concurrent requests with the same access token share one exchange.
+  {
+    clearExchangeCache();
+    const { deps, exchanges } = stub([keyResponse("shared-key")]);
+    const { handler, seen } = recorder();
+    const wrapped = withOAuthExchange(handler, deps);
+    const token = accessToken(undefined, "parallel");
+    const results = await Promise.all(Array.from({ length: 5 }, () => wrapped(fromIp(token, "203.0.113.1"))));
+    assert(
+      "#133 5 parallel requests with one token make one exchange, and all get the key",
+      exchanges.length === 1 && results.every((r) => r.status === 200) && seen.length === 5 && seen.every((s) => s === "Bearer shared-key"),
+      `exchanges=${exchanges.length} statuses=${results.map((r) => r.status).join(",")}`
+    );
+  }
+
+  {
+    clearExchangeCache();
+    const burst = MAX_CONCURRENT_EXCHANGES + 5;
+    const { deps, exchanges } = stub([keyResponse("burst-key")]);
+    const { handler } = recorder();
+    const wrapped = withOAuthExchange(handler, deps);
+    const token = accessToken(undefined, "burst");
+    const results = await Promise.all(Array.from({ length: burst }, () => wrapped(fromIp(token, "203.0.113.2"))));
+    assert(
+      `#133 ${burst} parallel requests with one token take no concurrency slots: one exchange, no 429`,
+      exchanges.length === 1 && results.every((r) => r.status === 200),
+      `exchanges=${exchanges.length} statuses=${results.map((r) => r.status).join(",")}`
+    );
+  }
+
+  {
+    clearExchangeCache();
+    const n = MAX_EXCHANGES_PER_IP_PER_MINUTE;
+    const refusal = () => Response.json({ detail: "Invalid access token" }, { status: 401 });
+    const { deps, exchanges } = stub(Array.from({ length: n + 1 }, refusal));
+    const { handler, seen } = recorder();
+    const wrapped = withOAuthExchange(handler, deps);
+    const ip = "203.0.113.3";
+    const refused = await Promise.all(Array.from({ length: 5 }, () => wrapped(fromIp(accessToken(undefined, "refused"), ip))));
+    assert(
+      "#133 a shared refusal answers every waiting request with 401 and reaches no handler",
+      exchanges.length === 1 && refused.every((r) => r.status === 401) && seen.length === 0,
+      `exchanges=${exchanges.length} statuses=${refused.map((r) => r.status).join(",")}`
+    );
+    const rest: number[] = [];
+    for (let i = 0; i < n; i++) rest.push((await wrapped(fromIp(accessToken(undefined, `rest${i}`), ip))).status);
+    assert(
+      `#133 requests that waited on a shared exchange don't count against the per-IP limit`,
+      rest.slice(0, n - 1).every((s) => s === 401) && rest[n - 1] === 429 && exchanges.length === n,
+      `exchanges=${exchanges.length} statuses=${rest.join(",")}`
+    );
+  }
+
+  {
+    clearExchangeCache();
+    const { deps, exchanges } = stub([Response.json({}, { status: 500 }), keyResponse("key-after-outage")]);
+    const { handler } = recorder();
+    const wrapped = withOAuthExchange(handler, deps);
+    const token = accessToken(undefined, "outage");
+    const during = await Promise.all(Array.from({ length: 3 }, () => wrapped(fromIp(token, "203.0.113.4"))));
+    const after = await wrapped(fromIp(token, "203.0.113.4"));
+    assert(
+      "#133 a shared outage answers every waiting request with 503, and the next request exchanges again",
+      during.every((r) => r.status === 503) && after.status === 200 && exchanges.length === 2,
+      `exchanges=${exchanges.length} during=${during.map((r) => r.status).join(",")} after=${after.status}`
+    );
+  }
+
   // #170. withMcpAuth splits the header on exactly one space, so an API key needs the canonical form.
   {
     clearExchangeCache();
@@ -770,6 +925,30 @@ async function run() {
         noAuth.headers.get("WWW-Authenticate") === 'Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"',
       String(noAuth.headers.get("WWW-Authenticate"))
     );
+
+    // Malformed multi-token or empty Bearer headers must be rejected with 401 invalid_token
+    // instead of bypassing withOAuthExchange and letting withMcpAuth accept the first token.
+    for (const [label, header] of [
+      ["multi-token", `Bearer ${accessToken(undefined, "smuggled")} extra`],
+      ["multi-token api key", `Bearer ${apiKey} extra`],
+      ["empty bearer", "Bearer"],
+      ["whitespace bearer", "Bearer   "],
+    ] as const) {
+      keys.length = 0;
+      const res = await authed(new Request("https://mcp.example.com/mcp", {
+        method: "POST",
+        headers: { Authorization: header },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      }));
+      assert(
+        `17. malformed ${label} Authorization header returns 401 invalid_token`,
+        res.status === 401 &&
+          (res.headers.get("WWW-Authenticate") ?? "").includes('error="invalid_token"') &&
+          keys.length === 0,
+        `${res.status} ${String(res.headers.get("WWW-Authenticate"))} keys=${keys.length}`
+      );
+    }
+    assert("17. and never triggers an OAuth exchange", exchanges.length === 0);
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

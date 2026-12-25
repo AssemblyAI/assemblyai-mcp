@@ -120,6 +120,12 @@ highlights, unredacted text, the redacted-audio URL, and processing
 warnings when requested/present. Raw fields are mirrored in
 `structuredContent`.
 
+When reported by the API, `webhook_status_code` (the receiver's HTTP status)
+and `webhook_auth` (whether an authentication header was used) appear in a
+labeled webhook-delivery section and in `structuredContent`. These diagnostics
+do not change the transcription status or establish the outcome of every
+delivery retry. Webhook authentication header values are not included.
+
 ## Auth
 
 Every request carries a Bearer token, which is one of two things.
@@ -140,6 +146,12 @@ uses API keys instead. Keys are cached per access token for at most five
 minutes, so a connection revoked from the dashboard stops working within
 minutes. A refused token answers 401 (403 for a missing scope) and sends the
 client back to sign-in; an outage answers 503, which doesn't.
+
+For a self-hosted domain, set `PUBLIC_HOSTS` to the public hostname without
+a scheme or port. For example, `PUBLIC_HOSTS=mcp.example.org` lets the
+protected-resource metadata advertise `https://mcp.example.org/mcp`.
+If the hostname is outside the allowlist, the metadata falls back to
+`https://mcp.assemblyai.com/mcp`. Self-hosted clients still need API keys.
 
 **An AssemblyAI API key (pass-through).** MCP clients send the API key as
 `Authorization: Bearer <key>` (most client configs prepend `Bearer `
@@ -234,7 +246,7 @@ curl -i -X POST http://localhost:3000/mcp \
   -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}'
 
-# With your AssemblyAI key as the Bearer token — expect 200 + Mcp-Session-Id
+# With your AssemblyAI key as the Bearer token — expect 200 and an SSE initialize result (stateless, no session ID)
 curl -i -X POST http://localhost:3000/mcp \
   -H "Authorization: Bearer $ASSEMBLYAI_API_KEY" \
   -H "Accept: application/json, text/event-stream" \
@@ -288,14 +300,14 @@ One row per feature. A PR names the rows it changes (see `.github/pull_request_t
 | Feature | Entry point | Code | Tests | Flag |
 |---|---|---|---|---|
 | Submit a transcript | `submit_transcript` | `src/tools/submit-transcript.ts`, `src/assemblyai.ts` | `smoke-test.ts` | |
-| Read a transcript | `get_transcript` | `src/tools/get-transcript.ts`, `src/transcript-sections.ts` | `smoke-test.ts` | |
-| Summarize | `summarize_transcript` | `src/tools/summarize-transcript.ts`, `src/llm-gateway.ts` | `smoke-test.ts` | |
-| Speech Understanding | `understand_transcript` | `src/tools/understand-transcript.ts`, `src/llm-gateway.ts`, `src/speech-understanding-schema.ts` | `smoke-test.ts` | |
+| Read a transcript | `get_transcript` | `src/tools/get-transcript.ts`, `src/assemblyai.ts`, `src/transcript-sections.ts` | `smoke-test.ts` | |
+| Summarize | `summarize_transcript` | `src/tools/summarize-transcript.ts`, `src/llm-gateway.ts`, `src/progress.ts` | `smoke-test.ts`, `progress-test.ts` | |
+| Speech Understanding | `understand_transcript` | `src/tools/understand-transcript.ts`, `src/llm-gateway.ts`, `src/speech-understanding-schema.ts`, `src/progress.ts` | `smoke-test.ts`, `progress-test.ts` | |
 | Delete a transcript | `delete_transcript` | `src/tools/delete-transcript.ts` | `smoke-test.ts` | |
 | Local file upload | `create_upload_url`, `POST /upload/<token>` | `src/tools/create-upload-url.ts`, `src/upload-token.ts`, `app/upload/[token]/route.ts`, `src/assemblyai.ts` | `smoke-test.ts`, `request-timeout-test.ts` | `UPLOAD_TOKEN_SECRET` |
 | Text to speech | `create_speech` | `src/tools/create-speech.ts`, `src/tts.ts` | `tts-test.ts` | `TTS_ENABLED=1` |
 | MCP endpoint | `/mcp` | `app/mcp/[[...path]]/route.ts`, `src/server.ts`, `src/json-body.ts`, `src/deadline.ts` | `smoke-test.ts`, `mcp-route-test.ts`, `oauth-test.ts` (CORS and browser retry guidance) | |
-| Claude plugin bundle | `plugins/assemblyai/` | `.claude-plugin/plugin.json`, `.mcp.json`, `skills/assemblyai-workflows/SKILL.md` within the plugin folder | `claude plugin validate --strict --profile directory plugins/assemblyai` | |
+| Claude plugin bundle | `plugins/assemblyai/` | `.claude-plugin/plugin.json`, `.claude-plugin/icon.png`, `.mcp.json`, `skills/assemblyai-workflows/SKILL.md` within the plugin folder | `claude plugin validate --strict --profile directory plugins/assemblyai` | |
 | OpenAI domain verification | `GET /.well-known/openai-apps-challenge` | `public/.well-known/openai-apps-challenge` | Unauthenticated HTTP check: 200 and exact portal token | |
 | Square submission logo | `GET /assemblyai-logo-square.png` | `public/assemblyai-logo-square.png` | Unauthenticated HTTP check: 200, PNG, 2048 × 2048, exact source bytes | |
 | Upstream error body limits | AssemblyAI, OAuth and TTS response bodies | `src/assemblyai.ts`, `src/oauth.ts`, `src/tts.ts` | `error-cap-test.ts` | |
@@ -307,7 +319,7 @@ One row per feature. A PR names the rows it changes (see `.github/pull_request_t
 | Batch amplification guard | every tool call in one `/mcp` request | `src/assemblyai.ts`, `app/mcp/[[...path]]/route.ts` | `batch-key-test.ts` | |
 | End-to-end | real API | | `npm run test:live` | `ASSEMBLYAI_API_KEY` |
 
-Within a JSON-RPC batch, sibling calls share the first upstream status for their API key. A known 401 is reused immediately. A pending probe delays siblings for at most 250 ms, and less when their request budget is nearly spent. If authentication takes longer, siblings proceed independently, so slow 401 responses can still produce multiple outbound calls. Response bodies and retries never hold up siblings after the first status arrives.
+Within a JSON-RPC batch, sibling calls share the first upstream status for their API key on the same service: the batch API and the LLM Gateway each keep their own. A known 401 is reused immediately. A pending probe delays siblings for at most 250 ms, and less when their request budget is nearly spent. If authentication takes longer, siblings proceed independently, so slow 401 responses can still produce multiple outbound calls. Response bodies and retries never hold up siblings after the first status arrives.
 
 Use `https://mcp.assemblyai.com/assemblyai-logo-square.png` for directory submission icon fields. This is the approved 2048 × 2048 square PNG, served without authentication.
 

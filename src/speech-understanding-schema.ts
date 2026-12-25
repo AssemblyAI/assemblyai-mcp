@@ -74,3 +74,14 @@ export const speechUnderstandingSchema = z.strictObject({
     })
     .describe("Feature requests. This 'request' wrapper is required by the API."),
 });
+
+export function validateSpeakerMetadata(input?: z.infer<typeof speechUnderstandingSchema>): void {
+  const identification = input?.request.speaker_identification;
+  if (!identification?.speakers) return;
+  const field = identification.speaker_type;
+  identification.speakers.forEach((speaker, index) => {
+    if (!speaker[field]?.trim()) {
+      throw new Error(`speaker_identification.speakers[${index}].${field} must be nonempty for speaker_type "${field}".`);
+    }
+  });
+}

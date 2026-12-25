@@ -69,6 +69,7 @@ const cache = new Map<string, CachedKey>();
 type Refusal = Extract<ExchangeOutcome, { kind: "rejected" | "insufficient_scope" }>;
 const refused = new Map<string, { outcome: Refusal; until: number }>();
 const exchangesByIp = new Map<string, { windowStart: number; count: number }>();
+const inProgress = new Map<string, Promise<ExchangeOutcome>>();
 let inFlight = 0;
 
 function cacheKey(accessToken: string): string {
@@ -79,6 +80,7 @@ export function clearExchangeCache(): void {
   cache.clear();
   refused.clear();
   exchangesByIp.clear();
+  inProgress.clear();
   inFlight = 0;
 }
 
@@ -159,6 +161,9 @@ async function exchangeAccessToken(
     return { kind: "rejected", detail: local };
   }
 
+  const shared = inProgress.get(entry);
+  if (shared) return shared;
+
   const window = exchangesByIp.get(clientIp);
   const count = window && now - window.windowStart < RATE_WINDOW_MS ? window.count : 0;
   if (count >= MAX_EXCHANGES_PER_IP_PER_MINUTE) {
@@ -174,19 +179,24 @@ async function exchangeAccessToken(
   setBounded(exchangesByIp, clientIp, { windowStart, count: count + 1 }, MAX_TRACKED_IPS);
 
   inFlight++;
-  try {
-    const outcome = await exchangeUpstream(accessToken, entry, now, deps);
-    if (outcome.kind === "rejected" || outcome.kind === "insufficient_scope") {
-      setBounded(refused, entry, { outcome, until: now + REFUSED_CACHE_MS }, MAX_CACHE_ENTRIES);
+  const exchange = (async () => {
+    try {
+      const outcome = await exchangeUpstream(accessToken, entry, now, deps);
+      if (outcome.kind === "rejected" || outcome.kind === "insufficient_scope") {
+        setBounded(refused, entry, { outcome, until: now + REFUSED_CACHE_MS }, MAX_CACHE_ENTRIES);
+      }
+      if (outcome.kind === "key") {
+        const current = exchangesByIp.get(clientIp);
+        if (current && current.windowStart === windowStart && current.count > 0) current.count--;
+      }
+      return outcome;
+    } finally {
+      inFlight--;
+      inProgress.delete(entry);
     }
-    if (outcome.kind === "key") {
-      const current = exchangesByIp.get(clientIp);
-      if (current && current.windowStart === windowStart && current.count > 0) current.count--;
-    }
-    return outcome;
-  } finally {
-    inFlight--;
-  }
+  })();
+  inProgress.set(entry, exchange);
+  return exchange;
 }
 
 function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -293,7 +303,11 @@ async function exchangeUpstream(
     return { kind: "key", apiKey: body.api_key };
   }
 
-  const detail = scrubForLog(detailOf(parsed, response.status)) ?? `HTTP ${response.status}`;
+  const rawDetail = detailOf(parsed, response.status);
+  const filteredDetail = rawDetail.split(serviceToken).join("[redacted]").split(accessToken).join("[redacted]")
+    .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, "[redacted]");
+  const detail = filteredDetail.slice(0, 1024);
+  const loggedDetail = scrubForLog(filteredDetail) ?? `HTTP ${response.status}`;
   if (response.status === 401 && detail === "Unknown client") {
     // "Unknown client": AssemblyAI refused this deployment's service token, which sign-in can't fix. Log its claims, never the token.
     const { iss, aud, project_id, environment } = claimsOf(serviceToken);
@@ -307,13 +321,13 @@ async function exchangeUpstream(
     return { kind: "unavailable", detail: "AssemblyAI did not accept this server; try again later" };
   }
   if (response.status === 401) {
-    log({ event: "oauth_exchange_rejected", level: "warn", tokenHash: tokenId, status: 401, detail });
+    log({ event: "oauth_exchange_rejected", level: "warn", tokenHash: tokenId, status: 401, detail: loggedDetail });
     return { kind: "rejected", detail };
   }
   if (response.status === 403) {
-    log({ event: "oauth_exchange_rejected", level: "warn", tokenHash: tokenId, status: 403, detail });
+    log({ event: "oauth_exchange_rejected", level: "warn", tokenHash: tokenId, status: 403, detail: loggedDetail });
     // Only a missing-scope 403 is fixed by a new consent; other AssemblyAI 403s need a fresh sign-in, which a 401 starts.
-    return /scope/i.test(detail)
+    return /scope/i.test(filteredDetail.replace(/https?:\/\/\S+/gi, ""))
       ? { kind: "insufficient_scope", detail }
       : { kind: "rejected", detail };
   }
@@ -322,7 +336,7 @@ async function exchangeUpstream(
     level: "error",
     reason: "upstream",
     status: response.status,
-    detail,
+    detail: loggedDetail,
   });
   return { kind: "unavailable", detail: "AssemblyAI could not issue an API key; try again" };
 }
@@ -349,6 +363,11 @@ function clientIpOf(req: Request): string {
   return forwarded || req.headers.get("x-real-ip")?.trim() || "unknown";
 }
 
+function hasMalformedBearer(req: Request): boolean {
+  const auth = req.headers.get("Authorization")?.trim() ?? "";
+  return /^bearer\b/i.test(auth) && !/^bearer\s+\S+$/i.test(auth);
+}
+
 function bearerOf(req: Request): string | undefined {
   const match = /^bearer\s+(\S+)\s*$/i.exec(req.headers.get("Authorization")?.trim() ?? "");
   return match?.[1];
@@ -373,6 +392,9 @@ export function withOAuthExchange(
   deps: ExchangeDeps = defaultDeps
 ): (req: Request) => Promise<Response> {
   return async (req) => {
+    if (hasMalformedBearer(req)) {
+      return challenge(req, 401, "invalid_token", "Malformed Authorization Bearer header.");
+    }
     const bearer = bearerOf(req);
     if (!bearer) return handler(req);
     if (!looksLikeAccessToken(bearer)) {

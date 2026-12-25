@@ -13,8 +13,10 @@
  *   2. a batch with a valid key is unaffected: every call still makes its
  *      own outbound request and gets its own distinct, correct result
  *   3. a 404 on one call (not a rejected key) never poisons the others
+ *   7. a 401 from one service never short-circuits calls to another service
  */
-import { AssemblyAIError, requestWithRetry, withRequestKeyProbes } from "./assemblyai";
+import { AssemblyAIError, getTranscript, requestWithRetry, withRequestKeyProbes } from "./assemblyai";
+import { summarizeViaLlmGateway } from "./llm-gateway";
 import { withRequestClock } from "./deadline";
 
 import { POST } from "../app/mcp/[[...path]]/route";
@@ -242,6 +244,36 @@ async function run() {
         assert("6. an expired request budget prevents a sibling fetch", outcome instanceof AssemblyAIError && outcome.status === 504 && calls === 1);
       }))(undefined);
     } finally { Date.now = realNow; }
+  }
+
+  for (const gatewayStatus of [401, 200]) {
+    const urls: string[] = [];
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      urls.push(String(url));
+      if (String(url).includes("llm-gateway")) {
+        return gatewayStatus === 401
+          ? Response.json({ error: "Invalid API key" }, { status: 401 })
+          : Response.json({ choices: [{ message: { content: "summary" } }] });
+      }
+      return gatewayStatus === 401
+        ? Response.json({ id: "abc", status: "completed", text: "hello" })
+        : Response.json({ error: "Invalid API key" }, { status: 401 });
+    }) as typeof fetch;
+    await withRequestClock(withRequestKeyProbes(async () => {
+      await summarizeViaLlmGateway("shared-key", { transcript_id: "abc", prompt: "Summarize" }).catch(e => e);
+      const first = await getTranscript("shared-key", "abc").catch(e => e);
+      const second = await getTranscript("shared-key", "abc").catch(e => e);
+      const transcriptCalls = urls.filter(u => !u.includes("llm-gateway")).length;
+      if (gatewayStatus === 401) {
+        assert("7. an LLM Gateway 401 does not stop get_transcript for the same key",
+          transcriptCalls === 2 && first?.text === "hello" && second?.text === "hello",
+          `urls=${JSON.stringify(urls)} first=${first?.message ?? JSON.stringify(first)}`);
+      } else {
+        assert("7. a transcript API 401 after an LLM Gateway 200 still short-circuits transcript siblings",
+          transcriptCalls === 1 && first?.status === 401 && second?.status === 401,
+          `urls=${JSON.stringify(urls)}`);
+      }
+    }))(undefined);
   }
 
   globalThis.fetch = originalFetch;
