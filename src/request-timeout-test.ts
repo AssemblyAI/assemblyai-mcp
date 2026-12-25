@@ -504,6 +504,25 @@ async function run() {
           limitedRes.status === 429 && limitedRes.headers.get("Retry-After") === "30",
           `status=${limitedRes.status} Retry-After=${String(limitedRes.headers.get("Retry-After"))}`
         );
+
+        for (const badUrl of ["   ", "javascript:alert(1)", "file:///etc/passwd"]) {
+          globalThis.fetch = (async () =>
+            new Response(JSON.stringify({ upload_url: badUrl }), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            })) as typeof fetch;
+          let urlErr: unknown;
+          try {
+            await uploadFile("test-key", new Uint8Array([1]).buffer);
+          } catch (e) {
+            urlErr = e;
+          }
+          assert(
+            `16. uploadFile rejects invalid upload_url (${JSON.stringify(badUrl)}) with 502`,
+            urlErr instanceof AssemblyAIError && urlErr.status === 502,
+            String(urlErr)
+          );
+        }
       } finally {
         globalThis.fetch = oldFetch;
       }
