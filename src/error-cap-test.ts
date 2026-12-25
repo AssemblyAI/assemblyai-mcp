@@ -9,7 +9,7 @@
  *   4. createSpeech keeps the `HTTP <status>: <first 500 chars>` format on a huge body
  */
 import { MAX_ERROR_BODY_BYTES, readErrorText, requestWithRetry } from "./assemblyai";
-import { createSpeech } from "./tts";
+import { createSpeech, TtsError } from "./tts";
 
 let passed = 0;
 let failed = 0;
@@ -102,7 +102,7 @@ async function run() {
     void b2.cancel().catch(() => {});
   }
 
-  {
+  for (const operation of ["uploadFile", "createSpeech"] as const) {
     const { AssemblyAIError, uploadFile } = await import("./assemblyai");
     const body = new ReadableStream<Uint8Array>({
       pull() { throw new Error("interrupted"); },
@@ -112,14 +112,23 @@ async function run() {
       cancelled = true;
       return new Promise<void>(() => {});
     };
-    globalThis.fetch = async () => new Response(body, { status: 401 });
+    const status = operation === "uploadFile" ? 401 : 429;
+    let calls = 0;
+    globalThis.fetch = async () => {
+      calls++;
+      return new Response(body, { status, headers: { "Retry-After": "12" } });
+    };
+    const request = operation === "uploadFile"
+      ? uploadFile("test-key", new ArrayBuffer(1))
+      : createSpeech("test-key", { text: "hi", format: "mp3" });
     const outcome = await Promise.race([
-      uploadFile("test-key", new ArrayBuffer(1)).catch((err: unknown) => err),
+      request.catch((err: unknown) => err),
       new Promise<string>((resolve) => setTimeout(() => resolve("HUNG"), 500)),
     ]);
     assert(
-      "uploadFile preserves 401 without waiting on failed body cancellation",
-      cancelled && outcome instanceof AssemblyAIError && outcome.status === 401,
+      `${operation} preserves ${status} without waiting on failed body cancellation`,
+      cancelled && calls === 1 && outcome instanceof AssemblyAIError && outcome.status === status &&
+        (operation === "uploadFile" || (outcome instanceof TtsError && outcome.retryAfterSeconds === 12)),
       String(outcome)
     );
   }
