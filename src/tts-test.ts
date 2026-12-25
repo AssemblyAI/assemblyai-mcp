@@ -1252,7 +1252,10 @@ async function run() {
     const html200 = await speak(client, { text: "Hello.", delivery: "inline" });
     assert(
       "24. inline 200 text/html is rejected instead of attached as MP3 audio",
-      html200.isError === true && textOf(html200).includes("may have been billed"),
+      html200.isError === true && calls.length === 1 &&
+        textOf(html200).includes("may have been billed") &&
+        textOf(html200).includes("Do not retry the same text") &&
+        !textOf(html200).includes("Call again once"),
       textOf(html200)
     );
     resetMock([json(200, { token: "   " })]);
