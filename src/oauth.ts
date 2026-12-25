@@ -334,7 +334,8 @@ async function exchangeUpstream(
   if (response.status === 403) {
     log({ event: "oauth_exchange_rejected", level: "warn", tokenHash: tokenId, status: 403, detail: loggedDetail });
     // Only a missing-scope 403 is fixed by a new consent; other AssemblyAI 403s need a fresh sign-in, which a 401 starts.
-    return /scope/i.test(filteredDetail.replace(/https?:\/\/\S+/gi, ""))
+    const explicitScopeError = (parsed as { error?: unknown } | null)?.error === "insufficient_scope";
+    return explicitScopeError || /scope/i.test(filteredDetail.replace(/https?:\/\/\S+/gi, ""))
       ? { kind: "insufficient_scope", detail }
       : { kind: "rejected", detail };
   }

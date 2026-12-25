@@ -985,6 +985,19 @@ async function run() {
     );
   }
 
+  for (const field of ["message", "error_description"]) {
+    clearExchangeCache();
+    const { deps } = stub([Response.json({ error: "insufficient_scope", [field]: "Consent required" }, { status: 403 })]);
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const res = await handler(mcpRequest(accessToken(undefined, field)));
+    const challenge = res.headers.get("WWW-Authenticate") ?? "";
+    assert(
+      `#317 explicit insufficient_scope survives a generic ${field}`,
+      res.status === 403 && challenge.includes('error="insufficient_scope"') && challenge.includes("Consent required"),
+      challenge
+    );
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 }
