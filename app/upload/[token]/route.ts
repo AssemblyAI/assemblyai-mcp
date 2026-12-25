@@ -96,7 +96,9 @@ function uploadError(err: unknown): Response {
   if (status === 429 && err instanceof AssemblyAIError && err.retryAfterSeconds !== undefined) {
     headers["Retry-After"] = String(err.retryAfterSeconds);
   }
-  return Response.json({ error: (err as Error).message }, { status, headers });
+  const { message } = err as Error;
+  const error = err instanceof AssemblyAIError && err.detail ? `${message} (${err.detail})` : message;
+  return Response.json({ error }, { status, headers });
 }
 
 export { handle as POST, handle as PUT };

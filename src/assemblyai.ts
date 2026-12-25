@@ -25,9 +25,11 @@ const DEFAULT_REDACT_PII_POLICIES = [
 export class AssemblyAIError extends Error {
   status: number;
   transcriptId: string | undefined;
-  /** LLM Gateway reasons can echo caller input, so they stay out of `message`, which is logged. */
+  /** Upstream error details can echo caller input, so they stay out of `message`, which is logged. */
   detail: string | undefined;
   retryAfterSeconds: number | undefined;
+  /** Set when the upstream error body has no recognized field. It can echo caller input, so never log it. */
+  unrecognizedBody: string | undefined;
 
   constructor(message: string, status: number, transcriptId?: string, detail?: string, retryAfterSeconds?: number) {
     super(message);
@@ -592,9 +594,24 @@ function errorFromText(status: number, text: string, retryAfterSeconds?: number)
         `HTTP ${status}: ${message}`, status, undefined, reasons.join("; ") || undefined, retryAfterSeconds
       );
     }
+    const detail = body !== null && typeof body === "object" ? fallbackDetail(body) : text.slice(0, 500);
+    return unrecognizedBodyError(status, text, detail, retryAfterSeconds);
   } catch {
   }
+  // A JSON body cut off at MAX_ERROR_BODY_BYTES does not parse but can still echo user input.
+  const cutOff = Buffer.byteLength(text) >= MAX_ERROR_BODY_BYTES;
+  if ((cutOff ? /^\s*["{[\d-]/ : /^\s*(?:"|\{\s*"|\[\s*["{[])/).test(text)) {
+    return unrecognizedBodyError(status, text, text.slice(0, 500), retryAfterSeconds);
+  }
   return new AssemblyAIError(`HTTP ${status}: ${text.slice(0, 500)}`, status, undefined, undefined, retryAfterSeconds);
+}
+
+function unrecognizedBodyError(
+  status: number, text: string, detail: string | undefined, retryAfterSeconds?: number
+): AssemblyAIError {
+  const error = new AssemblyAIError(`HTTP ${status}: API error`, status, undefined, detail, retryAfterSeconds);
+  error.unrecognizedBody = text.slice(0, 500);
+  return error;
 }
 
 function sleep(ms: number): Promise<void> {
