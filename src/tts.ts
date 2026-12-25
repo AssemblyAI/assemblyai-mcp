@@ -43,9 +43,18 @@ export const KNOWN_VOICES: Readonly<Record<string, SpeechLanguage>> = {
   "aai-lilla": "english", "aai-montgomery": "english", "aai-nancy": "english", "aai-percival": "english",
   "aai-peter": "english", "aai-sara": "english", "aai-selena": "english", "aai-steven": "english",
   "aai-titus": "english", "aai-troy": "english", "aai-yasmin": "english",
+  "aai-arvid": "english", "aai-brayden": "english", "aai-darla": "english", "aai-gregorio": "english",
+  "aai-hipolito": "english", "aai-hoyt": "english", "aai-irwin": "english", "aai-kendra": "english",
+  "aai-lawanda": "english", "aai-wallace": "english",
   "aai-antonioluis": "spanish", "aai-constanza": "spanish", "aai-malvina": "spanish", "aai-oriol": "spanish",
-  "aai-gunther": "german", "aai-jorg": "german", "aai-magdalena": "german",
-  "aai-giada": "italian", "aai-donatien": "french", "aai-benicio": "portuguese", "aai-nelson": "portuguese",
+  "aai-joseadrian": "spanish",
+  "aai-gunther": "german", "aai-jorg": "german", "aai-magdalena": "german", "aai-horstpeter": "german",
+  "aai-giada": "italian", "aai-donatien": "french", "aai-leonce": "french", "aai-benicio": "portuguese", "aai-nelson": "portuguese",
+  "aai-marlize": "afrikaans", "aai-yasser": "arabic", "aai-heitung": "cantonese", "aai-javierfernando": "catalan",
+  "aai-hongbin": "chinese", "aai-orla": "danish", "aai-corne": "dutch", "aai-soile": "finnish",
+  "aai-oz": "hebrew", "aai-shubham": "hindi", "aai-kanon": "japanese", "aai-hyerim": "korean",
+  "aai-espen": "norwegian", "aai-ina": "romanian", "aai-kliment": "russian", "aai-mauritz": "swedish",
+  "aai-egemen": "turkish", "aai-dua": "urdu", "aai-tuan": "vietnamese",
 };
 type SpeechFormat = "mp3" | "wav";
 
