@@ -3490,6 +3490,36 @@ async function run() {
       !!result.content?.[0]?.text?.includes("speaker_labels: true"));
   });
 
+  // #323 submit_transcript rejects dependent options without their required parent flags
+  {
+    await withClientServer(async (client) => {
+      for (const [label, args] of [
+        ["redact_pii_audio_quality without redact_pii_audio", { audio_url: "https://example.com/a.mp3", redact_pii: true, redact_pii_audio_quality: "wav" }],
+        ["content_safety_confidence without content_safety", { audio_url: "https://example.com/a.mp3", content_safety_confidence: 80 }],
+        ["language_detection_options without language_detection", { audio_url: "https://example.com/a.mp3", language_detection_options: { expected_languages: ["en", "es"] } }],
+        ["webhook_auth_header_name without webhook_url", { audio_url: "https://example.com/a.mp3", webhook_auth_header_name: "X-Sig", webhook_auth_header_value: "secret" }],
+        ["webhook_auth_header_name without webhook_auth_header_value", { audio_url: "https://example.com/a.mp3", webhook_url: "https://example.com/hook", webhook_auth_header_name: "X-Sig" }],
+        ["webhook_auth_header_value without webhook_auth_header_name", { audio_url: "https://example.com/a.mp3", webhook_url: "https://example.com/hook", webhook_auth_header_value: "secret" }],
+      ] as const) {
+        resetMock([]);
+        const res = await callTool(client, "submit_transcript", args, "k");
+        assert(
+          `#323 rejects ${label} before calling AssemblyAI`,
+          res.isError === true && calls.length === 0,
+          `isError=${res.isError} calls=${calls.length} text=${res.content?.[0]?.text ?? ""}`
+        );
+      }
+      resetMock([jsonResponse(200, { id: "txn-valid-hook", status: "queued" })]);
+      const ok = await callTool(client, "submit_transcript", {
+        audio_url: "https://example.com/a.mp3",
+        webhook_url: "https://example.com/hook",
+        webhook_auth_header_name: "X-Sig",
+        webhook_auth_header_value: "secret",
+      }, "k");
+      assert("#323 accepts properly paired webhook auth headers", ok.isError !== true && calls.length === 1);
+    });
+  }
+
   // 65. a blank custom_prompt falls back to the style prompt instead of an empty instruction
   for (const blank of ["", "   "]) {
     await withClientServer(async (client) => {
