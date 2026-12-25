@@ -319,8 +319,8 @@ async function errorMessage(response: Response): Promise<string> {
   try {
     const body = JSON.parse(text);
     for (const key of ["error", "message", "detail"] as const) {
-      if (body && typeof body === "object" && typeof body[key] === "string") {
-        return `HTTP ${response.status}: ${body[key]}`;
+      if (body && typeof body === "object" && typeof body[key] === "string" && body[key].trim().length > 0) {
+        return `HTTP ${response.status}: ${body[key].trim().slice(0, 500)}`;
       }
     }
   } catch {
