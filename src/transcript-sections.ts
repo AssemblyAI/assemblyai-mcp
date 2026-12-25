@@ -308,7 +308,7 @@ export function renderRedactedAudio(url: string): string[] {
 export function renderWarnings(warnings: Array<string | { message?: string }>): string[] {
   const lines = ["", "--- warnings (processing notes from AssemblyAI) ---"];
   for (const w of warnings) {
-    const text = typeof w === "string" ? w : (w?.message ?? String(w));
+    const text = typeof w === "string" ? w : typeof w?.message === "string" ? w.message : "";
     if (text) lines.push(`- ${text}`);
   }
   return lines;

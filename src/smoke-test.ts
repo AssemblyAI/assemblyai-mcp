@@ -11,7 +11,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { registerTools } from "./server";
 import { log, logError, MAX_LOG_FIELD_CHARS, MAX_LOG_STACK_CHARS } from "./log";
 import { MAX_BODY_BYTES, MAX_JSON_DEPTH, withJsonBodyCheck } from "./json-body";
-import { renderSuSummary } from "./transcript-sections";
+import { renderSuSummary, renderWarnings } from "./transcript-sections";
 
 interface FetchCall {
   url: string;
@@ -4019,6 +4019,27 @@ async function run() {
         pastText
       );
     });
+  }
+
+  // renderWarnings skips null, undefined, and objects without a string message
+  {
+    const lines = renderWarnings([
+      null as unknown as string,
+      undefined as unknown as string,
+      { code: "x" } as unknown as { message?: string },
+      "valid warning",
+      { message: "object warning" },
+    ]);
+    assert(
+      "renderWarnings omits null, undefined, and messageless objects",
+      JSON.stringify(lines) === JSON.stringify([
+        "",
+        "--- warnings (processing notes from AssemblyAI) ---",
+        "- valid warning",
+        "- object warning",
+      ]),
+      JSON.stringify(lines)
+    );
   }
 
   globalThis.fetch = originalFetch;
