@@ -9,6 +9,7 @@
  *   4. createSpeech keeps the `HTTP <status>: <first 500 chars>` format on a huge body
  */
 import { AssemblyAIError, MAX_ERROR_BODY_BYTES, readErrorText, requestWithRetry } from "./assemblyai";
+import { handleToolError } from "./tool-errors";
 import { createSpeech } from "./tts";
 
 let passed = 0;
@@ -116,6 +117,9 @@ async function run() {
     [{ error: { unknown: "x".repeat(600) } }, JSON.stringify({ unknown: "x".repeat(600) }).slice(0, 500)],
     [{ error: {}, message: "useful message" }, "useful message"],
     [{ error: { custom: "invalid", input: "private", api_key: "secret" } }, '{"custom":"invalid"}'],
+    [{ error: true }, undefined, "true"],
+    [{ message: 123 }, undefined, "123"],
+    [{ detail: 456 }, undefined, "456"],
     [{ error: "plain string" }, undefined, "plain string"],
     [{ detail: [{ loc: ["body", "speech_models", 0], msg: "Invalid model" }] }, "body.speech_models.0: Invalid model"],
     [{ error: { code: "bad_request", message: "Invalid audio_url scheme" } }, "Invalid audio_url scheme"],
@@ -135,6 +139,18 @@ async function run() {
         err instanceof AssemblyAIError && err.message === `HTTP 422: ${message}` && err.detail === expected &&
           (!expected || (!err.message.includes(expected) && !err.stack?.includes(expected))) &&
           err.status === 422 && err.retryAfterSeconds === 12, String(err));
+      if (expected === "body.audio_url: required") {
+        try {
+          handleToolError(err, {
+            tool: "submit_transcript", apiKey: "test-key", start: Date.now(), errorEvent: "submit_error",
+          });
+        } catch (callerError) {
+          assert("caller receives validation detail and the original retry delay",
+            callerError instanceof AssemblyAIError && callerError.status === 422 &&
+              callerError.message === `HTTP 422: ${message} (${expected})` && callerError.retryAfterSeconds === 12,
+            String(callerError));
+        }
+      }
     }
   }
 
