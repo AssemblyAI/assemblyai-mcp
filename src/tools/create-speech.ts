@@ -56,7 +56,30 @@ function knownVoiceLanguage(voiceId: string): SpeechLanguage | undefined {
 
 /** SSML is not supported: the tags would be spoken, and billed. */
 function looksLikeSsml(text: string): boolean {
-  return /^\s*(?:<\?xml\s+[^?]*\?>\s*)?<speak[\s>/]/i.test(text);
+  let i = 0;
+  while (i < text.length) {
+    while (i < text.length && /\s/.test(text[i]!)) i++;
+    if (text.startsWith("<?xml", i) && /\s/.test(text[i + 5] ?? "")) {
+      const end = text.indexOf("?>", i + 6);
+      if (end === -1) return false;
+      i = end + 2;
+      continue;
+    }
+    if (text.startsWith("<!--", i)) {
+      const end = text.indexOf("-->", i + 4);
+      if (end === -1) return false;
+      i = end + 3;
+      continue;
+    }
+    if (text.slice(i, i + 9).toLowerCase() === "<!doctype") {
+      const end = text.indexOf(">", i + 9);
+      if (end === -1) return false;
+      i = end + 1;
+      continue;
+    }
+    break;
+  }
+  return /^<speak[\s>/]/i.test(text.slice(i));
 }
 
 /** The API counts Unicode code points, not UTF-16 units. */
