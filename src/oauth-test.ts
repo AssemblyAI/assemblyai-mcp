@@ -1127,6 +1127,25 @@ async function run() {
     );
   }
 
+  // URL-encoded serviceToken echoed in upstream errors must be redacted
+  {
+    clearExchangeCache();
+    const svc = ["svc", "part/one=two"].join("+");
+    const encoded = encodeURIComponent(svc);
+    const { deps } = stub([Response.json({ detail: `Rejected ${encoded}` }, { status: 401 })], {
+      serviceToken: async () => svc,
+    });
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const res = await handler(mcpRequest(accessToken(Date.now() + 3_600_000, "urlenc-svc")));
+    const body = (await res.json()) as { error_description?: string };
+    const challenge = res.headers.get("WWW-Authenticate") ?? "";
+    assert(
+      "URL-encoded serviceToken is redacted from OAuth error detail and challenge",
+      res.status === 401 && !(body.error_description ?? "").includes(encoded) && !challenge.includes(encoded),
+      `${body.error_description} | ${challenge}`
+    );
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 }

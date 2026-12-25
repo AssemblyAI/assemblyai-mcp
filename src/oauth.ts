@@ -331,7 +331,12 @@ async function exchangeUpstream(
   }
 
   const rawDetail = detailOf(parsed, response.status);
-  const scrubbedService = serviceToken ? rawDetail.split(serviceToken).join("[redacted]") : rawDetail;
+  const encodedServiceToken = serviceToken ? encodeURIComponent(serviceToken) : "";
+  const scrubbedRaw = serviceToken ? rawDetail.split(serviceToken).join("[redacted]") : rawDetail;
+  const scrubbedService =
+    encodedServiceToken && encodedServiceToken !== serviceToken
+      ? scrubbedRaw.split(encodedServiceToken).join("[redacted]")
+      : scrubbedRaw;
   const filteredDetail = (accessToken ? scrubbedService.split(accessToken).join("[redacted]") : scrubbedService)
     .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, "[redacted]");
   const detail = filteredDetail.slice(0, 1024);
