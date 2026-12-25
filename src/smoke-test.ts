@@ -3543,6 +3543,19 @@ async function run() {
     );
   });
 
+  for (const include_words of [true, false]) {
+    await withClientServer(async (client) => {
+      resetMock([jsonResponse(200, {
+        id: "txn-word-only", status: "completed", text: null,
+        words: [{ text: "Hello", start: 0, end: 100, confidence: 1 }],
+      })]);
+      const result = await callTool(client, "get_transcript", { transcript_id: "txn-word-only", include_words }, "k");
+      assert("word evidence prevents a no-speech claim with include_words=" + include_words,
+        !result.isError && !result.content?.[0]?.text?.includes("No speech was transcribed") &&
+        Array.isArray(result.structuredContent?.words) === include_words);
+    });
+  }
+
   for (const emptyError of ["", null] as const) {
     await withClientServer(async (client) => {
       resetMock([
