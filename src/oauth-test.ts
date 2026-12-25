@@ -1094,6 +1094,27 @@ async function run() {
     );
   }
 
+  for (const [error, field, status] of [
+    ["missing_scope", "error_description", 403],
+    ["invalid_scope", "message", 403],
+    ["Missing required scope: aai:api", "message", 403],
+    ["https://example.com/scope", "error_description", 401],
+    [null, "message", 401],
+  ] as const) {
+    clearExchangeCache();
+    const { deps } = stub([Response.json({ error, [field]: "Consent required" }, { status: 403 })]);
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const res = await handler(mcpRequest(accessToken(undefined, "scope-fallback")));
+    const challenge = res.headers.get("WWW-Authenticate") ?? "";
+    const expected = status === 403 ? "insufficient_scope" : "invalid_token";
+    assert(
+      `#317 classify ${error} alongside a generic ${field}`,
+      res.status === status && challenge.includes(`error="${expected}"`) &&
+        challenge.includes('error_description="Consent required"') && challenge.includes('scope="') === (status === 403),
+      `${res.status} ${challenge}`
+    );
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 }
