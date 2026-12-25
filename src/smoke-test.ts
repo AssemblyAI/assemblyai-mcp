@@ -3402,6 +3402,168 @@ async function run() {
     });
   }
 
+  // #295. A completed transcript can carry an API error (speech_threshold);
+  // text-only clients must see it. Empty completed transcripts without error
+  // stay a bare status line (#251).
+  const thresholdError =
+    "Audio speech threshold 0.12 is below the requested speech threshold value 0.5";
+  await withClientServer(async (client) => {
+    resetMock([
+      jsonResponse(200, {
+        id: "txn-threshold",
+        status: "completed",
+        text: null,
+        error: thresholdError,
+        audio_duration: 42,
+      }),
+    ]);
+    const result = await callTool(client, "get_transcript", { transcript_id: "txn-threshold" }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "#295 completed transcript with error renders error in text",
+      result.isError !== true &&
+        text ===
+          `status=completed transcript_id=txn-threshold audio_duration=42s error="${thresholdError}"`,
+      `payload: ${text}`
+    );
+    assert(
+      "#295 completed transcript with error keeps structuredContent.error",
+      result.structuredContent?.status === "completed" &&
+        result.structuredContent?.error === thresholdError &&
+        result.structuredContent?.text === null,
+      JSON.stringify(result.structuredContent)
+    );
+    assert(
+      "#295 completed transcript with error does not invent a text section",
+      !text.includes("--- text ---"),
+      `payload: ${text}`
+    );
+  });
+
+  await withClientServer(async (client) => {
+    resetMock([
+      jsonResponse(200, {
+        id: "txn-ok",
+        status: "completed",
+        text: "hello world",
+        audio_duration: 5,
+      }),
+    ]);
+    const result = await callTool(client, "get_transcript", { transcript_id: "txn-ok" }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "#295 completed transcript without error omits error from text",
+      result.isError !== true &&
+        text === "status=completed transcript_id=txn-ok audio_duration=5s\n\n--- text ---\nhello world" &&
+        !("error" in (result.structuredContent ?? {})),
+      `payload: ${text}`
+    );
+  });
+
+  await withClientServer(async (client) => {
+    resetMock([
+      jsonResponse(200, {
+        id: "txn-empty",
+        status: "completed",
+        text: null,
+        audio_duration: 12,
+      }),
+    ]);
+    const result = await callTool(client, "get_transcript", { transcript_id: "txn-empty" }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "#295 empty completed transcript without error stays a status line",
+      result.isError !== true &&
+        text === "status=completed transcript_id=txn-empty audio_duration=12s" &&
+        result.structuredContent?.text === null &&
+        !("error" in (result.structuredContent ?? {})),
+      `payload: ${text}`
+    );
+  });
+
+  for (const emptyError of ["", null] as const) {
+    await withClientServer(async (client) => {
+      resetMock([
+        jsonResponse(200, {
+          id: "txn-empty-error",
+          status: "completed",
+          text: null,
+          error: emptyError,
+          audio_duration: 8,
+        }),
+      ]);
+      const result = await callTool(client, "get_transcript", { transcript_id: "txn-empty-error" }, "k");
+      const text = result.content?.[0]?.text ?? "";
+      assert(
+        `#295 completed transcript with error=${JSON.stringify(emptyError)} omits error from text`,
+        result.isError !== true &&
+          text === "status=completed transcript_id=txn-empty-error audio_duration=8s" &&
+          !text.includes("error="),
+        `payload: ${text}`
+      );
+      assert(
+        `#295 completed transcript with error=${JSON.stringify(emptyError)} keeps structuredContent`,
+        emptyError === null
+          ? result.structuredContent?.error === null
+          : result.structuredContent?.error === "",
+        JSON.stringify(result.structuredContent)
+      );
+    });
+  }
+
+  await withClientServer(async (client) => {
+    resetMock([
+      jsonResponse(200, {
+        id: "txn-threshold-error",
+        status: "error",
+        text: null,
+        error: thresholdError,
+      }),
+    ]);
+    const result = await callTool(client, "get_transcript", { transcript_id: "txn-threshold-error" }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "#295 status=error still renders quoted error",
+      result.isError !== true &&
+        text === `status=error transcript_id=txn-threshold-error error="${thresholdError}"` &&
+        result.structuredContent?.error === thresholdError,
+      `payload: ${text}`
+    );
+  });
+
+  await withClientServer(async (client) => {
+    resetMock([jsonResponse(200, { id: "txn-error-blank", status: "error" })]);
+    const result = await callTool(client, "get_transcript", { transcript_id: "txn-error-blank" }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "#295 status=error without error still renders error=\"\"",
+      result.isError !== true && text === 'status=error transcript_id=txn-error-blank error=""',
+      `payload: ${text}`
+    );
+  });
+
+  await withClientServer(async (client) => {
+    resetMock([
+      jsonResponse(200, {
+        id: "txn-threshold-text",
+        status: "completed",
+        text: " leftover speech",
+        error: thresholdError,
+        audio_duration: 42,
+      }),
+    ]);
+    const result = await callTool(client, "get_transcript", { transcript_id: "txn-threshold-text" }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "#295 completed transcript with text and error renders both",
+      result.isError !== true &&
+        text.includes(`error="${thresholdError}"`) &&
+        text.includes("--- text ---") &&
+        text.includes(" leftover speech"),
+      `payload: ${text}`
+    );
+  });
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);
