@@ -2,7 +2,7 @@
 
 A remote [MCP](https://modelcontextprotocol.io) server for the
 [AssemblyAI](https://www.assemblyai.com) API. It gives any MCP-capable agent
-five tools covering async speech-to-text, Speech Understanding (translation,
+five core tools covering async speech-to-text, Speech Understanding (translation,
 speaker identification, custom formatting, chaptered summarization, action
 items), and Guardrails (PII redaction, content moderation, profanity
 filtering) — served over **Streamable HTTP** and authenticated per-request,
@@ -92,8 +92,8 @@ names, grouped roughly as:
   deprecated but still accepted), `temperature`
 - **Diarization** — `speaker_labels`, `speaker_options`
 - **Guardrails** — `redact_pii` (+ `redact_pii_policies`, `redact_pii_sub`,
-  `redact_pii_audio`, `redact_pii_return_unredacted`,
-  `redact_static_entities`), `filter_profanity`, `content_safety`
+  `redact_pii_audio`, `redact_pii_audio_quality`, `redact_pii_audio_options`,
+  `redact_pii_return_unredacted`, `redact_static_entities`), `filter_profanity`, `content_safety`
   (+ `content_safety_confidence`), `speech_threshold`
 - **Speech Understanding, inline** — `speech_understanding.request.{translation,
   speaker_identification, custom_formatting, summarization, action_items}`,
@@ -113,7 +113,7 @@ for parameter semantics.
 
 Everything renders into `content[].text` as labeled sections, because
 some MCP clients surface only that to the model:
-`--- text ---` and `--- utterances ---` always; sentiment, entities,
+`--- text ---` (when present) and `--- utterances ---` (when diarized); sentiment, entities,
 translations (whole-transcript and per-utterance), speaker identification,
 custom formatting, chaptered summary, action items, content safety, topics,
 highlights, unredacted text, the redacted-audio URL, and processing
@@ -165,7 +165,7 @@ between requests — each request runs on the key it arrived with.
 
 Every setting defaults to AssemblyAI's production endpoints, so a production
 deployment needs none. A deployment that signs in against another
-AssemblyAI environment sets all four together, since that environment's
+AssemblyAI environment sets all matching URL overrides together, since that environment's
 keys only work against its own API.
 
 | Variable | Default | What it is |
