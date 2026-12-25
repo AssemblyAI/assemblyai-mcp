@@ -280,6 +280,21 @@ try {
     );
     assert.equal(attempts, 1);
   });
+
+  await test("invalid Authorization header characters fail fast with 401 without retrying", async () => {
+    let calls = 0;
+    globalThis.fetch = (async (input, init) => {
+      calls++;
+      return originalFetch(input, init);
+    }) as typeof fetch;
+    const t0 = Date.now();
+    await assert.rejects(
+      () => requestWithRetry("bad\r\nkey", "GET", "/v2/transcript/txn-retry", undefined, 3, baseUrl, 5000),
+      (err: unknown) => err instanceof AssemblyAIError && err.status === 401 && !/gone through/i.test(err.message),
+    );
+    assert.equal(calls, 0);
+    assert(Date.now() - t0 < 500, "should not wait for retry backoff");
+  });
 } finally {
   globalThis.fetch = originalFetch;
   server.closeAllConnections();

@@ -254,6 +254,9 @@ export async function uploadFile(
   data: ArrayBuffer,
   timeoutMs: number = UPLOAD_TIMEOUT_MS
 ): Promise<{ upload_url: string }> {
+  if (!/^[\x20-\x7e]+$/.test(apiKey)) {
+    throw new AssemblyAIError("AssemblyAI rejected the API key (401).", 401);
+  }
   if (!(timeoutMs >= MIN_ATTEMPT_MS)) {
     throw new AssemblyAIError(
       "Not enough time left in this request to upload the file to AssemblyAI. Try again.",
@@ -325,6 +328,9 @@ async function attemptRequest<T>(
   timeoutMs: number = remainingMs() - RETURN_RESERVE_MS,
   onStatus?: (status: number) => void
 ): Promise<T> {
+  if (!/^[\x20-\x7e]+$/.test(apiKey)) {
+    throw new AssemblyAIError("AssemblyAI rejected the API key (401).", 401);
+  }
   if (!(timeoutMs >= MIN_ATTEMPT_MS)) {
     throw new AssemblyAIError(
       "Not enough time left in this request to call AssemblyAI, so nothing was sent. Call the tool again.",
