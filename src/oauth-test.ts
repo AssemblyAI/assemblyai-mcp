@@ -278,11 +278,14 @@ async function run() {
     const long = await withOAuthExchange(recorder().handler, longDeps)(mcpRequest(accessToken(undefined, "long")));
     assert("7b. scope detection precedes the client detail limit", long.status === 403 &&
       (await long.json()).error_description.length === 1024);
+    const key = "0123456789abcdef".repeat(2);
+    const boundaryDetail = "https://example.org/".padEnd(1007, "x") + " " + key;
     const scopeDetail = "missing_required_aai_api_scope";
     const urlDetail = "Re-authorize at https://www.assemblyai.com/app/connections";
     const { deps } = stub([
       Response.json({ detail: scopeDetail }, { status: 403 }),
       Response.json({ detail: urlDetail }, { status: 401 }),
+      Response.json({ detail: boundaryDetail }, { status: 401 }),
     ]);
     const { handler } = recorder();
     const wrapped = withOAuthExchange(handler, deps);
@@ -294,12 +297,17 @@ async function run() {
     try {
       scopeRes = await wrapped(mcpRequest(accessToken(undefined, "scope24")));
       urlRes = await wrapped(mcpRequest(accessToken(undefined, "url401")));
+      await wrapped(mcpRequest(accessToken(undefined, "boundary401")));
     } finally {
       console.log = originalLog;
     }
     const scopeBody = (await scopeRes.json()) as { error_description?: string };
     const urlBody = (await urlRes.json()) as { error_description?: string };
     const joinedLogs = lines.join("\n");
+    assert(
+      "7b. log redaction sees the complete key across the client description cutoff",
+      joinedLogs.includes("[url] [redacted]") && !joinedLogs.includes(key.slice(0, 16))
+    );
     assert(
       "7b. a 24+ char scope refusal stays 403 insufficient_scope with unscrubbed error_description",
       scopeRes.status === 403 &&

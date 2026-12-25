@@ -307,7 +307,7 @@ async function exchangeUpstream(
   const filteredDetail = rawDetail.split(serviceToken).join("[redacted]").split(accessToken).join("[redacted]")
     .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, "[redacted]");
   const detail = filteredDetail.slice(0, 1024);
-  const loggedDetail = scrubForLog(detail) ?? `HTTP ${response.status}`;
+  const loggedDetail = scrubForLog(filteredDetail) ?? `HTTP ${response.status}`;
   if (response.status === 401 && detail === "Unknown client") {
     // "Unknown client": AssemblyAI refused this deployment's service token, which sign-in can't fix. Log its claims, never the token.
     const { iss, aud, project_id, environment } = claimsOf(serviceToken);
