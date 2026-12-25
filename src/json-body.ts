@@ -141,7 +141,8 @@ export function withJsonBodyCheck(
     }
     if (bytes === undefined) return tooLarge();
     const contentType = req.headers.get("content-type") ?? "";
-    if (contentType.includes("application/json")) {
+    const json = contentType.split(";", 1)[0]?.trim().toLowerCase() === "application/json";
+    if (json && !contentType.includes(",")) {
       // req.json(), which mcp-handler reads the body with, ignores one leading UTF-8 BOM.
       const text = bytes.toString("utf8").replace(/^\uFEFF/, "");
       if (exceedsJsonDepth(text, MAX_JSON_DEPTH)) return tooDeep();
@@ -158,6 +159,14 @@ export function withJsonBodyCheck(
         return rpcError(400, -32600, "Invalid Request: a batch cannot contain duplicate request IDs.");
       }
       if (cancelsOwnRequest(body)) return selfCancelling();
+      // mcp-handler selects its JSON reader using a case-sensitive substring check.
+      if (!contentType.startsWith("application/json")) {
+        const headers = new Headers(req.headers);
+        headers.set("content-type", "application/json");
+        return handler(new Request(req, { headers }));
+      }
+    } else if (json || contentType.toLowerCase().includes("application/json")) {
+      return rpcError(415, -32000, "Unsupported Media Type: Content-Type must be application/json");
     }
     return handler(req);
   };

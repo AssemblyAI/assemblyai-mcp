@@ -78,6 +78,19 @@ async function runCase() {
   const payload = await response.text();
   const data = payload.startsWith("event:") ? payload.split("\n").find((line) => line.startsWith("data:"))?.slice(5) : payload;
   assert.ok(data, payload);
+  const spoofed = await POST(new Request("http://localhost/mcp", {
+    method: "POST",
+    headers: { ...headers, accept: "application/json, text/event-stream", "content-type": "text/plain; a=application/json" },
+    body: "not JSON",
+  }));
+  assert.equal(spoofed.status, 415);
+  const mixed = await POST(new Request("http://localhost/mcp", {
+    method: "POST",
+    headers: { ...headers, accept: "application/json, text/event-stream", "content-type": "Application/JSON; Charset=UTF-8" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 9, method: "ping" }),
+  }));
+  assert.equal(mixed.status, 200);
+  assert.match(await mixed.text(), /"id":9/);
   const initialized = JSON.parse(data);
   assert.equal(initialized.id, 1);
   assert.equal(initialized.result.protocolVersion, "2025-03-26");
