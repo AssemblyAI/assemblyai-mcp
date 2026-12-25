@@ -292,7 +292,17 @@ export async function createTtsToken(
         const status = response.status === 404 && /invalid api key/i.test(message) ? 401 : response.status;
         throw new AssemblyAIError(message, status);
       }
-      const { token } = (await response.json()) as { token?: unknown };
+      let body: unknown;
+      try {
+        body = await response.json();
+      } catch (parseErr) {
+        if (signal.aborted) throw parseErr;
+        throw new AssemblyAIError("The token service returned an invalid response.", 502);
+      }
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        throw new AssemblyAIError("The token service returned an invalid response.", 502);
+      }
+      const { token } = body as { token?: unknown };
       if (typeof token !== "string" || token.trim().length === 0) {
         throw new AssemblyAIError("The token service returned no token.", 502);
       }
