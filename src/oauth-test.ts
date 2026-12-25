@@ -1127,6 +1127,23 @@ async function run() {
     );
   }
 
+  // oversized JWT-shaped bearer tokens are rejected before decoding or upstream exchange
+  {
+    clearExchangeCache();
+    const { deps, exchanges } = stub([keyResponse("never-used")]);
+    const header = Buffer.from(JSON.stringify({ alg: "RS256" })).toString("base64url");
+    const payload = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600, pad: "a".repeat(20_000) })).toString("base64url");
+    const hugeToken = `${header}.${payload}.sig`;
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const res = await handler(mcpRequest(hugeToken));
+    const challenge = res.headers.get("WWW-Authenticate") ?? "";
+    assert(
+      "oversized JWT bearer token is rejected locally with 401 without calling upstream",
+      res.status === 401 && challenge.includes('error="invalid_token"') && exchanges.length === 0,
+      `status=${res.status} exchanges=${exchanges.length} ${challenge}`
+    );
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 }

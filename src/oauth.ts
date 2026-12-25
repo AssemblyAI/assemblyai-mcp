@@ -31,6 +31,7 @@ export const MAX_EXCHANGES_PER_IP_PER_MINUTE = 30;
 const RATE_WINDOW_MS = 60 * 1000;
 const MAX_TRACKED_IPS = 10_000;
 export const MAX_CONCURRENT_EXCHANGES = 25;
+export const MAX_ACCESS_TOKEN_CHARS = 16_384;
 const EXP_SKEW_MS = 60 * 1000;
 
 /** A JWT: three base64url segments. API keys are opaque hex with no dots. */
@@ -112,6 +113,7 @@ function headerOf(jwt: string): Record<string, unknown> {
 }
 
 export function localRejection(accessToken: string, now: number): string | undefined {
+  if (accessToken.length > MAX_ACCESS_TOKEN_CHARS) return "The access token is too large";
   const alg = headerOf(accessToken).alg;
   if (typeof alg !== "string" || alg.toLowerCase() === "none") return "The access token is not a signed JWT";
   const exp = claimsOf(accessToken).exp;
