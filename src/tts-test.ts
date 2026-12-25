@@ -1248,16 +1248,31 @@ async function run() {
   }
 
   await withClient(async (client) => {
-    resetMock([new Response("<html>Proxy Error</html>", { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } })]);
-    const html200 = await speak(client, { text: "Hello.", delivery: "inline" });
-    assert(
-      "24. inline 200 text/html is rejected instead of attached as MP3 audio",
-      html200.isError === true && calls.length === 1 &&
-        textOf(html200).includes("may have been billed") &&
-        textOf(html200).includes("Do not retry the same text") &&
-        !textOf(html200).includes("Call again once"),
-      textOf(html200)
-    );
+    for (const type of ["text/html; charset=utf-8", "application/json"]) {
+      const body = type === "application/json" ? '{"error":"proxy error"}' : "<html>Proxy Error</html>";
+      resetMock([new Response(body, { headers: { "Content-Type": type } })]);
+      const res = await speak(client, { text: "Hello.", delivery: "inline" });
+      const text = textOf(res);
+      assert(
+        `#343 inline 200 ${type} is rejected without suggesting a retry`,
+        res.isError === true && calls.length === 1 && !res.content?.some((c) => c.type === "audio") &&
+          text.includes("may have been billed") && text.includes("Do not retry the same text") &&
+          !text.includes("Call again once"),
+        text
+      );
+    }
+    for (const type of ["application/octet-stream", "audio/mpeg", null]) {
+      const bytes = new Uint8Array([1, 2, 3]);
+      resetMock([new Response(bytes, { headers: type ? { "Content-Type": type } : {} })]);
+      const res = await speak(client, { text: "Hello.", delivery: "inline" });
+      const audio = res.content?.find((c) => c.type === "audio");
+      assert(
+        `#343 inline 200 with ${type ?? "no Content-Type"} returns the original bytes`,
+        !res.isError && calls.length === 1 && audio?.mimeType === (type ?? "audio/mpeg") &&
+          audio.data === Buffer.from(bytes).toString("base64"),
+        textOf(res)
+      );
+    }
     resetMock([json(200, { token: "   " })]);
     const wsToken = await speak(client, { text: "Hello.", delivery: "file" });
     assert(
