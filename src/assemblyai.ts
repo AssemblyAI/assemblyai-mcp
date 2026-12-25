@@ -499,7 +499,10 @@ export async function requestWithRetry<T>(
     resolve(rejected);
   };
   try {
-    const result = await send(status => settle(status === 401));
+    const result = await send(status => {
+      if (status === 401) settle(true);
+      else if (status < 500) settle(false);
+    });
     settle(false);
     return result;
   } catch (error) {

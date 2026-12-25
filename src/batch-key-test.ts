@@ -276,6 +276,27 @@ async function run() {
     }))(undefined);
   }
 
+  // 8. A transient 500 on attempt 1 must not lock the probe as valid when attempt 2 returns 401
+  {
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls++;
+      if (calls === 1) return new Response("err", { status: 500 });
+      return new Response("unauthorized", { status: 401 });
+    }) as typeof fetch;
+    await withRequestClock(withRequestKeyProbes(async () => {
+      const first = getTranscript("bad-after-500", "abc").catch((e) => e);
+      await new Promise((r) => setTimeout(r, 1150));
+      const second = getTranscript("bad-after-500", "def").catch((e) => e);
+      const [e1, e2] = await Promise.all([first, second]);
+      assert(
+        "8. 401 on retry after 500 still short-circuits subsequent sibling calls",
+        calls === 2 && e1 instanceof AssemblyAIError && e1.status === 401 && e2 instanceof AssemblyAIError && e2.status === 401,
+        `calls=${calls} e1=${String((e1 as AssemblyAIError)?.status)} e2=${String((e2 as AssemblyAIError)?.status)}`
+      );
+    }))(undefined);
+  }
+
   globalThis.fetch = originalFetch;
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
