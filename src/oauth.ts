@@ -227,6 +227,9 @@ async function exchangeUpstream(
   let serviceToken: string;
   try {
     serviceToken = await untilAborted(deps.serviceToken(), deadline);
+    if (typeof serviceToken !== "string" || serviceToken.trim().length === 0) {
+      throw new Error("empty service token");
+    }
   } catch (error) {
     const timedOut = error instanceof Error && error.name === "TimeoutError";
     log({
@@ -304,7 +307,8 @@ async function exchangeUpstream(
   }
 
   const rawDetail = detailOf(parsed, response.status);
-  const filteredDetail = rawDetail.split(serviceToken).join("[redacted]").split(accessToken).join("[redacted]")
+  const scrubbedService = serviceToken ? rawDetail.split(serviceToken).join("[redacted]") : rawDetail;
+  const filteredDetail = (accessToken ? scrubbedService.split(accessToken).join("[redacted]") : scrubbedService)
     .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, "[redacted]");
   const detail = filteredDetail.slice(0, 1024);
   const loggedDetail = scrubForLog(filteredDetail) ?? `HTTP ${response.status}`;
