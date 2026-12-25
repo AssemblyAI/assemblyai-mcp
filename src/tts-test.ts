@@ -1247,6 +1247,22 @@ async function run() {
     }
   }
 
+  await withClient(async (client) => {
+    for (const ssml of [
+      "<!-- comment --><speak>hello</speak>",
+      '<?xml version="1.0"?><!-- c --><speak>hello</speak>',
+      '<?xml version="1.0"?><!DOCTYPE speak><speak>hello</speak>',
+    ]) {
+      resetMock([]);
+      const res = await speak(client, { text: ssml, delivery: "file" });
+      assert(
+        `24. SSML with leading comment/DOCTYPE is refused before calling API: ${ssml}`,
+        res.isError === true && calls.length === 0 && textOf(res).includes("SSML is not supported"),
+        `${textOf(res)} | calls=${calls.length}`
+      );
+    }
+  });
+
   console.log(`\n${passed} passed, ${failed} failed`);
   finished = true;
   process.exit(failed === 0 ? 0 : 1);
