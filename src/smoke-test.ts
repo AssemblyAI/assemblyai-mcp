@@ -3792,6 +3792,7 @@ async function run() {
       ] as const) {
         for (const [delay, expected] of [
           ["0", "Wait 0 seconds"],
+          ["Sun, 06 Nov 1994 08:49:37 GMT", "Wait 0 seconds"],
           ["1", "Wait 1 second before"],
           ["42", "Wait 42 seconds"],
           [null, "Wait before"],
