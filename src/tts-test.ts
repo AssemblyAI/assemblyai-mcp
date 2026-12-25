@@ -1376,6 +1376,22 @@ async function run() {
     );
   }
 
+  // SSML wrapped in CDATA or preceded by zero-width format chars is refused before minting/billing.
+  await withClient(async (client) => {
+    for (const [label, text] of [
+      ["CDATA wrapper", "<![CDATA[<speak>hi</speak>]]>"],
+      ["zero-width space prefix", "\u200B<speak>hi</speak>"],
+    ] as const) {
+      resetMock([]);
+      const res = await speak(client, { text, delivery: "inline" });
+      assert(
+        `create_speech rejects SSML with ${label} before calling upstream`,
+        res.isError === true && calls.length === 0 && /SSML/i.test(textOf(res)),
+        `calls=${calls.length} text=${textOf(res)}`
+      );
+    }
+  });
+
   console.log(`\n${passed} passed, ${failed} failed`);
   finished = true;
   process.exit(failed === 0 ? 0 : 1);
