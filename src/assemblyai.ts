@@ -40,17 +40,20 @@ export class AssemblyAIError extends Error {
 }
 
 /** Retry-After is either delay-seconds or an HTTP-date (RFC 9110 §10.2.3). */
-function parseRetryAfter(value: string | null, now: number = Date.now()): number | undefined {
+export function parseRetryAfter(value: string | null, now: number = Date.now()): number | undefined {
   const text = value?.trim() ?? "";
   if (/^\d+$/.test(text)) {
     const seconds = Number(text);
-    return seconds > 0 ? seconds : undefined;
+    return Number.isSafeInteger(seconds) ? seconds : undefined;
   }
-  if (!/[A-Za-z]/.test(text)) return undefined;
-  const at = Date.parse(text);
+  // Date.parse also accepts free-form strings such as "wait 10". Only accept HTTP date forms.
+  const standard = /^[A-Za-z]{3}, \d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT$/i;
+  const rfc850 = /^[A-Za-z]{6,9}, \d{2}-[A-Za-z]{3}-\d{2} \d{2}:\d{2}:\d{2} GMT$/i;
+  const asctime = /^[A-Za-z]{3} [A-Za-z]{3} [ \d]\d \d{2}:\d{2}:\d{2} \d{4}$/;
+  if (!standard.test(text) && !rfc850.test(text) && !asctime.test(text)) return undefined;
+  const at = Date.parse(asctime.test(text) ? text + " GMT" : text);
   if (Number.isNaN(at)) return undefined;
-  const seconds = Math.ceil((at - now) / 1000);
-  return seconds > 0 ? seconds : undefined;
+  return Math.max(0, Math.ceil((at - now) / 1000));
 }
 
 interface TranscriptSubmitOptions {
@@ -116,6 +119,7 @@ export interface TranscriptRecord {
   language_code?: string | null;
   language_confidence?: number | null;
   language_detection?: boolean | null;
+  webhook_url?: string | null;
   webhook_status_code?: number | null;
   webhook_auth?: boolean | null;
   speech_model_used?: string;
@@ -334,7 +338,11 @@ async function attemptRequest<T>(
   for (let attempt = 0; attempt < retries; attempt++) {
     if (attempt > 0) {
       // Back off only between attempts, and only if the next one still fits.
-      const delayMs = 2 ** (attempt - 1) * 1000;
+      const retryAfterMs =
+        lastError instanceof AssemblyAIError && lastError.retryAfterSeconds !== undefined
+          ? lastError.retryAfterSeconds * 1000
+          : 0;
+      const delayMs = Math.max(2 ** (attempt - 1) * 1000, retryAfterMs);
       if (deadline - Date.now() < delayMs + MIN_ATTEMPT_MS) break;
       await sleep(delayMs);
     }
@@ -505,21 +513,71 @@ async function errorFromResponse(response: Response): Promise<AssemblyAIError> {
   return errorFromText(response.status, text, parseRetryAfter(response.headers.get("retry-after")));
 }
 
+function errorFieldText(value: unknown, depth = 0): string | undefined {
+  if (typeof value === "string") return value.trim() || undefined;
+  if (depth >= 2 || value === null || typeof value !== "object") return undefined;
+  if (Array.isArray(value)) {
+    const parts = value.slice(0, 10)
+      .map((item) => errorFieldText(item, depth + 1) ??
+        (item && typeof item === "object" ? fallbackDetail(item) : undefined))
+      .filter((v): v is string => Boolean(v));
+    return parts.length > 0 ? parts.join("; ") : undefined;
+  }
+  const obj = value as Record<string, unknown>;
+  const msg =
+    errorFieldText(obj.msg, depth + 1) ??
+    errorFieldText(obj.message, depth + 1) ??
+    errorFieldText(obj.error, depth + 1) ??
+    errorFieldText(obj.detail, depth + 1) ??
+    errorFieldText(obj.reason, depth + 1) ??
+    (depth > 0 ? errorFieldText(obj.code, depth + 1) : undefined);
+  if (!msg) return undefined;
+  const loc = Array.isArray(obj.loc)
+    ? obj.loc.filter((part): part is string | number => typeof part === "string" || typeof part === "number").join(".")
+    : typeof obj.field === "string" ? obj.field : "";
+  return loc ? `${loc}: ${msg}` : msg;
+}
+
+function fallbackDetail(value: object): string | undefined {
+  try {
+    const text = JSON.stringify(value, (key, item) =>
+      /input|token|password|secret|auth|api[_-]?key/i.test(key) ? undefined : item
+    );
+    return text === "{}" || text === "[]" ? undefined : text.slice(0, 500);
+  } catch {
+    return undefined;
+  }
+}
+
 function errorFromText(status: number, text: string, retryAfterSeconds?: number): AssemblyAIError {
   try {
     const body = JSON.parse(text);
-    for (const key of ["error", "message", "detail"] as const) {
-      if (body && typeof body === "object" && body[key]) {
-        // The LLM Gateway puts the real reason in metadata.errors; message is only "invalid request body".
-        const reasons = gatewayErrorReasons(body);
-        return new AssemblyAIError(
-          `HTTP ${status}: ${body[key]}`,
-          status,
-          undefined,
-          reasons.length > 0 ? reasons.join("; ") : undefined,
-          retryAfterSeconds
-        );
+    const reasons = gatewayErrorReasons(body);
+    const value = body?.error || body?.message || body?.detail;
+    // Validation fields can echo user input. Keep them in caller-only detail, never in the logged message.
+    const fields: unknown[] = [body?.error, body?.message, body?.detail];
+    const details = fields.map((item) => {
+      if (typeof item === "boolean" || typeof item === "number") return String(item);
+      if (typeof item === "string" && (typeof value === "boolean" || typeof value === "number")) return item;
+      if (item === null || typeof item !== "object") return undefined;
+      const formatted = errorFieldText(item);
+      if (formatted) return formatted;
+      if (item === body.error) {
+        if (typeof body.message === "string" && body.message) return body.message;
+        if (typeof body.detail === "string" && body.detail) return body.detail;
+        if (typeof body.error.code !== "string") return fallbackDetail(item);
+        const field = typeof body.error.field === "string" ? body.error.field : "";
+        return field ? `${field}: ${body.error.code}` : body.error.code;
       }
+      return fallbackDetail(item);
+    }).filter((part): part is string => Boolean(part));
+    if (!value && typeof body?.code === "string") details.push(body.code);
+    if (details.length) reasons.unshift(details.join("; ").slice(0, 500));
+    if (value || reasons.length) {
+      const message = typeof value === "string" ? value : "API error";
+      return new AssemblyAIError(
+        `HTTP ${status}: ${message}`, status, undefined, reasons.join("; ") || undefined, retryAfterSeconds
+      );
     }
   } catch {
   }

@@ -54,6 +54,10 @@ export function registerDeleteTranscript(server: McpServer): void {
           start,
           transcriptId: args.transcript_id,
           notFoundMessage: `Transcript ${args.transcript_id} is already deleted or not found for this API key (404).`,
+          rateLimitMessage: (seconds) =>
+            seconds !== undefined
+              ? `Rate limited by AssemblyAI. Wait ${seconds} second${seconds === 1 ? "" : "s"} before calling delete_transcript again.`
+              : "Rate limited by AssemblyAI. Wait before calling delete_transcript again.",
           errorEvent: "delete_error",
         });
       }

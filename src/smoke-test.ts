@@ -346,6 +346,33 @@ async function run() {
     }
   }
 
+  // The API always sends webhook_auth, so a null webhook_url is what says no webhook was set.
+  for (const status of ["completed", "queued", "processing", "error"]) {
+    await withClientServer(async (client) => {
+      const base = { id: "txn-no-webhook", status, text: "Synthetic transcript.", error: status === "error" ? "Synthetic failure." : undefined };
+      const read = async (webhookFields: object) => {
+        resetMock([jsonResponse(200, { ...base, ...webhookFields })]);
+        return callTool(client, "get_transcript", { transcript_id: base.id }, "k");
+      };
+      const absent = await read({});
+      const none = await read({ webhook_url: null, webhook_status_code: null, webhook_auth: false });
+      assert(
+        `no webhook ${status}: text is the same as without webhook fields`,
+        !none.isError && none.content?.[0]?.text === absent.content?.[0]?.text,
+        none.content?.[0]?.text
+      );
+      assert(`no webhook ${status}: webhook_auth stays in structuredContent`, none.structuredContent?.webhook_auth === false);
+
+      const pending = await read({ webhook_url: "https://example.com/hook", webhook_status_code: null, webhook_auth: false });
+      assert(
+        `webhook set, no delivery yet ${status}: section kept, URL not returned`,
+        (pending.content?.[0]?.text ?? "").endsWith("\n--- webhook delivery (reported values) ---\nwebhook_auth=false") &&
+          !JSON.stringify(pending).includes("example.com/hook"),
+        JSON.stringify(pending)
+      );
+    });
+  }
+
   for (const metadata of [
     { confidence: 0.42, language_code: "es", language_confidence: 0.98, language_detection: true },
     { confidence: 0, language_code: "en", language_confidence: 0, language_detection: false },
@@ -3490,6 +3517,36 @@ async function run() {
       !!result.content?.[0]?.text?.includes("speaker_labels: true"));
   });
 
+  // #323 submit_transcript rejects dependent options without their required parent flags
+  {
+    await withClientServer(async (client) => {
+      for (const [label, args] of [
+        ["redact_pii_audio_quality without redact_pii_audio", { audio_url: "https://example.com/a.mp3", redact_pii: true, redact_pii_audio_quality: "wav" }],
+        ["content_safety_confidence without content_safety", { audio_url: "https://example.com/a.mp3", content_safety_confidence: 80 }],
+        ["language_detection_options without language_detection", { audio_url: "https://example.com/a.mp3", language_detection_options: { expected_languages: ["en", "es"] } }],
+        ["webhook_auth_header_name without webhook_url", { audio_url: "https://example.com/a.mp3", webhook_auth_header_name: "X-Sig", webhook_auth_header_value: "secret" }],
+        ["webhook_auth_header_name without webhook_auth_header_value", { audio_url: "https://example.com/a.mp3", webhook_url: "https://example.com/hook", webhook_auth_header_name: "X-Sig" }],
+        ["webhook_auth_header_value without webhook_auth_header_name", { audio_url: "https://example.com/a.mp3", webhook_url: "https://example.com/hook", webhook_auth_header_value: "secret" }],
+      ] as const) {
+        resetMock([]);
+        const res = await callTool(client, "submit_transcript", args, "k");
+        assert(
+          `#323 rejects ${label} before calling AssemblyAI`,
+          res.isError === true && calls.length === 0,
+          `isError=${res.isError} calls=${calls.length} text=${res.content?.[0]?.text ?? ""}`
+        );
+      }
+      resetMock([jsonResponse(200, { id: "txn-valid-hook", status: "queued" })]);
+      const ok = await callTool(client, "submit_transcript", {
+        audio_url: "https://example.com/a.mp3",
+        webhook_url: "https://example.com/hook",
+        webhook_auth_header_name: "X-Sig",
+        webhook_auth_header_value: "secret",
+      }, "k");
+      assert("#323 accepts properly paired webhook auth headers", ok.isError !== true && calls.length === 1);
+    });
+  }
+
   // 65. a blank custom_prompt falls back to the style prompt instead of an empty instruction
   for (const blank of ["", "   "]) {
     await withClientServer(async (client) => {
@@ -3813,6 +3870,58 @@ async function run() {
     );
   });
 
+  // #324 submit_transcript and delete_transcript honor Retry-After on HTTP 429
+  {
+    await withClientServer(async (client) => {
+      for (const [tool, args] of [
+        ["submit_transcript", { audio_url: "https://example.com/a.mp3" }],
+        ["delete_transcript", { transcript_id: "txn-429" }],
+      ] as const) {
+        for (const [delay, expected] of [
+          ["0", "Wait 0 seconds"],
+          ["Sun, 06 Nov 1994 08:49:37 GMT", "Wait 0 seconds"],
+          ["1", "Wait 1 second before"],
+          ["42", "Wait 42 seconds"],
+          [null, "Wait before"],
+          ["wait 10", "Wait before"],
+          ["9".repeat(310), "Wait before"],
+        ] as const) {
+          const headers = new Headers({ "Content-Type": "application/json" });
+          if (delay !== null) headers.set("Retry-After", delay);
+          resetMock([new Response('{"error":"Too many requests"}', { status: 429, headers })]);
+          const result = await callTool(client, tool, args, "k");
+          const text = result.content?.[0]?.text ?? "";
+          assert(
+            `#324 ${tool} handles Retry-After=${delay} without retrying`,
+            result.isError === true && text.includes(expected) && calls.length === 1,
+            text
+          );
+        }
+      }
+
+      const originalNow = Date.now;
+      const originalTZ = process.env.TZ;
+      try {
+        process.env.TZ = "America/Los_Angeles";
+        Date.now = () => Date.UTC(2025, 0, 5, 12, 0, 0);
+        for (const date of ["Sunday, 05-Jan-25 12:00:30 GMT", "Sun Jan  5 12:00:30 2025"]) {
+          resetMock([new Response("{}", { status: 429, headers: { "Retry-After": date } })]);
+          const result = await callTool(client, "delete_transcript", { transcript_id: "txn-429" }, "k");
+          const text = result.content?.[0]?.text ?? "";
+          assert(
+            `#324 interprets ${date} as GMT outside UTC`,
+            result.isError === true && text.includes("Wait 30 seconds") && calls.length === 1,
+            text
+          );
+        }
+      } finally {
+        Date.now = originalNow;
+        if (originalTZ === undefined) delete process.env.TZ;
+        else process.env.TZ = originalTZ;
+      }
+    });
+  }
+
   // 66. dropped 4xx error bodies preserve 401/404/429 handling in handleToolError
   {
     const droppedBody = (status: number) =>
@@ -3845,6 +3954,44 @@ async function run() {
         "66. dropped 404 body on delete_transcript still surfaces notFoundMessage",
         del.isError === true && (del.content?.[0]?.text ?? "").includes("already deleted or not found"),
         del.content?.[0]?.text
+      );
+    });
+  }
+
+  // 67. Retry-After: 0 and past HTTP-dates do not fall back to ~60 seconds
+  {
+    await withClientServer(async (client) => {
+      for (const value of ["wait 10", "retry 5", "9".repeat(310)]) {
+        resetMock([new Response("{}", { status: 429, headers: { "Retry-After": value } })]);
+        const result = await callTool(client, "get_transcript", { transcript_id: "txn-rl-invalid" }, "k");
+        const text = result.content?.[0]?.text ?? "";
+        assert("#320 malformed or excessive delay uses fallback", result.isError === true && text.includes("~60 seconds"), text);
+      }
+      resetMock([
+        new Response(JSON.stringify({ error: "rate limited" }), {
+          status: 429,
+          headers: { "Content-Type": "application/json", "Retry-After": "0" },
+        }),
+      ]);
+      const zero = await callTool(client, "get_transcript", { transcript_id: "txn-rl-0" }, "k");
+      const zeroText = zero.content?.[0]?.text ?? "";
+      assert(
+        "67. Retry-After: 0 does not fall back to ~60 seconds",
+        zero.isError === true && !zeroText.includes("60 seconds") && /now|0 second/i.test(zeroText),
+        zeroText
+      );
+      resetMock([
+        new Response(JSON.stringify({ error: "rate limited" }), {
+          status: 429,
+          headers: { "Content-Type": "application/json", "Retry-After": new Date(Date.now() - 10_000).toUTCString() },
+        }),
+      ]);
+      const past = await callTool(client, "get_transcript", { transcript_id: "txn-rl-past" }, "k");
+      const pastText = past.content?.[0]?.text ?? "";
+      assert(
+        "67. past HTTP-date Retry-After does not fall back to ~60 seconds",
+        past.isError === true && !pastText.includes("60 seconds") && /now|0 second/i.test(pastText),
+        pastText
       );
     });
   }

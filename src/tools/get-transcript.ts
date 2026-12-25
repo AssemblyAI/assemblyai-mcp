@@ -133,9 +133,12 @@ export function registerGetTranscript(server: McpServer): void {
           apiKey,
           start,
           transcriptId: args.transcript_id,
-          rateLimitMessage: (seconds) => seconds !== undefined
-            ? `Rate limited by AssemblyAI. Wait ${seconds} second${seconds === 1 ? "" : "s"} before calling get_transcript again.`
-            : "Rate limited by AssemblyAI. Wait ~60 seconds before calling get_transcript again — much longer than the usual ~3 seconds.",
+          rateLimitMessage: (seconds) =>
+            seconds === 0
+              ? "Rate limited by AssemblyAI. You can call get_transcript again now."
+              : seconds !== undefined
+                ? `Rate limited by AssemblyAI. Wait ${seconds} second${seconds === 1 ? "" : "s"} before calling get_transcript again.`
+                : "Rate limited by AssemblyAI. Wait ~60 seconds before calling get_transcript again — much longer than the usual ~3 seconds.",
           errorEvent: "tool_error",
         });
       }
@@ -242,11 +245,11 @@ function withoutStatus<T extends { status?: string }>(result: T): T {
 /** Some MCP clients show the model only content[].text, so everything the agent needs must appear here. */
 function formatTranscript(
   s: ShapedTranscript,
-  requested: Pick<TranscriptRecord, "content_safety" | "iab_categories" | "auto_highlights" | "words">,
+  requested: Pick<TranscriptRecord, "content_safety" | "iab_categories" | "auto_highlights" | "words" | "webhook_url">,
   redactedAudioMissing: boolean
 ): string {
   const webhookLines: string[] = [];
-  if (s.webhook_status_code !== undefined || s.webhook_auth !== undefined) {
+  if (requested.webhook_url !== null && (s.webhook_status_code !== undefined || s.webhook_auth !== undefined)) {
     webhookLines.push("", "--- webhook delivery (reported values) ---");
     if (s.webhook_status_code !== undefined) webhookLines.push(`webhook_status_code=${s.webhook_status_code}`);
     if (s.webhook_auth !== undefined) webhookLines.push(`webhook_auth=${s.webhook_auth}`);

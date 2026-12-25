@@ -817,6 +817,18 @@ async function run() {
   }
 
 
+  for (const token of ["", "   ", "\t\n"]) {
+    clearExchangeCache();
+    const { deps, exchanges } = stub([], { serviceToken: async () => token });
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const res = await handler(mcpRequest(accessToken(undefined, "empty-svc")));
+    assert(
+      `#346 blank service token ${JSON.stringify(token)} returns 503 without calling upstream`,
+      res.status === 503 && exchanges.length === 0,
+      `${res.status} exchanges=${exchanges.length}`
+    );
+  }
+
   // #133. Concurrent requests with the same access token share one exchange.
   {
     clearExchangeCache();
@@ -885,6 +897,64 @@ async function run() {
     );
   }
 
+  {
+    clearExchangeCache();
+    const { deps, exchanges } = stub([
+      new Response(JSON.stringify({ error: "rate_limited" }), {
+        status: 429,
+        headers: { "Content-Type": "application/json", "Retry-After": "45" },
+      }),
+      new Response(JSON.stringify({ api_key: "key-after-429" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    ]);
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const tok = accessToken(undefined, "upstream-429");
+    const limited = await handler(mcpRequest(tok));
+    assert(
+      "#318 upstream 429 preserves 429 status and Retry-After header",
+      limited.status === 429 && limited.headers.get("Retry-After") === "45",
+      `${limited.status} Retry-After=${String(limited.headers.get("Retry-After"))}`
+    );
+    const recovered = await handler(mcpRequest(tok));
+    assert(
+      "#318 upstream 429 is not negatively cached",
+      recovered.status === 200 && exchanges.length === 2,
+      `${recovered.status} exchanges=${exchanges.length}`
+    );
+  }
+
+  for (const [label, delay, expected] of [
+    ["HTTP-date", new Date(NOW + 27_000).toUTCString(), "24"],
+    ["zero", "0", "0"],
+    ["missing", null, "5"],
+    ["invalid", "bogus", "5"],
+    ["malformed date", "wait 10", "5"],
+    ["overflow", "9".repeat(310), "5"],
+    ["dropped body", "42", "42"],
+  ] as const) {
+    clearExchangeCache();
+    const headers = new Headers();
+    if (delay !== null) headers.set("Retry-After", delay);
+    const body = label === "dropped body"
+      ? new ReadableStream({ pull() { throw new Error("terminated"); } })
+      : "{}";
+    const { deps, exchanges, advance } = stub([new Response(body, { status: 429, headers })]);
+    const fetchUpstream = deps.fetch;
+    deps.fetch = async (...args) => {
+      advance(3_000);
+      return fetchUpstream(...args);
+    };
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const limited = await handler(mcpRequest(accessToken(undefined, "limited")));
+    assert(
+      `#318 upstream 429 with ${label} preserves the wait without retrying`,
+      limited.status === 429 && limited.headers.get("Retry-After") === expected && exchanges.length === 1,
+      `${limited.status} Retry-After=${limited.headers.get("Retry-After")}`
+    );
+  }
+
   // #170. withMcpAuth splits the header on exactly one space, so an API key needs the canonical form.
   {
     clearExchangeCache();
@@ -949,6 +1019,112 @@ async function run() {
       );
     }
     assert("17. and never triggers an OAuth exchange", exchanges.length === 0);
+  }
+
+  {
+    clearExchangeCache();
+    const { deps } = stub([
+      new Response(JSON.stringify({ error: "access_denied", error_description: "Missing required scope aai:api" }), {
+        status: 403,
+        headers: { "Content-Type": "application/json" },
+      }),
+    ]);
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const res1 = await handler(mcpRequest(accessToken(undefined, "scope-desc")));
+    const www1 = res1.headers.get("WWW-Authenticate") ?? "";
+    assert(
+      "18. 403 with error_description naming scope returns 403 insufficient_scope",
+      res1.status === 403 && www1.includes('error="insufficient_scope"') && www1.includes("Missing required scope aai:api"),
+      `${res1.status} ${www1}`
+    );
+
+    clearExchangeCache();
+    const { deps: deps2 } = stub([
+      new Response(JSON.stringify({ message: "Token lacks scope aai:api" }), {
+        status: 403,
+        headers: { "Content-Type": "application/json" },
+      }),
+    ]);
+    const handler2 = withOAuthExchange(async () => new Response("ok"), deps2);
+    const res2 = await handler2(mcpRequest(accessToken(undefined, "scope-msg")));
+    const www2 = res2.headers.get("WWW-Authenticate") ?? "";
+    assert(
+      "18. 403 with message naming scope returns 403 insufficient_scope",
+      res2.status === 403 && www2.includes('error="insufficient_scope"') && www2.includes("Token lacks scope aai:api"),
+      `${res2.status} ${www2}`
+    );
+  }
+
+  for (const [body, expected] of [
+    [{ detail: "first", error_description: "second", message: "third", error: "last" }, "first"],
+    [{ detail: "", error_description: "second", message: "third", error: "last" }, "second"],
+    [{ detail: {}, error_description: false, message: "third", error: "last" }, "third"],
+    [{ detail: null, error_description: [], message: "", error: "last" }, "last"],
+    [{ detail: 42, error_description: "", message: null, error: {} }, "HTTP 401"],
+  ] as const) {
+    clearExchangeCache();
+    const { deps } = stub([Response.json(body, { status: 401 })]);
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const res = await handler(mcpRequest(accessToken(undefined, "precedence")));
+    const challenge = res.headers.get("WWW-Authenticate") ?? "";
+    const { error_description } = await res.json();
+    assert(
+      `#317 OAuth error precedence selects "${expected}"`,
+      res.status === 401 && error_description === expected && challenge.includes(`error_description="${expected}"`),
+      challenge
+    );
+  }
+
+  for (const field of ["message", "error_description"]) {
+    clearExchangeCache();
+    const { deps, exchanges } = stub([
+      Response.json({ error: "Unknown client", [field]: "Service unavailable" }, { status: 401 }),
+      keyResponse("recovered"),
+    ]);
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const token = accessToken(undefined, "service-refusal");
+    const refused = await handler(mcpRequest(token));
+    const recovered = await handler(mcpRequest(token));
+    assert(
+      `#317 Unknown client survives ${field} without challenging or caching a user rejection`,
+      refused.status === 503 && !refused.headers.has("WWW-Authenticate") &&
+        recovered.status === 200 && exchanges.length === 2,
+      `statuses=${refused.status},${recovered.status} exchanges=${exchanges.length}`
+    );
+  }
+
+  for (const field of ["message", "error_description"]) {
+    clearExchangeCache();
+    const { deps } = stub([Response.json({ error: "insufficient_scope", [field]: "Consent required" }, { status: 403 })]);
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const res = await handler(mcpRequest(accessToken(undefined, field)));
+    const challenge = res.headers.get("WWW-Authenticate") ?? "";
+    assert(
+      `#317 explicit insufficient_scope survives a generic ${field}`,
+      res.status === 403 && challenge.includes('error="insufficient_scope"') && challenge.includes("Consent required"),
+      challenge
+    );
+  }
+
+  for (const [error, field, status] of [
+    ["missing_scope", "error_description", 403],
+    ["invalid_scope", "message", 403],
+    ["Missing required scope: aai:api", "message", 403],
+    ["https://example.com/scope", "error_description", 401],
+    [null, "message", 401],
+  ] as const) {
+    clearExchangeCache();
+    const { deps } = stub([Response.json({ error, [field]: "Consent required" }, { status: 403 })]);
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const res = await handler(mcpRequest(accessToken(undefined, "scope-fallback")));
+    const challenge = res.headers.get("WWW-Authenticate") ?? "";
+    const expected = status === 403 ? "insufficient_scope" : "invalid_token";
+    assert(
+      `#317 classify ${error} alongside a generic ${field}`,
+      res.status === status && challenge.includes(`error="${expected}"`) &&
+        challenge.includes('error_description="Consent required"') && challenge.includes('scope="') === (status === 403),
+      `${res.status} ${challenge}`
+    );
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

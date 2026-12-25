@@ -206,11 +206,11 @@ async function run() {
         !file.isError && String(file.structuredContent?.[field]).includes('"language":"japanese"'), textOf(file));
     }
 
-    resetMock([]);
-    const mismatch = await speak(client, { ...args, voice_id: "aai-kyla" });
-    assert("a mismatched voice suggests the Japanese default without an empty voice list",
-      mismatch.isError === true && calls.length === 0 && textOf(mismatch).includes("default japanese voice") &&
-      !textOf(mismatch).includes("use one of:"), textOf(mismatch));
+    resetMock([tokenOk()]);
+    const cross = await speak(client, { ...args, voice_id: "aai-kyla" });
+    assert("a known English voice can speak Japanese with a quality notice",
+      !cross.isError && textOf(cross).includes("recorded in english") &&
+      String(cross.structuredContent?.command).includes('"language":"japanese"'), textOf(cross));
   });
 
   await withClient(async (client) => {
@@ -258,7 +258,7 @@ async function run() {
     assert(
       "3. the command posts a buffered MP3 JSON request to the TTS host and saves speech-<random>.mp3",
       /^speech-[0-9a-f]{8}\.mp3$/.test(outputFile) &&
-        command.startsWith(`curl -sS -o '${outputFile}' `) && command.endsWith("'https://tts.us.assemblyai.com/v1/speech'") &&
+        command.startsWith(`curl -sS --max-time 610 -o '${outputFile}' `) && command.endsWith("'https://tts.us.assemblyai.com/v1/speech'") &&
         command.includes("-H 'Content-Type: application/json' -d '") &&
         command.includes('"encoding":"mp3"') && command.includes('"stream":false') &&
         text.includes(`saves the audio as ${outputFile}`) && res.structuredContent?.delivery === "file",
@@ -317,7 +317,7 @@ async function run() {
     );
     assert(
       "4. the words are exactly curl's arguments, nothing extra",
-      words.filter((w) => w !== "").length === 12 && words[11] === "https://tts.us.assemblyai.com/v1/speech",
+      words.filter((w) => w !== "").length === 14 && words[13] === "https://tts.us.assemblyai.com/v1/speech",
       JSON.stringify(words)
     );
     assert(
@@ -738,7 +738,8 @@ async function run() {
     for (const [view, guidance] of [["text", textOf(res)], ["structured", next]] as const) {
       assert(
         `file delivery: ${view} distinguishes a partial HTTP 200 transfer from a complete one`,
-        guidance.includes("$LASTEXITCODE") && guidance.includes("nonzero") &&
+        guidance.includes("Exit code 28") && guidance.includes("timed out") &&
+          guidance.includes("$LASTEXITCODE") && guidance.includes("nonzero") &&
           guidance.includes("incomplete") && guidance.includes("may already have been billed"),
         guidance
       );
@@ -794,7 +795,19 @@ async function run() {
   });
 
   await withClient(async (client) => {
-    for (const text of ['<speak>Hello <break time="1s"/> world</speak>', '  \n<SPEAK version="1.1">Hi</SPEAK>', "<speak/>", '<?xml version="1.0"?>\n<speak>Hello</speak>']) {
+    for (const text of [
+      '<speak>Hello <break time="1s"/> world</speak>',
+      '  \n<SPEAK version="1.1">Hi</SPEAK>',
+      "<speak/>",
+      '<?xml version="1.0"?>\n<speak>Hello</speak>',
+      "<!-- comment --><speak>hello</speak>",
+      '<?xml version="1.0"?><!-- c --><speak>hello</speak>',
+      '<?xml version="1.0"?><!DOCTYPE speak><speak>hello</speak>',
+      '<?XML version="1.0"?><speak/>',
+      '<!DOCTYPE speak SYSTEM "a>b"><speak/>',
+      '<!DOCTYPE speak [<!-- ] > --><!ENTITY example "a>b">]><!-- c --><speak/>',
+      '\uFEFF <!-- first --> <?style x?> <!-- second --> <SPEAK/>',
+    ]) {
       for (const delivery of ["file", "inline"]) {
         resetMock([tokenOk(), audioOk(new Uint8Array([1]))]);
         const res = await speak(client, { text, delivery });
@@ -806,9 +819,16 @@ async function run() {
         );
       }
     }
-    resetMock([tokenOk()]);
-    const res = await speak(client, { text: "<speaker notes> are not SSML." });
-    assert("17. text that only starts like <speaker is not refused", res.isError !== true, textOf(res));
+    for (const text of [
+      "<speaker notes> are not SSML.",
+      "<!-- note -->plain text with <speak> later",
+      "<!DOCTYPE speak><speaker/>",
+      "<!-- unfinished <speak/>",
+    ]) {
+      resetMock([tokenOk()]);
+      const res = await speak(client, { text });
+      assert(`17. allow text without a speak root: ${text}`, !res.isError && calls.length === 1, textOf(res));
+    }
   });
 
   await withClient(async (client) => {
@@ -875,17 +895,17 @@ async function run() {
     } catch {
     }
     assert(
-      "19. the literals are: body file, JSON body (exact text), out file, -w, token header, content type, @body file, URL, body file",
-      words.length === 9 && words[0] === bodyFile && body.text === hostile && words[2] === outputFile &&
+      "19. the literals are: body file, JSON body (exact text), out file, -w, token header, content type, @, body file, URL, body file",
+      words.length === 10 && words[0] === bodyFile && body.text === hostile && words[2] === outputFile &&
         words[3] === "%{http_code}\\n" && words[4] === "Authorization: tok'en" &&
-        words[5] === "Content-Type: application/json" && words[6] === `@${bodyFile}` &&
-        words[7] === "https://tts.us.assemblyai.com/v1/speech" && words[8] === bodyFile,
+        words[5] === "Content-Type: application/json" && words[6] === "@" && words[7] === bodyFile &&
+        words[8] === "https://tts.us.assemblyai.com/v1/speech" && words[9] === bodyFile,
       JSON.stringify(words)
     );
     const bare = rest.join("").replace(/\s+/g, " ").trim();
     assert(
-      "19. outside the literals there is only fixed code: WriteAllText, curl.exe (not the curl alias), Remove-Item",
-      bare === "[IO.File]::WriteAllText((Join-Path $PWD ), ); curl.exe -sS -o -w -H -H --data-binary ; Remove-Item",
+      "19. outside the literals there is only fixed code: WriteAllText, curl.exe (not the curl alias), Remove-Item with $PWD paths",
+      bare === "[IO.File]::WriteAllText((Join-Path $PWD ), ); curl.exe -sS --max-time 610 -o (Join-Path $PWD ) -w -H -H --data-binary ( + (Join-Path $PWD )) ; Remove-Item -LiteralPath (Join-Path $PWD )",
       bare
     );
     assert("19. the PowerShell command never holds the API key", !ps.includes(KEY));
@@ -893,15 +913,18 @@ async function run() {
 
   await withClient(async (client) => {
     for (const delivery of ["file", "inline"]) {
-      resetMock([tokenOk(), audioOk(new Uint8Array([1]))]);
-      const res = await speak(client, { text: "Hallo, wie geht es dir?", voice_id: "aai-carrie", language: "german", delivery });
-      const text = textOf(res);
-      assert(
-        `20. aai-carrie (english) with language "german" and ${delivery} is refused with no request`,
-        res.isError === true && calls.length === 0 && text.includes('voice_id "aai-carrie" speaks english, but language is "german"') &&
-          text.includes("aai-magdalena") && text.includes("aai-jorg") && text.includes("Nothing was billed"),
-        `${text} | ${calls.length} calls`
-      );
+      resetMock([delivery === "inline" ? audioOk(new Uint8Array([1]), {
+        "X-TTS-Voice-Id": "aai-carrie", "X-TTS-Language": "spanish",
+      }) : tokenOk()]);
+      const res = await speak(client, { text: "Hola.", voice_id: "aai-carrie", language: "spanish", delivery });
+      const bodies = delivery === "inline" ? [calls[0]?.body ?? ""] :
+        [String(res.structuredContent?.command), String(res.structuredContent?.command_powershell)];
+      assert(`20. ${delivery} preserves the explicit voice and language with one request`,
+        !res.isError && calls.length === 1 && bodies.every(body =>
+          body.includes('"voice_id":"aai-carrie"') && body.includes('"language":"spanish"')), textOf(res));
+      assert(`20. ${delivery} explains the accent in both outputs`,
+        [textOf(res), String(res.structuredContent?.next_step)].every(view =>
+          view.includes("recorded in english") && view.includes("accent")), textOf(res));
     }
     resetMock([tokenOk()]);
     let res = await speak(client, { text: "Hallo.", voice_id: "aai-jorg", language: "german" });

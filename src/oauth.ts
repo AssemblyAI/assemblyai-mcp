@@ -6,7 +6,7 @@ import { getVercelOidcToken } from "@vercel/oidc";
 import { getPublicOrigin } from "mcp-handler";
 
 import { keyHash, log, scrubForLog } from "./log";
-import { readErrorText } from "./assemblyai";
+import { parseRetryAfter, readErrorText } from "./assemblyai";
 
 export const OAUTH_ISSUER = (
   process.env.ASSEMBLYAI_OAUTH_ISSUER ?? "https://auth.assemblyai.com"
@@ -135,9 +135,16 @@ async function jsonBody(response: Response): Promise<unknown> {
 }
 
 function detailOf(body: unknown, status: number): string {
-  const { detail, error } = (body ?? {}) as { detail?: unknown; error?: unknown };
-  const text = detail ?? error;
-  return typeof text === "string" ? text : `HTTP ${status}`;
+  const { detail, error_description, message, error } = (body ?? {}) as {
+    detail?: unknown;
+    error_description?: unknown;
+    message?: unknown;
+    error?: unknown;
+  };
+  for (const candidate of [detail, error_description, message, error]) {
+    if (typeof candidate === "string" && candidate.length > 0) return candidate;
+  }
+  return `HTTP ${status}`;
 }
 
 async function exchangeAccessToken(
@@ -227,6 +234,9 @@ async function exchangeUpstream(
   let serviceToken: string;
   try {
     serviceToken = await untilAborted(deps.serviceToken(), deadline);
+    if (typeof serviceToken !== "string" || serviceToken.trim().length === 0) {
+      throw new Error("empty service token");
+    }
   } catch (error) {
     const timedOut = error instanceof Error && error.name === "TimeoutError";
     log({
@@ -258,6 +268,23 @@ async function exchangeUpstream(
       detail: scrubForLog(error instanceof Error ? error.message : String(error)),
     });
     return { kind: "unavailable", detail: "AssemblyAI could not be reached" };
+  }
+
+  if (response.status === 429) {
+    void response.body?.cancel().catch(() => {});
+    const retryAfterSeconds = parseRetryAfter(response.headers.get("retry-after"), deps.now()) ?? 5;
+    log({
+      event: "oauth_exchange_rate_limited",
+      level: "warn",
+      reason: "upstream",
+      status: 429,
+      retryAfterSeconds,
+    });
+    return {
+      kind: "rate_limited",
+      detail: "AssemblyAI is temporarily rate limiting sign-in exchanges; try again",
+      retryAfterSeconds,
+    };
   }
 
   const tokenId = keyHash(accessToken);
@@ -304,11 +331,13 @@ async function exchangeUpstream(
   }
 
   const rawDetail = detailOf(parsed, response.status);
-  const filteredDetail = rawDetail.split(serviceToken).join("[redacted]").split(accessToken).join("[redacted]")
+  const scrubbedService = serviceToken ? rawDetail.split(serviceToken).join("[redacted]") : rawDetail;
+  const filteredDetail = (accessToken ? scrubbedService.split(accessToken).join("[redacted]") : scrubbedService)
     .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, "[redacted]");
   const detail = filteredDetail.slice(0, 1024);
   const loggedDetail = scrubForLog(filteredDetail) ?? `HTTP ${response.status}`;
-  if (response.status === 401 && detail === "Unknown client") {
+  const errorCode = (parsed as { error?: unknown } | null)?.error;
+  if (response.status === 401 && (detail === "Unknown client" || errorCode === "Unknown client")) {
     // "Unknown client": AssemblyAI refused this deployment's service token, which sign-in can't fix. Log its claims, never the token.
     const { iss, aud, project_id, environment } = claimsOf(serviceToken);
     log({
@@ -327,7 +356,10 @@ async function exchangeUpstream(
   if (response.status === 403) {
     log({ event: "oauth_exchange_rejected", level: "warn", tokenHash: tokenId, status: 403, detail: loggedDetail });
     // Only a missing-scope 403 is fixed by a new consent; other AssemblyAI 403s need a fresh sign-in, which a 401 starts.
-    return /scope/i.test(filteredDetail.replace(/https?:\/\/\S+/gi, ""))
+    const needsScope = [filteredDetail, errorCode].some(
+      (value) => typeof value === "string" && /scope/i.test(value.replace(/https?:\/\/\S+/gi, ""))
+    );
+    return needsScope
       ? { kind: "insufficient_scope", detail }
       : { kind: "rejected", detail };
   }

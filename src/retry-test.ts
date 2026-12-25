@@ -268,6 +268,18 @@ try {
     );
     assert.deepEqual(requests, [{ method: "POST", url: "/v2/transcript" }]);
   });
+  await test("503 Retry-After exceeding remaining budget stops retrying immediately", async () => {
+    let attempts = 0;
+    globalThis.fetch = (async () => {
+      attempts++;
+      return new Response("busy", { status: 503, headers: { "Retry-After": "30" } });
+    }) as typeof fetch;
+    await assert.rejects(
+      () => requestWithRetry("test-key", "GET", "/v2/transcript/txn-retry", undefined, 3, baseUrl, 5000),
+      (err: unknown) => err instanceof AssemblyAIError && err.status === 503 && err.retryAfterSeconds === 30,
+    );
+    assert.equal(attempts, 1);
+  });
 } finally {
   globalThis.fetch = originalFetch;
   server.closeAllConnections();
