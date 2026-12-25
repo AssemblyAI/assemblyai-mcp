@@ -407,6 +407,7 @@ export async function readErrorText(response: Response, maxBytes = MAX_ERROR_BOD
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  let truncated = false;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -417,11 +418,13 @@ export async function readErrorText(response: Response, maxBytes = MAX_ERROR_BOD
       // Cancelling one tee branch can wait for its unread sibling indefinitely.
       void reader.cancel().catch(() => {});
       total = maxBytes;
+      truncated = true;
       break;
     }
     chunks.push(value);
   }
-  return Buffer.concat(chunks, total).toString("utf8");
+  const combined = Buffer.concat(chunks, total);
+  return truncated ? new TextDecoder("utf-8").decode(combined, { stream: true }) : combined.toString("utf8");
 }
 
 interface KeyProbe {

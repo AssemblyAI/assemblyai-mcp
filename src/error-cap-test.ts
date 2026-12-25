@@ -149,6 +149,14 @@ async function run() {
     (await readErrorText(new Response(smallBody, { status: 400 }))) === smallBody
   );
 
+  const emojis = "😀".repeat(5000);
+  const cutUtf8 = await readErrorText(new Response(emojis, { status: 400 }), 16385);
+  assert(
+    "readErrorText avoids splitting a trailing multi-byte UTF-8 character at maxBytes",
+    !cutUtf8.endsWith("\uFFFD") && cutUtf8.length > 0,
+    `endsWithFFFD=${cutUtf8.endsWith("\uFFFD")} len=${cutUtf8.length}`
+  );
+
   const huge = "x".repeat(FIVE_MB);
   globalThis.fetch = (async () => new Response(huge, { status: 400 })) as typeof fetch;
   try {
