@@ -204,6 +204,16 @@ export async function createSpeech(
     );
   }
   if (!response.ok) throw await ttsError(response);
+  const rawContentType = response.headers.get("content-type");
+  const mimeType = ((rawContentType ?? "audio/mpeg").split(";")[0] ?? "audio/mpeg").trim();
+  if (rawContentType !== null && !/^audio\//i.test(mimeType) && mimeType.toLowerCase() !== "application/octet-stream") {
+    void response.body?.cancel().catch(() => {});
+    throw new TtsError(
+      `The speech service returned unexpected content (${mimeType}). The request may have been billed. Do not retry the same text.`,
+      502,
+      "delivery_uncertain"
+    );
+  }
   let audio: Buffer;
   try {
     audio =
@@ -221,7 +231,7 @@ export async function createSpeech(
   }
   return {
     audio,
-    mimeType: ((response.headers.get("content-type") ?? "audio/mpeg").split(";")[0] ?? "audio/mpeg").trim(),
+    mimeType,
     voiceId: response.headers.get("x-tts-voice-id") ?? undefined,
     language: response.headers.get("x-tts-language") ?? undefined,
     billedCharacters: numberHeader(response, "x-tts-billed-characters"),
@@ -274,7 +284,7 @@ export async function createTtsToken(
         throw new AssemblyAIError(message, status);
       }
       const { token } = (await response.json()) as { token?: unknown };
-      if (typeof token !== "string" || token.length === 0) {
+      if (typeof token !== "string" || token.trim().length === 0) {
         throw new AssemblyAIError("The token service returned no token.", 502);
       }
       return token;

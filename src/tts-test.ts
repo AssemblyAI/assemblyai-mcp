@@ -1247,6 +1247,23 @@ async function run() {
     }
   }
 
+  await withClient(async (client) => {
+    resetMock([new Response("<html>Proxy Error</html>", { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } })]);
+    const html200 = await speak(client, { text: "Hello.", delivery: "inline" });
+    assert(
+      "24. inline 200 text/html is rejected instead of attached as MP3 audio",
+      html200.isError === true && textOf(html200).includes("may have been billed"),
+      textOf(html200)
+    );
+    resetMock([json(200, { token: "   " })]);
+    const wsToken = await speak(client, { text: "Hello.", delivery: "file" });
+    assert(
+      "24. whitespace-only token response is rejected with no curl command",
+      wsToken.isError === true && !textOf(wsToken).includes("curl"),
+      textOf(wsToken)
+    );
+  });
+
   console.log(`\n${passed} passed, ${failed} failed`);
   finished = true;
   process.exit(failed === 0 ? 0 : 1);
