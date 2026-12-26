@@ -4186,6 +4186,32 @@ async function run() {
     });
   }
 
+  // get_transcript does not render content_safety_evidence when content_safety_labels.status !== "success"
+  {
+    await withClientServer(async (client) => {
+      resetMock([
+        jsonResponse(200, {
+          id: "txn-cs-unavail",
+          status: "completed",
+          text: "hello",
+          content_safety_labels: {
+            status: "unavailable",
+            results: [
+              { text: "bad", timestamp: { start: 0, end: 1000 }, labels: [{ label: "hate_speech", confidence: 0.9 }] },
+            ],
+          },
+        }),
+      ]);
+      const result = await callTool(client, "get_transcript", { transcript_id: "txn-cs-unavail" }, "k");
+      const text = result.content?.[0]?.text ?? "";
+      assert(
+        "get_transcript suppresses content_safety_evidence when status is unavailable",
+        text.includes("(content_safety: unavailable)") && !text.includes("content_safety_evidence"),
+        text
+      );
+    });
+  }
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);

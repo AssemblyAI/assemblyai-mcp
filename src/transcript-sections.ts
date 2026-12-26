@@ -91,6 +91,7 @@ export function renderEntityEvidence(entities: Array<{ text: string; entity_type
 }
 
 export function renderContentSafetyEvidence(labels: ContentSafetyLabels): string[] {
+  if (labels.status !== undefined && labels.status !== "success") return [];
   const evidence: string[] = [];
   for (const r of Array.isArray(labels.results) ? labels.results : []) {
     const range = formatTimestampRange(r?.timestamp?.start, r?.timestamp?.end);
