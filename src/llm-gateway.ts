@@ -21,6 +21,8 @@ interface ChatCompletionResponse {
 interface SummarizeOptions {
   transcript_id: string;
   prompt: string;
+  /** Sent in place of the tag. Without it the Gateway fills in the transcript's `text`, which has no speakers. */
+  transcript?: string;
 }
 
 export async function summarizeViaLlmGateway(
@@ -33,8 +35,9 @@ export async function summarizeViaLlmGateway(
     : `${normalizedPrompt}\n\n{{ transcript }}`;
   const body = {
     model: LLM_GATEWAY_MODEL,
-    messages: [{ role: "user", content: promptContent }],
-    transcript_id: options.transcript_id,
+    ...(options.transcript === undefined
+      ? { messages: [{ role: "user", content: promptContent }], transcript_id: options.transcript_id }
+      : { messages: [{ role: "user", content: promptContent.replace("{{ transcript }}", () => options.transcript!) }] }),
     max_tokens: 1000,
   };
   // retries=1: POST /v1/chat/completions is billable and non-idempotent; a retry on 5xx could double-charge.

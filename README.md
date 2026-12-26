@@ -67,7 +67,7 @@ https://assembly.ai/wildfires.mp3"*.
 | `submit_transcript(audio_url \| file, ...)` | Start an async transcription of a public audio/video URL (`audio_url`). In ChatGPT only, a file the user attached can go in `file` instead (ChatGPT fills it in through `_meta["openai/fileParams"]`; other clients ignore it). Returns `{ transcript_id, status }` immediately. |
 | `get_transcript(transcript_id, include_words?)` | Fetch the current state; full results once `status` is `completed`. Agents poll this ~every 3s. Per-word timestamps only with `include_words: true`. |
 | `understand_transcript(transcript_id, speech_understanding)` | Run Speech Understanding on an already-completed transcript — translation, speaker identification, custom formatting, chaptered summarization, action items — without re-submitting the audio (LLM Gateway `/v1/understanding`). |
-| `summarize_transcript(transcript_id, style?, custom_prompt?)` | Freeform or custom-prompt summary of a completed transcript via the LLM Gateway. `style`: `bullets` (default), `paragraph`, `headline`, `action_items`, or `custom`. |
+| `summarize_transcript(transcript_id, style?, custom_prompt?)` | Freeform or custom-prompt summary of a completed transcript via the LLM Gateway. `style`: `bullets` (default), `paragraph`, `headline`, `action_items`, or `custom`. When the transcript has speaker labels, the model gets each turn with its speaker. |
 | `delete_transcript(transcript_id)` | Permanently delete a transcript and its data. Irreversible — only on explicit user request. |
 | `create_upload_url()` | For a local file: returns a 10-minute link and a `curl` command. The agent uploads the file (up to 4.5 MB) and gets an `upload_url` to pass to `submit_transcript`. Only offered when `UPLOAD_TOKEN_SECRET` is set. |
 | `create_speech(text, voice_id?, language?, format?, delivery?)` | Text to speech (Streaming TTS). `delivery: "file"` (default) returns a `curl` command with a 5-minute TTS-only token; the agent runs it and the audio is saved on the user's computer (up to 5,000 characters, billed when it runs). `delivery: "inline"` returns MP3 audio in the tool result (up to 1,000 characters). Billed per character. Only offered when `TTS_ENABLED=1`. |
@@ -302,7 +302,7 @@ One row per feature. A PR names the rows it changes (see `.github/pull_request_t
 |---|---|---|---|---|
 | Submit a transcript | `submit_transcript` | `src/tools/submit-transcript.ts`, `src/assemblyai.ts` | `smoke-test.ts` | |
 | Read a transcript | `get_transcript` | `src/tools/get-transcript.ts`, `src/assemblyai.ts`, `src/transcript-sections.ts` | `smoke-test.ts` | |
-| Summarize | `summarize_transcript` | `src/tools/summarize-transcript.ts`, `src/llm-gateway.ts`, `src/progress.ts` | `smoke-test.ts`, `progress-test.ts` | |
+| Summarize | `summarize_transcript` | `src/tools/summarize-transcript.ts`, `src/llm-gateway.ts`, `src/assemblyai.ts`, `src/progress.ts` | `smoke-test.ts`, `progress-test.ts` | |
 | Speech Understanding | `understand_transcript` | `src/tools/understand-transcript.ts`, `src/llm-gateway.ts`, `src/speech-understanding-schema.ts`, `src/progress.ts` | `smoke-test.ts`, `progress-test.ts` | |
 | Delete a transcript | `delete_transcript` | `src/tools/delete-transcript.ts` | `smoke-test.ts` | |
 | Local file upload | `create_upload_url`, `POST /upload/<token>` | `src/tools/create-upload-url.ts`, `src/upload-token.ts`, `app/upload/[token]/route.ts`, `src/assemblyai.ts` | `smoke-test.ts`, `request-timeout-test.ts` | `UPLOAD_TOKEN_SECRET` |
