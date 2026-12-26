@@ -597,6 +597,9 @@ export function registerSubmitTranscript(server: McpServer): void {
         if (args.language_detection_options && !args.language_detection) {
           throw new Error("Set language_detection: true or remove language_detection_options.");
         }
+        if (args.language_confidence_threshold !== undefined && !args.language_detection) {
+          throw new Error("Set language_detection: true or remove language_confidence_threshold.");
+        }
         const hasWebhookName = args.webhook_auth_header_name !== undefined;
         const hasWebhookValue = args.webhook_auth_header_value !== undefined;
         if ((hasWebhookName || hasWebhookValue) && !args.webhook_url) {

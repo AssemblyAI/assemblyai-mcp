@@ -3654,6 +3654,44 @@ async function run() {
     });
   }
 
+  // #409 language_confidence_threshold requires language_detection
+  {
+    await withClientServer(async (client) => {
+      for (const [label, args] of [
+        ["language_confidence_threshold without language_detection", { audio_url: "https://example.com/a.mp3", language_confidence_threshold: 0.9 }],
+        ["language_confidence_threshold 0 without language_detection", { audio_url: "https://example.com/a.mp3", language_confidence_threshold: 0 }],
+        ["language_confidence_threshold with language_detection false", { audio_url: "https://example.com/a.mp3", language_detection: false, language_confidence_threshold: 0.9 }],
+      ] as const) {
+        resetMock([]);
+        const res = await callTool(client, "submit_transcript", args, "k");
+        const text = res.content?.[0]?.text ?? "";
+        assert(
+          `#409 rejects ${label} before calling AssemblyAI`,
+          res.isError === true &&
+            calls.length === 0 &&
+            text.includes("Set language_detection: true or remove language_confidence_threshold."),
+          `isError=${res.isError} calls=${calls.length} text=${text}`
+        );
+      }
+      resetMock([jsonResponse(200, { id: "txn-lang-conf", status: "queued" })]);
+      const ok = await callTool(client, "submit_transcript", {
+        audio_url: "https://example.com/a.mp3",
+        language_detection: true,
+        language_confidence_threshold: 0.9,
+      }, "k");
+      const body = JSON.parse(calls[0]?.body ?? "{}");
+      assert(
+        "#409 accepts language_confidence_threshold with language_detection true",
+        ok.isError !== true &&
+          calls.length === 1 &&
+          (calls[0]?.url ?? "").includes("/v2/transcript") &&
+          body.language_detection === true &&
+          body.language_confidence_threshold === 0.9,
+        `isError=${ok.isError} calls=${calls.length} body=${JSON.stringify(body)}`
+      );
+    });
+  }
+
   // 65. a blank custom_prompt falls back to the style prompt instead of an empty instruction
   for (const blank of ["", "   "]) {
     await withClientServer(async (client) => {
