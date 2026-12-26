@@ -4186,6 +4186,41 @@ async function run() {
     });
   }
 
+  // 67. submit_transcript validates webhook_auth_header_name and webhook_auth_header_value
+  {
+    await withClientServer(async (client) => {
+      for (const [label, name, value] of [
+        ["CRLF in header name", "X-Foo\r\nEvil: bar", "secret"],
+        ["space in header name", "X Foo", "secret"],
+        ["empty header name", "", "secret"],
+        ["CRLF in header value", "X-Sig", "val\r\nInjected: 1"],
+        ["empty header value", "X-Sig", ""],
+        ["over-length header value", "X-Sig", "a".repeat(1001)],
+      ] as const) {
+        resetMock([]);
+        const res = await callTool(client, "submit_transcript", {
+          audio_url: "https://example.com/a.mp3",
+          webhook_url: "https://example.com/hook",
+          webhook_auth_header_name: name,
+          webhook_auth_header_value: value,
+        }, "k");
+        assert(
+          `67. rejects ${label} before calling AssemblyAI`,
+          res.isError === true && calls.length === 0,
+          `isError=${res.isError} calls=${calls.length} text=${res.content?.[0]?.text ?? ""}`
+        );
+      }
+      resetMock([jsonResponse(200, { id: "txn-ok-hook", status: "queued" })]);
+      const ok = await callTool(client, "submit_transcript", {
+        audio_url: "https://example.com/a.mp3",
+        webhook_url: "https://example.com/hook",
+        webhook_auth_header_name: "X-Webhook_Secret-1",
+        webhook_auth_header_value: "valid-secret",
+      }, "k");
+      assert("67. accepts valid webhook auth header name and value", ok.isError !== true && calls.length === 1);
+    });
+  }
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);
