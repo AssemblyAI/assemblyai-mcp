@@ -293,9 +293,19 @@ export async function uploadFile(
     }
     throw err;
   }
-  const uploadUrl = (body as { upload_url?: unknown } | null)?.upload_url;
-  if (typeof uploadUrl !== "string" || uploadUrl.length === 0) {
+  const rawUploadUrl = (body as { upload_url?: unknown } | null)?.upload_url;
+  if (typeof rawUploadUrl !== "string" || rawUploadUrl.trim().length === 0) {
     throw new AssemblyAIError("AssemblyAI upload returned no upload_url.", 502);
+  }
+  const uploadUrl = rawUploadUrl.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(uploadUrl);
+  } catch {
+    throw new AssemblyAIError("AssemblyAI upload returned an invalid upload_url.", 502);
+  }
+  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname) {
+    throw new AssemblyAIError("AssemblyAI upload returned an invalid upload_url.", 502);
   }
   return { upload_url: uploadUrl };
 }
