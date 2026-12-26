@@ -4186,6 +4186,57 @@ async function run() {
     });
   }
 
+  // Validate 200 JSON shapes in understand_transcript, submit_transcript, get_transcript, getRedactedAudio, and uploadFile
+  {
+    await withClientServer(async (client) => {
+      for (const [label, body] of [["null", null], ["array", []], ["string", "ok"]] as const) {
+        resetMock([jsonResponse(200, body)]);
+        const sub = await callTool(client, "submit_transcript", { audio_url: "https://example.com/a.mp3" }, "k");
+        const subText = sub.content?.[0]?.text ?? "";
+        assert(
+          `submit_transcript rejects ${label} 200 response`,
+          sub.isError === true && /invalid transcript response/i.test(subText) && calls.length === 1,
+          subText
+        );
+        resetMock([jsonResponse(200, body)]);
+        const get = await callTool(client, "get_transcript", { transcript_id: "txn-shape" }, "k");
+        const getText = get.content?.[0]?.text ?? "";
+        assert(
+          `get_transcript rejects ${label} 200 response`,
+          get.isError === true && /invalid transcript response/i.test(getText) && calls.length === 1,
+          getText
+        );
+        resetMock([jsonResponse(200, body)]);
+        const und = await callTool(
+          client,
+          "understand_transcript",
+          { transcript_id: "txn-shape", speech_understanding: { request: { action_items: {} } } },
+          "k"
+        );
+        const undText = und.content?.[0]?.text ?? "";
+        assert(
+          `understand_transcript rejects ${label} 200 response`,
+          und.isError === true && /invalid response/i.test(undText) && calls.length === 1,
+          undText
+        );
+      }
+    });
+    const { AssemblyAIError, uploadFile } = await import("./assemblyai");
+    globalThis.fetch = (async () =>
+      new Response("<html>ok</html>", { status: 200, headers: { "Content-Type": "text/html" } })) as typeof fetch;
+    let uploadErr: unknown;
+    try {
+      await uploadFile("k", new Uint8Array([1, 2, 3]).buffer);
+    } catch (e) {
+      uploadErr = e;
+    }
+    assert(
+      "uploadFile wraps malformed 200 JSON as AssemblyAIError 502 without body snippet",
+      uploadErr instanceof AssemblyAIError && uploadErr.status === 502 && !String(uploadErr.message).includes("<html>"),
+      String(uploadErr)
+    );
+  }
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);
