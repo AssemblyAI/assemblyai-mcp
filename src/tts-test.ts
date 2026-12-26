@@ -213,6 +213,28 @@ async function run() {
       String(cross.structuredContent?.command).includes('"language":"japanese"'), textOf(cross));
   });
 
+  // expires_at is anchored before createTtsToken() completes so slow mints never overstate TTL.
+  await withClient(async (client) => {
+    const savedFetch = globalThis.fetch;
+    let t0 = 0;
+    globalThis.fetch = (async () => {
+      t0 = Date.now();
+      await new Promise((r) => setTimeout(r, 20));
+      return tokenOk();
+    }) as typeof fetch;
+    try {
+      const res = await speak(client, { text: "Hello.", delivery: "file" });
+      const expires = Date.parse(String(res.structuredContent?.expires_at));
+      assert(
+        "create_speech anchors expires_at before createTtsToken finishes",
+        expires <= t0 + SPEECH_TOKEN_TTL_SECONDS * 1000,
+        `drift=${expires - (t0 + SPEECH_TOKEN_TTL_SECONDS * 1000)}ms`
+      );
+    } finally {
+      globalThis.fetch = savedFetch;
+    }
+  });
+
   await withClient(async (client) => {
     resetMock([tokenOk()]);
     const res = await speak(client, { text: "Hello there." });

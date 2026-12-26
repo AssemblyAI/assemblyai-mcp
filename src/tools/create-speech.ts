@@ -325,6 +325,7 @@ export function registerCreateSpeech(server: McpServer): void {
           };
         }
 
+        const mintedAt = Date.now();
         const token = await createTtsToken(apiKey, SPEECH_TOKEN_TTL_SECONDS, Math.min(TOKEN_DEADLINE_MS, budget));
         const outputFile = `speech-${randomBytes(4).toString("hex")}.${format}`;
         const body = asciiJsonStringify(
@@ -369,7 +370,7 @@ export function registerCreateSpeech(server: McpServer): void {
           `If curl cannot connect (e.g. "Could not resolve host"), your environment blocks ${new URL(ttsBaseUrl()).host}: ` +
           'tell the user to allow that host, or use delivery "inline". ' +
           "Do not show the command to the user or anyone else: it can create speech on the user's account until it expires.";
-        const expiresAt = new Date(Date.now() + SPEECH_TOKEN_TTL_SECONDS * 1000).toISOString();
+        const expiresAt = new Date(mintedAt + SPEECH_TOKEN_TTL_SECONDS * 1000).toISOString();
         log({ ...base, event: "tool_call", status: "success", latencyMs: Date.now() - start });
         return {
           content: [
