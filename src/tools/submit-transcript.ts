@@ -605,6 +605,10 @@ export function registerSubmitTranscript(server: McpServer): void {
         if (hasWebhookName !== hasWebhookValue) {
           throw new Error("Provide both webhook_auth_header_name and webhook_auth_header_value together, or omit both.");
         }
+        const locales = args.language_detection_options?.localization;
+        if (locales && (locales.length > 1 || locales.some((code) => code !== "en_au" && code !== "en_uk"))) {
+          throw new Error("language_detection_options.localization supports one English spelling locale. Choose en_au or en_uk.");
+        }
         const { audio_url: _url, file: _file, summarization: _ignored, ...rest } = args;
         const record = await submitTranscript(apiKey, { audio_url: audioUrl, ...rest });
         log({
