@@ -10,7 +10,7 @@
  */
 import { AssemblyAIError, MAX_ERROR_BODY_BYTES, readErrorText, requestWithRetry, uploadFile } from "./assemblyai";
 import { handleToolError } from "./tool-errors";
-import { createSpeech, TtsError } from "./tts";
+import { createSpeech, createTtsToken, TtsError } from "./tts";
 
 let passed = 0;
 let failed = 0;
@@ -131,6 +131,25 @@ async function run() {
         (operation === "uploadFile" || (outcome instanceof TtsError && outcome.retryAfterSeconds === 12)),
       String(outcome)
     );
+  }
+
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ error: "e".repeat(2000) }), { status: 400 })) as typeof fetch;
+  try {
+    await createTtsToken("test-key", 300, 5000);
+    assert("oversized token JSON error throws", false);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    assert("createTtsToken caps JSON error message to 500 chars", msg === `HTTP 400: ${"e".repeat(500)}`, `len=${msg.length}`);
+  }
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ error: "   ", message: "real token error" }), { status: 400 })) as typeof fetch;
+  try {
+    await createTtsToken("test-key", 300, 5000);
+    assert("blank token JSON error throws", false);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    assert("createTtsToken skips blank error field and falls through to message", msg === "HTTP 400: real token error", msg);
   }
 
   let assemblyBytes = 0;
