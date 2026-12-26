@@ -1376,6 +1376,33 @@ async function run() {
     );
   }
 
+  // minted TTS tokens containing CRLF or whitespace must be rejected before embedding in curl headers
+  {
+    const realFetch = globalThis.fetch;
+    try {
+      for (const [label, badToken] of [
+        ["CRLF", "tok\r\nX-Injected: 1"],
+        ["space", "tok with space"],
+      ] as const) {
+        globalThis.fetch = (async () =>
+          Response.json({ token: badToken }, { status: 200 })) as typeof fetch;
+        let err: unknown;
+        try {
+          await createTtsToken(KEY, SPEECH_TOKEN_TTL_SECONDS, 5000);
+        } catch (e) {
+          err = e;
+        }
+        assert(
+          `createTtsToken rejects token containing ${label}`,
+          err instanceof AssemblyAIError && err.status === 502,
+          String(err)
+        );
+      }
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   finished = true;
   process.exit(failed === 0 ? 0 : 1);
