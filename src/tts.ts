@@ -203,6 +203,7 @@ export async function createSpeech(
       headers: { Authorization: apiKey, "Content-Type": "application/json" },
       body: JSON.stringify(speechRequestBody(options)),
       signal,
+      redirect: "error",
     });
   } catch (err) {
     if (signal.aborted || (err instanceof Error && err.name === "TimeoutError")) throw err;
@@ -280,6 +281,7 @@ export async function createTtsToken(
         headers: { Authorization: apiKey, "Content-Type": "application/json" },
         body: JSON.stringify({ product: "tts", expires_in_seconds: expiresInSeconds, access: TTS_TOKEN_ACCESS }),
         signal,
+        redirect: "error",
       });
       if (response.status >= 500) {
         lastError = new AssemblyAIError(await errorMessage(response), response.status);
