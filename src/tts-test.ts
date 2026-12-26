@@ -1324,6 +1324,36 @@ async function run() {
     );
   });
 
+  // A transport interruption while reading the token still permits a safe retry.
+  resetMock([
+    new Response(new ReadableStream({ start(controller) { controller.error(new TypeError("terminated")); } })),
+    tokenOk(),
+  ]);
+  const recovered = await createTtsToken(KEY, SPEECH_TOKEN_TTL_SECONDS, 5000);
+  assert("token body interruption retries once", recovered === "TMP-TOKEN-abc" && calls.length === 2);
+
+  // Malformed 200 OK token bodies fail with 502 without retrying.
+  for (const [label, body] of [
+    ["null", "null"],
+    ["HTML", "<html>ok</html>"],
+    ["empty", ""],
+    ["array", "[]"],
+  ] as const) {
+    resetMock([new Response(body, { status: 200, headers: { "Content-Type": "application/json" } })]);
+    let err: unknown;
+    try {
+      await createTtsToken(KEY, SPEECH_TOKEN_TTL_SECONDS, 5000);
+    } catch (e) {
+      err = e;
+    }
+    assert(
+      `createTtsToken rejects 200 ${label} body with 502 in a single attempt`,
+      err instanceof AssemblyAIError && err.status === 502 &&
+        !/SyntaxError|TypeError|could not be reached/i.test(err.message) && calls.length === 1,
+      `calls=${calls.length} err=${String(err)}`
+    );
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   finished = true;
   process.exit(failed === 0 ? 0 : 1);
