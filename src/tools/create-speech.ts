@@ -365,7 +365,7 @@ export function registerCreateSpeech(server: McpServer): void {
           "and do not run it again to retry or to check; it keeps working until it expires. " +
           transferCheck +
           `With exit code 0, use the printed HTTP status. 200: ${outputFile} is the audio; tell the user where it is. ` +
-          `Any other status: nothing is billed, and ${outputFile} holds a JSON error; read its \`message\`, delete the file, and follow the message. ` +
+          `Any other status: nothing is billed, and ${outputFile} holds the error response (usually JSON); read its message (or \`message\` field), delete the file, and follow it. ` +
           "401 means the command expired: call create_speech again. " +
           `If curl cannot connect (e.g. "Could not resolve host"), your environment blocks ${new URL(ttsBaseUrl()).host}: ` +
           'tell the user to allow that host, or use delivery "inline". ' +
@@ -383,7 +383,7 @@ export function registerCreateSpeech(server: McpServer): void {
                 `and prints the HTTP status. ` + transferCheck +
                 `With exit code 0, 200: ${outputFile} is the audio, and ${chars} characters are billed to the user's ` +
                 `AssemblyAI account; tell the user where the file is. Any other status: nothing is billed, and ${outputFile} ` +
-                "holds a JSON error instead of audio; read its `message`, delete the file, and follow the message. " +
+                "holds the error response instead of audio (usually JSON); read its message (or `message` field), delete the file, and follow it. " +
                 "Do not run it again to retry or to check: it keeps working until it expires, and each run bills again. " +
                 "401 means the command expired: call create_speech again. " +
                 "In Windows PowerShell, run `command_powershell` from the structured result instead. " +
