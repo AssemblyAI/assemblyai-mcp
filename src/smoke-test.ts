@@ -4186,6 +4186,26 @@ async function run() {
     });
   }
 
+  // create_upload_url warns about cmd.exe ! delayed expansion and trailing backslashes
+  {
+    const prevSecret = process.env.UPLOAD_TOKEN_SECRET;
+    process.env.UPLOAD_TOKEN_SECRET = "s".repeat(40);
+    try {
+      await withClientServer(async (client) => {
+        const result = await callTool(client, "create_upload_url", {}, "k");
+        const next = String(result.structuredContent?.next_step ?? "");
+        assert(
+          "create_upload_url warns about ! delayed expansion and trailing backslash in cmd.exe",
+          next.includes("delayed expansion") && next.includes("trailing") || (next.includes("!") && next.includes("backslash")),
+          next
+        );
+      });
+    } finally {
+      if (prevSecret === undefined) delete process.env.UPLOAD_TOKEN_SECRET;
+      else process.env.UPLOAD_TOKEN_SECRET = prevSecret;
+    }
+  }
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);
