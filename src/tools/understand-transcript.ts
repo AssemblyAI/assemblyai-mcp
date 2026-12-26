@@ -73,10 +73,10 @@ export function registerUnderstandTranscript(server: McpServer): void {
           lines.push(...renderTranslations(response.translated_texts));
         }
         if (
-          response.utterances &&
-          response.utterances.some((u) => u.translated_texts && Object.keys(u.translated_texts).length > 0)
+          Array.isArray(response.utterances) &&
+          response.utterances.some((u) => u && u.translated_texts && Object.keys(u.translated_texts).length > 0)
         ) {
-          lines.push(...renderTranslatedUtterances(response.utterances));
+          lines.push(...renderTranslatedUtterances(response.utterances.filter((u): u is NonNullable<typeof u> => u != null)));
         }
         if (response.speech_understanding?.response) {
           lines.push(...renderSpeechUnderstanding(response.speech_understanding.response));

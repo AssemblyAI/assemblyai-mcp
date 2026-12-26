@@ -1350,6 +1350,30 @@ async function run() {
   });
 
   await withClientServer(async (client) => {
+    const translated = { speaker: "A", text: "hello", start: 0, end: 1200, translated_texts: { es: "hola" } };
+    for (const [label, utterances, hasTranslation] of [
+      ["null entry", [null], false],
+      ["non-array", { unexpected: true }, false],
+      ["mixed entries", [null, translated], true],
+    ] as const) {
+      resetMock([jsonResponse(200, { request_id: "req-null-utt", utterances })]);
+      const res = await callTool(
+        client,
+        "understand_transcript",
+        { transcript_id: "txn-null-utt", speech_understanding: { request: { translation: { target_languages: ["es"] } } } },
+        "k"
+      );
+      const text = res.content?.[0]?.text ?? "";
+      assert(
+        `understand_transcript preserves request ID and valid translations with ${label}`,
+        !res.isError && calls.length === 1 && text.includes("req-null-utt") &&
+          res.structuredContent?.request_id === "req-null-utt" && text.includes("es: hola") === hasTranslation,
+        text
+      );
+    }
+  });
+
+  await withClientServer(async (client) => {
     resetMock([]);
     const result = await callTool(
       client,
