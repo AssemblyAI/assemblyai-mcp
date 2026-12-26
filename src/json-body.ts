@@ -155,6 +155,11 @@ export function withJsonBodyCheck(
     // mcp-handler never answers HEAD, which Next.js sends to the GET export.
     if (req.method === "HEAD") return new Response(null, { status: 405, headers: { Allow: "POST, OPTIONS" } });
     if (req.method !== "POST") return handler(req);
+    const declared = Number(req.headers.get("content-length"));
+    if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+      void req.body?.cancel().catch(() => {});
+      return tooLarge();
+    }
     const budgetMs = bodyBudgetMs ?? remainingMs() - RETURN_RESERVE_MS;
     let read: BodyRead;
     try {

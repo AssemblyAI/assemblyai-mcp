@@ -227,6 +227,22 @@ async function runCase() {
   assert.equal(emptyBatchBody.error?.code, -32600, "POST /mcp empty batch returns JSON-RPC -32600");
   assert.equal(emptyBatchBody.id, null, "POST /mcp empty batch returns id: null");
 
+  // Declared Content-Length > 4 MB cancels the source stream without leaving a tee clone open.
+  const { MAX_BODY_BYTES } = await import("./json-body");
+  let sourceCancelled = false;
+  const oversized = new ReadableStream<Uint8Array>({
+    start() {},
+    cancel() { sourceCancelled = true; },
+  });
+  const tooBig = await POST(new Request("http://localhost/mcp", {
+    method: "POST",
+    headers: { ...headers, "content-type": "application/json", "content-length": String(MAX_BODY_BYTES + 1) },
+    body: oversized,
+    duplex: "half",
+  } as RequestInit));
+  assert.equal(tooBig.status, 413, "oversized declared Content-Length returns 413");
+  assert.equal(sourceCancelled, true, "oversized declared Content-Length cancels source body");
+
   await verifyDisconnectSafety(POST, headers);
 
   assert.deepEqual(urls, [], "no request path connects to Redis");
