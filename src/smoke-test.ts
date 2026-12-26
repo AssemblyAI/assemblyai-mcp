@@ -23,6 +23,10 @@ interface FetchCall {
 
 let calls: FetchCall[] = [];
 let nextResponses: Array<Response | (() => Response)> = [];
+// summarize_transcript reads the transcript before it calls the gateway. Tests about the gateway call get one without speakers.
+const noSpeakers = () => jsonResponse(200, { id: "txn", status: "completed", text: "hi", utterances: null });
+let summaryTranscript: () => Response = noSpeakers;
+let summarizing = false;
 
 const originalFetch = globalThis.fetch;
 
@@ -39,6 +43,7 @@ function installMockFetch() {
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     const method = init?.method ?? "GET";
+    if (summarizing && method === "GET") return summaryTranscript();
     const bytes = init?.body instanceof ArrayBuffer ? new Uint8Array(init.body.slice(0)) : null;
     const body = init?.body && !bytes ? String(init.body) : null;
     calls.push({ url, method, headers: captureHeaders(init), body, bytes });
@@ -87,6 +92,7 @@ async function callTool(
   args: Record<string, unknown>,
   bearerForExtra: string
 ): Promise<ToolResult> {
+  summarizing = name === "summarize_transcript";
   return (await client.callTool({
     name,
     arguments: args,
@@ -3691,6 +3697,57 @@ async function run() {
       );
     });
   }
+
+  // summarize_transcript shows the model who is speaking: the gateway's transcript_id only injects the plain text.
+  const meeting = {
+    id: "txn-meet",
+    status: "completed",
+    text: "I will send $& notes. I will book the room. Thanks.",
+    utterances: [
+      { speaker: "A", text: "I will send $& notes.", start: 0, end: 900 },
+      { speaker: "B", text: "I will book the room.", start: 1000, end: 1900 },
+      { speaker: "Priya Raman", text: "Thanks.", start: 2000, end: 2400 },
+    ],
+    unredacted_utterances: [{ speaker: "A", text: "SECRET", start: 0, end: 900 }],
+  };
+  const turns = "Speaker A: I will send $& notes.\nSpeaker B: I will book the room.\nPriya Raman: Thanks.";
+  const summarizeMeeting = async (args: Record<string, unknown>) =>
+    withClientServer(async (client) => {
+      resetMock([jsonResponse(200, { choices: [{ message: { content: "- done" } }] })]);
+      const result = await callTool(client, "summarize_transcript", { transcript_id: "txn-meet", ...args }, "k");
+      return { result, body: JSON.parse(calls[0]?.body ?? "{}"), calls: calls.length };
+    });
+  summaryTranscript = () => jsonResponse(200, meeting);
+  {
+    const { result, body } = await summarizeMeeting({ style: "action_items" });
+    const content: string = body.messages?.[0]?.content ?? "";
+    assert("speakers: the prompt holds each turn with its speaker", !result.isError && content.endsWith(`\n\n${turns}`), content);
+    assert("speakers: no tag or transcript_id is left for the gateway to fill in",
+      !content.includes("{{ transcript }}") && !("transcript_id" in body), JSON.stringify(body));
+    assert("speakers: unredacted turns are never sent", !JSON.stringify(body).includes("SECRET"), JSON.stringify(body));
+    assert("speakers: the result still names the transcript",
+      result.structuredContent?.transcript_id === "txn-meet" && result.structuredContent?.summary === "- done",
+      JSON.stringify(result.structuredContent));
+  }
+  {
+    const { body } = await summarizeMeeting({ style: "custom", custom_prompt: "Notes: {{transcript}} End." });
+    assert("speakers: the turns replace the tag in a custom prompt",
+      body.messages?.[0]?.content === `Notes: ${turns} End.`, JSON.stringify(body));
+  }
+  for (const [label, utterances] of [["null", null], ["empty", []]] as const) {
+    summaryTranscript = () => jsonResponse(200, { ...meeting, utterances });
+    const { body } = await summarizeMeeting({});
+    assert(`speakers: with ${label} utterances the request is unchanged`,
+      body.transcript_id === "txn-meet" && body.messages?.[0]?.content.endsWith("\n\n{{ transcript }}"), JSON.stringify(body));
+  }
+  for (const [status, expected] of [[401, "rejected the API key"], [404, "could not find transcript txn-meet"], [429, "Wait 7 seconds"]] as const) {
+    summaryTranscript = () => new Response("{}", { status, headers: { "Retry-After": "7" } });
+    const { result, calls: billed } = await summarizeMeeting({});
+    const text = result.content?.[0]?.text ?? "";
+    assert(`speakers: ${status} on the transcript read stops before the billable call`,
+      result.isError === true && billed === 0 && text.includes(expected) && !text.includes("LLM Gateway"), `calls=${billed} ${text}`);
+  }
+  summaryTranscript = noSpeakers;
 
   // 65. a blank custom_prompt falls back to the style prompt instead of an empty instruction
   for (const blank of ["", "   "]) {

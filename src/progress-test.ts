@@ -40,7 +40,8 @@ const INTERVAL_MS = 10_000;
 
 let gatewayCalls = 0;
 let settle: ((response: Response) => void) | undefined;
-globalThis.fetch = (async () => {
+globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+  if (init?.method === "GET") return json(200, { id: "abc", status: "completed", utterances: null });
   gatewayCalls++;
   return new Promise<Response>((resolve) => {
     settle = resolve;
