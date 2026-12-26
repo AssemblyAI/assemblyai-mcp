@@ -13,6 +13,7 @@ import { mock } from "node:test";
 
 const cases = [
   { name: "no Redis", redis: undefined, kv: undefined },
+  { name: "uploads and speech on", redis: undefined, kv: undefined, optionalTools: true },
   { name: "REDIS_URL set", redis: "redis://127.0.0.1:6379/1", kv: undefined },
   { name: "KV_URL set", redis: undefined, kv: "redis://127.0.0.1:6379/2" },
 ];
@@ -98,6 +99,26 @@ async function runCase() {
   assert.equal(initialized.result.serverInfo.name, manifest.name);
   assert.equal(initialized.result.serverInfo.version, manifest.version);
   assert.ok(initialized.result.capabilities.tools);
+
+  // Claude Code loads only tool names and these instructions at session start.
+  const instructions = initialized.result.instructions;
+  assert.equal(typeof instructions, "string", "initialize returns server instructions");
+  assert.ok(instructions.length <= 2048, `instructions are ${instructions.length} characters`);
+  const listing = await POST(new Request("http://localhost/mcp", {
+    method: "POST",
+    headers: { ...headers, accept: "application/json, text/event-stream", "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+  }));
+  const listed = (await listing.text()).split("\n").find((line) => line.startsWith("data:"));
+  assert.ok(listed, "tools/list answers");
+  const tools: { name: string; inputSchema: { properties?: object } }[] = JSON.parse(listed.slice(5)).result.tools;
+  const toolNames = tools.map((tool) => tool.name);
+  assert.equal(toolNames.includes("create_upload_url"), Boolean(process.env.UPLOAD_TOKEN_SECRET));
+  assert.equal(toolNames.includes("create_speech"), process.env.TTS_ENABLED === "1");
+  const mentioned = new Set([...instructions.matchAll(/`(\w+)`/g)].map((match) => match[1]));
+  for (const name of toolNames) assert.ok(mentioned.has(name), `instructions mention ${name}`);
+  const known = new Set([...toolNames, ...tools.flatMap((tool) => Object.keys(tool.inputSchema.properties ?? {})), "transcript_id"]);
+  for (const name of mentioned) assert.ok(known.has(name), `instructions name ${name}, which this server does not offer`);
 
   // A batch that cancels its own request must still get a complete response (#204).
   const selfCancel = await POST(new Request("http://localhost/mcp", {
@@ -407,8 +428,11 @@ if (process.argv.includes("--case")) {
     const env = { ...process.env };
     delete env.REDIS_URL;
     delete env.KV_URL;
+    delete env.UPLOAD_TOKEN_SECRET;
+    delete env.TTS_ENABLED;
     if (scenario.redis !== undefined) env.REDIS_URL = scenario.redis;
     if (scenario.kv !== undefined) env.KV_URL = scenario.kv;
+    if (scenario.optionalTools) Object.assign(env, { UPLOAD_TOKEN_SECRET: "route-test-secret-".repeat(3), TTS_ENABLED: "1" });
     const child = spawnSync(process.execPath, [
       "--import", "tsx", "--experimental-test-module-mocks", fileURLToPath(import.meta.url), "--case",
     ], { env, encoding: "utf8", timeout: 10_000 });
