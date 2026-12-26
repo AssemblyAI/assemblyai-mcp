@@ -110,15 +110,21 @@ export function renderTranslations(translatedTexts: Record<string, string>): str
   return lines;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 export function renderTranslatedUtterances(utterances: TranslatedUtterance[]): string[] {
   const withTranslations = utterances.filter(
-    (u) => u.translated_texts && Object.keys(u.translated_texts).length > 0
+    (u) => isRecord(u.translated_texts) && Object.keys(u.translated_texts).length > 0
   );
   if (withTranslations.length === 0) return [];
   const lines = ["", "--- translated_utterances (per-speaker; start/end ms from audio start) ---"];
   for (const u of withTranslations) {
     for (const [lang, text] of Object.entries(u.translated_texts!)) {
-      lines.push(`[${u.speaker}] ${formatMs(u.start)}–${formatMs(u.end)} ${lang}: ${text}`);
+      if (typeof text === "string") {
+        lines.push(`[${u.speaker}] ${formatMs(u.start)}–${formatMs(u.end)} ${lang}: ${text}`);
+      }
     }
   }
   return lines;
@@ -197,21 +203,21 @@ export function renderSpeechUnderstanding(response: SpeechUnderstandingResponse)
     switch (feature) {
       case "speaker_identification": {
         const mapping = response.speaker_identification?.mapping;
-        if (mapping && Object.keys(mapping).length > 0) {
-          lines.push(...renderSpeakerIdentification(mapping));
+        if (isRecord(mapping) && Object.keys(mapping).length > 0) {
+          lines.push(...renderSpeakerIdentification(mapping as Record<string, string>));
         }
         break;
       }
       case "custom_formatting": {
         const cf = response.custom_formatting;
-        if (cf?.formatted_text) {
+        if (typeof cf?.formatted_text === "string" && cf.formatted_text) {
           lines.push(...renderCustomFormatting(cf.formatted_text));
           if (cf.formatted_utterances && cf.formatted_utterances.length > 0) {
             for (const u of cf.formatted_utterances) {
               lines.push(`[${u.speaker}] ${formatMs(u.start)}–${formatMs(u.end)}: ${u.text}`);
             }
           }
-        } else if (cf?.mapping && Object.keys(cf.mapping).length > 0) {
+        } else if (isRecord(cf?.mapping) && Object.keys(cf.mapping).length > 0) {
           lines.push("", CUSTOM_FORMATTING_HEADER);
           for (const [original, formatted] of Object.entries(cf.mapping)) {
             lines.push(`${original} → ${formatted}`);

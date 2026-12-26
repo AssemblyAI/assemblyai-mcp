@@ -11,7 +11,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { registerTools } from "./server";
 import { log, logError, MAX_LOG_FIELD_CHARS, MAX_LOG_STACK_CHARS } from "./log";
 import { MAX_BODY_BYTES, MAX_JSON_DEPTH, withJsonBodyCheck } from "./json-body";
-import { renderSuSummary } from "./transcript-sections";
+import { renderSpeechUnderstanding, renderSuSummary, renderTranslatedUtterances } from "./transcript-sections";
 
 interface FetchCall {
   url: string;
@@ -4184,6 +4184,27 @@ async function run() {
         );
       }
     });
+  }
+
+  // renderTranslatedUtterances and renderSpeechUnderstanding ignore non-object maps and non-string text
+  {
+    const badUtt = renderTranslatedUtterances([
+      { speaker: "A", text: "hi", start: 0, end: 1000, translated_texts: "es" as unknown as Record<string, string> },
+    ]);
+    assert(
+      "renderTranslatedUtterances ignores string translated_texts instead of splitting characters",
+      badUtt.length === 0,
+      JSON.stringify(badUtt)
+    );
+    const badSu = renderSpeechUnderstanding({
+      speaker_identification: { status: "success", mapping: "AB" as unknown as Record<string, string> },
+      custom_formatting: { status: "success", formatted_text: { bad: true } as unknown as string },
+    });
+    assert(
+      "renderSpeechUnderstanding ignores string mapping and non-string formatted_text",
+      badSu.length === 0,
+      JSON.stringify(badSu)
+    );
   }
 
   globalThis.fetch = originalFetch;
