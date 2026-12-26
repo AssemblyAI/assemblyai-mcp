@@ -192,7 +192,19 @@ export async function submitTranscript(
     if (value !== undefined) payload[key] = value;
   }
   // retries=1: POST /v2/transcript is billable and non-idempotent; a retry on 5xx could double-charge.
-  return requestWithRetry<TranscriptRecord>(apiKey, "POST", "/v2/transcript", payload, 1);
+  const record = await requestWithRetry<unknown>(apiKey, "POST", "/v2/transcript", payload, 1);
+  return assertTranscriptRecord(record);
+}
+
+function assertTranscriptRecord(value: unknown): TranscriptRecord {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new AssemblyAIError("AssemblyAI returned an invalid transcript response.", 502);
+  }
+  const record = value as { id?: unknown; status?: unknown };
+  if (typeof record.id !== "string" || record.id.length === 0 || typeof record.status !== "string") {
+    throw new AssemblyAIError("AssemblyAI returned an invalid transcript response.", 502);
+  }
+  return value as TranscriptRecord;
 }
 
 function transcriptPath(transcriptId: string): string {
@@ -206,11 +218,12 @@ export async function getTranscript(
   apiKey: string,
   transcriptId: string
 ): Promise<TranscriptRecord> {
-  return requestWithRetry<TranscriptRecord>(
+  const record = await requestWithRetry<unknown>(
     apiKey,
     "GET",
     transcriptPath(transcriptId)
   );
+  return assertTranscriptRecord(record);
 }
 
 interface RedactedAudioResponse {
@@ -222,13 +235,17 @@ export async function getRedactedAudio(
   apiKey: string,
   transcriptId: string
 ): Promise<RedactedAudioResponse> {
-  return requestWithRetry<RedactedAudioResponse>(
+  const record = await requestWithRetry<unknown>(
     apiKey,
     "GET",
     `${transcriptPath(transcriptId)}/redacted-audio`,
     undefined,
     1
   );
+  if (!record || typeof record !== "object" || Array.isArray(record)) {
+    throw new AssemblyAIError("AssemblyAI returned an invalid redacted audio response.", 502);
+  }
+  return record as RedactedAudioResponse;
 }
 
 export async function deleteTranscript(
@@ -282,7 +299,17 @@ export async function uploadFile(
       }
       throw err;
     }
-    body = await response.json();
+    try {
+      body = await response.json();
+    } catch (parseErr) {
+      if (signal.aborted || (parseErr instanceof Error && parseErr.name === "TimeoutError")) {
+        throw parseErr;
+      }
+      if (parseErr instanceof SyntaxError) {
+        throw new AssemblyAIError("AssemblyAI upload returned an invalid response.", 502);
+      }
+      throw parseErr;
+    }
   } catch (err) {
     if (err instanceof AssemblyAIError) throw err;
     if (signal.aborted || (err instanceof Error && err.name === "TimeoutError")) {
