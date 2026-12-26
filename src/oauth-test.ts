@@ -3,6 +3,7 @@ import { withMcpAuth } from "mcp-handler";
 import * as pathAwareResourceRoute from "../app/.well-known/oauth-protected-resource/mcp/route";
 import { GET as resourceMetadata, OPTIONS as resourceOptions } from "../app/.well-known/oauth-protected-resource/route";
 import { OPTIONS as mcpOptions, POST as mcpPost } from "../app/mcp/[[...path]]/route";
+import { publicOrigin } from "./origin";
 import {
   clearExchangeCache,
   type ExchangeDeps,
@@ -1210,6 +1211,25 @@ async function run() {
       "exchangeUpstream passes redirect: 'error' to fetch",
       seenRedirect === "error",
       `redirect=${String(seenRedirect)}`
+    );
+  }
+
+  // publicOrigin rejects port :0
+  {
+    assert(
+      "publicOrigin rejects port :0 and falls back to production origin",
+      publicOrigin("mcp.assemblyai.com:0", null) === "https://mcp.assemblyai.com",
+      publicOrigin("mcp.assemblyai.com:0", null)
+    );
+    assert(
+      "publicOrigin rejects local port :0",
+      publicOrigin("localhost:0", null) === "https://mcp.assemblyai.com",
+      publicOrigin("localhost:0", null)
+    );
+    assert(
+      "publicOrigin preserves valid non-zero port",
+      publicOrigin("localhost:3000", null) === "http://localhost:3000",
+      publicOrigin("localhost:3000", null)
     );
   }
 
