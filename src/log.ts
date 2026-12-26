@@ -41,7 +41,11 @@ export function log(event: LogEvent) {
 export function scrubForLog(text: string | undefined): string | undefined {
   if (!text) return text;
   return text
-    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>)]+/gi, "[url]")
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, (match) =>
+      match.endsWith(")") && !match.includes("(") ? "[url])" : "[url]"
+    )
+    .replace(/\b(authorization:\s*(?:basic|bearer)\s+)\S+/gi, "$1[redacted]")
+    .replace(/\b(bearer\s+)\S+/gi, "$1[redacted]")
     .replace(/\b[A-Za-z0-9_\-]{24,}\b/g, "[redacted]");
 }
 
