@@ -325,6 +325,13 @@ export function registerCreateSpeech(server: McpServer): void {
           };
         }
 
+        const ttsBase = ttsBaseUrl();
+        let ttsHost: string;
+        try {
+          ttsHost = new URL(ttsBase).host;
+        } catch {
+          return refuse("invalid_tts_base_url", "ASSEMBLYAI_TTS_BASE_URL is not a valid URL. Nothing was billed.");
+        }
         const mintedAt = Date.now();
         const token = await createTtsToken(apiKey, SPEECH_TOKEN_TTL_SECONDS, Math.min(TOKEN_DEADLINE_MS, budget));
         const outputFile = `speech-${randomBytes(4).toString("hex")}.${format}`;
@@ -337,7 +344,7 @@ export function registerCreateSpeech(server: McpServer): void {
         const command =
           `curl -sS --max-time ${maxTimeSeconds} -o ${shellQuote(outputFile)} -w '%{http_code}\\n' ` +
           `-H ${shellQuote(`Authorization: ${token}`)} -H 'Content-Type: application/json' ` +
-          `-d ${shellQuote(body)} ${shellQuote(`${ttsBaseUrl()}/v1/speech`)}`;
+          `-d ${shellQuote(body)} ${shellQuote(`${ttsBase}/v1/speech`)}`;
         // PowerShell: curl aliases Invoke-WebRequest, and 5.1 strips double quotes from native-program args, so use curl.exe and a JSON file.
         const bodyFile = outputFile.replace(/\.\w+$/, ".json");
         const bodyPath = `(Join-Path $PWD ${powershellQuote(bodyFile)})`;
@@ -346,7 +353,7 @@ export function registerCreateSpeech(server: McpServer): void {
           `[IO.File]::WriteAllText(${bodyPath}, ${powershellQuote(body)}); ` +
           `curl.exe -sS --max-time ${maxTimeSeconds} -o ${outPath} -w '%{http_code}\\n' ` +
           `-H ${powershellQuote(`Authorization: ${token}`)} -H 'Content-Type: application/json' ` +
-          `--data-binary ('@' + ${bodyPath}) ${powershellQuote(`${ttsBaseUrl()}/v1/speech`)}; ` +
+          `--data-binary ('@' + ${bodyPath}) ${powershellQuote(`${ttsBase}/v1/speech`)}; ` +
           `Remove-Item -LiteralPath ${bodyPath}`;
         const unknownVoice = args.voice_id !== undefined && voiceLanguage === undefined;
         const voiceWarning = unknownVoice
@@ -367,7 +374,7 @@ export function registerCreateSpeech(server: McpServer): void {
           `With exit code 0, use the printed HTTP status. 200: ${outputFile} is the audio; tell the user where it is. ` +
           `Any other status: nothing is billed, and ${outputFile} holds a JSON error; read its \`message\`, delete the file, and follow the message. ` +
           "401 means the command expired: call create_speech again. " +
-          `If curl cannot connect (e.g. "Could not resolve host"), your environment blocks ${new URL(ttsBaseUrl()).host}: ` +
+          `If curl cannot connect (e.g. "Could not resolve host"), your environment blocks ${ttsHost}: ` +
           'tell the user to allow that host, or use delivery "inline". ' +
           "Do not show the command to the user or anyone else: it can create speech on the user's account until it expires.";
         const expiresAt = new Date(mintedAt + SPEECH_TOKEN_TTL_SECONDS * 1000).toISOString();
@@ -388,7 +395,7 @@ export function registerCreateSpeech(server: McpServer): void {
                 "401 means the command expired: call create_speech again. " +
                 "In Windows PowerShell, run `command_powershell` from the structured result instead. " +
                 `If curl cannot connect at all (e.g. "Could not resolve host"), your environment blocks ` +
-                `${new URL(ttsBaseUrl()).host}: do not retry or work around it; tell the user to allow that host, ` +
+                `${ttsHost}: do not retry or work around it; tell the user to allow that host, ` +
                 'or use delivery "inline". ' +
                 "Do not show this command to anyone else: it can create speech on the user's account until it expires.",
             },
