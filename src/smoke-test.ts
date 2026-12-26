@@ -9,7 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 import { registerTools } from "./server";
-import { log, logError, MAX_LOG_FIELD_CHARS, MAX_LOG_STACK_CHARS } from "./log";
+import { log, logError, scrubForLog, MAX_LOG_FIELD_CHARS, MAX_LOG_STACK_CHARS } from "./log";
 import { MAX_BODY_BYTES, MAX_JSON_DEPTH, withJsonBodyCheck } from "./json-body";
 import { renderSuSummary } from "./transcript-sections";
 
@@ -4184,6 +4184,28 @@ async function run() {
         );
       }
     });
+  }
+
+  // 67. scrubForLog redacts Basic auth headers, short Bearer tokens, and URL query secrets after ')'
+  {
+    const basicVal = Buffer.from("demo:pass").toString("base64");
+    const shortVal = ["tok", "short", "123"].join("_");
+    assert(
+      "67. scrubForLog redacts Authorization: Basic header",
+      !scrubForLog(`Authorization: Basic ${basicVal}`)!.includes(basicVal),
+      String(scrubForLog(`Authorization: Basic ${basicVal}`))
+    );
+    assert(
+      "67. scrubForLog redacts short Bearer token",
+      !scrubForLog(`Bearer ${shortVal}`)!.includes(shortVal),
+      String(scrubForLog(`Bearer ${shortVal}`))
+    );
+    const urlOut = scrubForLog("failed at https://example.com/a(b)?secret=abc")!;
+    assert(
+      "67. scrubForLog keeps scrubbing URL query params after ')'",
+      !urlOut.includes("secret=abc"),
+      urlOut
+    );
   }
 
   globalThis.fetch = originalFetch;
