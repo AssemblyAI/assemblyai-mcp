@@ -271,6 +271,7 @@ export async function uploadFile(
       headers: { Authorization: apiKey, "Content-Type": "application/octet-stream" },
       body: data,
       signal,
+      redirect: "error",
     });
     if (!response.ok) {
       let err: AssemblyAIError;
@@ -370,6 +371,7 @@ async function attemptRequest<T>(
         },
         body: body ? JSON.stringify(body) : undefined,
         signal,
+        redirect: "error",
       });
       onStatus?.(response.status);
       // fetch resolves at the headers, so a dropped connection can still fail while the body is read.

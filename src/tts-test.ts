@@ -1376,6 +1376,24 @@ async function run() {
     );
   }
 
+  // Outbound TTS fetch calls must pass redirect: "error" so 307/308 cannot replay billable speech POSTs.
+  {
+    const redirects: Array<RequestRedirect | undefined> = [];
+    globalThis.fetch = (async (_input, init) => {
+      redirects.push(init?.redirect);
+      return json(200, { token: "TMP-TOKEN-ok" });
+    }) as typeof fetch;
+    await createTtsToken(KEY, SPEECH_TOKEN_TTL_SECONDS, 5000);
+    assert("createTtsToken passes redirect: 'error' to fetch", redirects[0] === "error", `redirect=${String(redirects[0])}`);
+    redirects.length = 0;
+    globalThis.fetch = (async (_input, init) => {
+      redirects.push(init?.redirect);
+      return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { "Content-Type": "audio/mpeg" } });
+    }) as typeof fetch;
+    await createSpeech(KEY, { text: "Hello.", voice_id: "ash", format: "mp3" });
+    assert("createSpeech passes redirect: 'error' to fetch", redirects[0] === "error", `redirect=${String(redirects[0])}`);
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   finished = true;
   process.exit(failed === 0 ? 0 : 1);
