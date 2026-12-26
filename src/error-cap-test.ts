@@ -133,22 +133,6 @@ async function run() {
     );
   }
 
-  let assemblyBytes = 0;
-  globalThis.fetch = (async () => new Response(countingBody(FIVE_MB, n => { assemblyBytes += n; }), { status: 400 })) as typeof fetch;
-  try {
-    await requestWithRetry("test-key", "GET", "/v2/transcript/test", undefined, 1);
-    assert("AssemblyAI error path throws", false);
-  } catch (error) {
-    assert("the active AssemblyAI retry path caps upstream error bodies", assemblyBytes <= MAX_ERROR_BODY_BYTES + 2 * CHUNK,
-      `streamed ${assemblyBytes} bytes`);
-  }
-
-  const smallBody = JSON.stringify({ error: "bad voice" });
-  assert(
-    "small bodies are preserved exactly",
-    (await readErrorText(new Response(smallBody, { status: 400 }))) === smallBody
-  );
-
   globalThis.fetch = (async () =>
     new Response(JSON.stringify({ error: "e".repeat(2000) }), { status: 400 })) as typeof fetch;
   try {
@@ -167,6 +151,22 @@ async function run() {
     const msg = err instanceof Error ? err.message : String(err);
     assert("createTtsToken skips blank error field and falls through to message", msg === "HTTP 400: real token error", msg);
   }
+
+  let assemblyBytes = 0;
+  globalThis.fetch = (async () => new Response(countingBody(FIVE_MB, n => { assemblyBytes += n; }), { status: 400 })) as typeof fetch;
+  try {
+    await requestWithRetry("test-key", "GET", "/v2/transcript/test", undefined, 1);
+    assert("AssemblyAI error path throws", false);
+  } catch (error) {
+    assert("the active AssemblyAI retry path caps upstream error bodies", assemblyBytes <= MAX_ERROR_BODY_BYTES + 2 * CHUNK,
+      `streamed ${assemblyBytes} bytes`);
+  }
+
+  const smallBody = JSON.stringify({ error: "bad voice" });
+  assert(
+    "small bodies are preserved exactly",
+    (await readErrorText(new Response(smallBody, { status: 400 }))) === smallBody
+  );
 
   const huge = "x".repeat(FIVE_MB);
   globalThis.fetch = (async () => new Response(huge, { status: 400 })) as typeof fetch;
