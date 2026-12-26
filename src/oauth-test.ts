@@ -1213,6 +1213,29 @@ async function run() {
     );
   }
 
+  // Untrimmed serviceToken must be trimmed once before header send and redaction.
+  {
+    clearExchangeCache();
+    const logs: string[] = [];
+    const origLog = console.log;
+    console.log = (line: string) => logs.push(line);
+    try {
+      const { deps } = stub(
+        [Response.json({ detail: "bad my-svc-secret-123" }, { status: 401 })],
+        { serviceToken: async () => "  my-svc-secret-123  " }
+      );
+      const res = await withOAuthExchange(recorder().handler, deps)(mcpRequest(accessToken(undefined, "trim-svc")));
+      const text = await res.text();
+      assert(
+        "trimmed serviceToken is redacted from response and logs",
+        !text.includes("my-svc-secret-123") && !logs.join("\n").includes("my-svc-secret-123"),
+        `body=${text}`
+      );
+    } finally {
+      console.log = origLog;
+    }
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 }

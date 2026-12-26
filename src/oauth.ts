@@ -237,10 +237,11 @@ async function exchangeUpstream(
   const deadline = AbortSignal.timeout(deps.timeoutMs);
   let serviceToken: string;
   try {
-    serviceToken = await untilAborted(deps.serviceToken(), deadline);
-    if (typeof serviceToken !== "string" || serviceToken.trim().length === 0) {
+    const rawServiceToken = await untilAborted(deps.serviceToken(), deadline);
+    if (typeof rawServiceToken !== "string" || rawServiceToken.trim().length === 0) {
       throw new Error("empty service token");
     }
+    serviceToken = rawServiceToken.trim();
   } catch (error) {
     const timedOut = error instanceof Error && error.name === "TimeoutError";
     log({
