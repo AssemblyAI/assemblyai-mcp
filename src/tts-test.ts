@@ -1376,6 +1376,23 @@ async function run() {
     );
   }
 
+  // ttsError must reject negative retry_after_seconds and cap body.message to 500 chars
+  await withClient(async (client) => {
+    resetMock([
+      new Response(
+        JSON.stringify({ code: "rate_limited", message: "M".repeat(2000), retry_after_seconds: -5 }),
+        { status: 429, headers: { "Content-Type": "application/json" } }
+      ),
+    ]);
+    const res = await speak(client, { text: "Hello", delivery: "inline" });
+    const msg = textOf(res);
+    assert(
+      "ttsError ignores negative retry_after_seconds and caps body.message",
+      res.isError === true && !msg.includes("-5 seconds") && msg.length < 700,
+      `len=${msg.length} tail=${msg.slice(-80)}`
+    );
+  });
+
   console.log(`\n${passed} passed, ${failed} failed`);
   finished = true;
   process.exit(failed === 0 ? 0 : 1);
