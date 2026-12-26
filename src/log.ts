@@ -42,6 +42,7 @@ export function scrubForLog(text: string | undefined): string | undefined {
   if (!text) return text;
   return text
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>)]+/gi, "[url]")
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "[redacted]")
     .replace(/\b[A-Za-z0-9_\-]{24,}\b/g, "[redacted]");
 }
 

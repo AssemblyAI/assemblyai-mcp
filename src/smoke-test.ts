@@ -9,7 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 import { registerTools } from "./server";
-import { log, logError, MAX_LOG_FIELD_CHARS, MAX_LOG_STACK_CHARS } from "./log";
+import { log, logError, scrubForLog, MAX_LOG_FIELD_CHARS, MAX_LOG_STACK_CHARS } from "./log";
 import { MAX_BODY_BYTES, MAX_JSON_DEPTH, withJsonBodyCheck } from "./json-body";
 import { renderSuSummary } from "./transcript-sections";
 
@@ -4184,6 +4184,18 @@ async function run() {
         );
       }
     });
+  }
+
+  // 67. scrubForLog redacts JWTs even when segments are shorter than 24 characters
+  {
+    const part = (obj: object) => Buffer.from(JSON.stringify(obj)).toString("base64url");
+    const shortJwt = [part({ alg: "HS256" }), part({ sub: "123456" }), "shortSig1234567890"].join(".");
+    const scrubbed = scrubForLog(`Bad token ${shortJwt} rejected`);
+    assert(
+      "67. scrubForLog redacts JWTs with short segments",
+      scrubbed === "Bad token [redacted] rejected",
+      String(scrubbed)
+    );
   }
 
   globalThis.fetch = originalFetch;
