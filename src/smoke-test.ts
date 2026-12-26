@@ -4186,6 +4186,36 @@ async function run() {
     });
   }
 
+  // submit_transcript rejects blank or whitespace-only webhook auth header name/value
+  {
+    await withClientServer(async (client) => {
+      for (const [label, name, value] of [
+        ["blank name", "", "secret"],
+        ["whitespace name", "   ", "secret"],
+        ["blank value", "X-Hook-Secret", ""],
+        ["whitespace value", "X-Hook-Secret", "   "],
+      ] as const) {
+        resetMock([]);
+        const result = await callTool(
+          client,
+          "submit_transcript",
+          {
+            audio_url: "https://example.com/a.mp3",
+            webhook_url: "https://example.com/hook",
+            webhook_auth_header_name: name,
+            webhook_auth_header_value: value,
+          },
+          "k"
+        );
+        assert(
+          `submit_transcript rejects ${label} for webhook auth header`,
+          result.isError === true && calls.length === 0,
+          `isError=${result.isError} calls=${calls.length} text=${result.content?.[0]?.text}`
+        );
+      }
+    });
+  }
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);
