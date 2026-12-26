@@ -4186,6 +4186,31 @@ async function run() {
     });
   }
 
+  // understand_transcript rejects null and non-object 200 responses without TypeError
+  {
+    await withClientServer(async (client) => {
+      for (const [label, body] of [
+        ["null", null],
+        ["array", []],
+        ["string", "ok"],
+      ] as const) {
+        resetMock([jsonResponse(200, body)]);
+        const result = await callTool(
+          client,
+          "understand_transcript",
+          { transcript_id: "txn-und-bad", speech_understanding: { request: { action_items: {} } } },
+          "k"
+        );
+        const text = result.content?.[0]?.text ?? "";
+        assert(
+          `understand_transcript rejects ${label} 200 response as invalid gateway response`,
+          result.isError === true && /invalid response/i.test(text) && !/TypeError/i.test(text) && calls.length === 1,
+          text
+        );
+      }
+    });
+  }
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);
