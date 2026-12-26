@@ -1213,6 +1213,76 @@ async function run() {
     );
   }
 
+  // past api_key_rotates_at must not be stored in the positive cache or evict live entries
+  {
+    clearExchangeCache();
+    const now = Date.now();
+    let liveCalls = 0;
+    let deadCalls = 0;
+    const liveTok = accessToken(now + 3_600_000, "live-keep");
+    const deadTok = accessToken(now + 3_600_000, "dead-0");
+    const handler = withOAuthExchange(async () => new Response("ok"), {
+      fetch: async (_url, init) => {
+        const auth = new Headers(init?.headers).get("Authorization") ?? "";
+        if (auth.includes(liveTok)) {
+          liveCalls++;
+          return Response.json({ api_key: "live-key", api_key_rotates_at: new Date(now + 300_000).toISOString() });
+        }
+        deadCalls++;
+        return Response.json({ api_key: "dead-key", api_key_rotates_at: new Date(now - 60_000).toISOString() });
+      },
+      serviceToken: async () => "svc",
+      now: () => now,
+      timeoutMs: 5000,
+    });
+    await handler(mcpRequest(liveTok));
+    for (let i = 0; i < 1000; i++) {
+      const tok = i === 0 ? deadTok : accessToken(now + 3_600_000, `dead-${i}`);
+      await handler(mcpRequest(tok));
+    }
+    await handler(mcpRequest(liveTok));
+    assert(
+      "past api_key_rotates_at does not evict live cached entries",
+      liveCalls === 1 && deadCalls === 1000,
+      `liveCalls=${liveCalls} deadCalls=${deadCalls}`
+    );
+  }
+
+  // keys that rotate while the upstream exchange is in flight must not be cached or evict live entries
+  {
+    clearExchangeCache();
+    let clock = Date.now();
+    let liveCalls = 0;
+    let shortCalls = 0;
+    const liveTok = accessToken(clock + 3_600_000, "live-inflight");
+    const handler = withOAuthExchange(async () => new Response("ok"), {
+      fetch: async (_url, init) => {
+        const auth = new Headers(init?.headers).get("Authorization") ?? "";
+        if (auth.includes(liveTok)) {
+          liveCalls++;
+          return Response.json({ api_key: "live-key", api_key_rotates_at: new Date(clock + 300_000).toISOString() });
+        }
+        const rotatesAt = new Date(clock + 50).toISOString();
+        clock += 100;
+        shortCalls++;
+        return Response.json({ api_key: "short-key", api_key_rotates_at: rotatesAt });
+      },
+      serviceToken: async () => "svc",
+      now: () => clock,
+      timeoutMs: 5000,
+    });
+    await handler(mcpRequest(liveTok));
+    for (let i = 0; i < 1000; i++) {
+      await handler(mcpRequest(accessToken(clock + 3_600_000, `short-${i}`)));
+    }
+    await handler(mcpRequest(liveTok));
+    assert(
+      "api_key_rotates_at expiring during exchange does not evict live cached entries",
+      liveCalls === 1 && shortCalls === 1000,
+      `liveCalls=${liveCalls} shortCalls=${shortCalls}`
+    );
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 }
