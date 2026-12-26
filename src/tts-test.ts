@@ -1324,6 +1324,14 @@ async function run() {
     );
   });
 
+  // A transport interruption while reading the token still permits a safe retry.
+  resetMock([
+    new Response(new ReadableStream({ start(controller) { controller.error(new TypeError("terminated")); } })),
+    tokenOk(),
+  ]);
+  const recovered = await createTtsToken(KEY, SPEECH_TOKEN_TTL_SECONDS, 5000);
+  assert("token body interruption retries once", recovered === "TMP-TOKEN-abc" && calls.length === 2);
+
   // Malformed 200 OK token bodies fail with 502 without retrying.
   for (const [label, body] of [
     ["null", "null"],

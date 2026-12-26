@@ -296,7 +296,7 @@ export async function createTtsToken(
       try {
         body = await response.json();
       } catch (parseErr) {
-        if (signal.aborted) throw parseErr;
+        if (signal.aborted || !(parseErr instanceof SyntaxError)) throw parseErr;
         throw new AssemblyAIError("The token service returned an invalid response.", 502);
       }
       if (!body || typeof body !== "object" || Array.isArray(body)) {
