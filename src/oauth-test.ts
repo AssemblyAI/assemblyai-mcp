@@ -1213,6 +1213,31 @@ async function run() {
     );
   }
 
+  // Malformed api_key values must fail closed with 503 and must not poison the 5-minute cache.
+  {
+    const verifyToken = async (_req: Request, bearer?: string) =>
+      bearer && bearer.trim() ? { token: bearer.trim(), scopes: [], clientId: "test" } : undefined;
+    for (const badKey of ["   ", "  abc", "key1 extra", "a\r\nb"]) {
+      clearExchangeCache();
+      const { deps, exchanges } = stub([
+        Response.json({ api_key: badKey }),
+        keyResponse("recovered-key"),
+      ]);
+      const wrapped = withOAuthExchange(
+        withMissingCredentialsChallenge(withMcpAuth(recorder().handler, verifyToken, { required: true })),
+        deps
+      );
+      const tok = accessToken(undefined, `bad-key-${encodeURIComponent(badKey)}`);
+      const first = await wrapped(mcpRequest(tok));
+      const second = await wrapped(mcpRequest(tok));
+      assert(
+        `malformed api_key ${JSON.stringify(badKey)} returns 503 and is not cached`,
+        first.status === 503 && second.status === 200 && exchanges.length === 2,
+        `first=${first.status} second=${second.status} exchanges=${exchanges.length}`
+      );
+    }
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 }
