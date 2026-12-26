@@ -262,6 +262,7 @@ async function exchangeUpstream(
         Accept: "application/json",
       },
       signal: deadline,
+      redirect: "error",
     });
   } catch (error) {
     const timedOut = error instanceof Error && error.name === "TimeoutError";
