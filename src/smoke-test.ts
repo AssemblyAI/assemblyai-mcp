@@ -4186,6 +4186,35 @@ async function run() {
     });
   }
 
+  // 68. upload tokens reject whitespace-only secrets, empty keys, non-finite exp, and non-canonical base64url
+  {
+    const { createUploadToken, readUploadToken, uploadsConfigured } = await import("./upload-token");
+    const saved = process.env.UPLOAD_TOKEN_SECRET;
+    process.env.UPLOAD_TOKEN_SECRET = " ".repeat(32);
+    assert("68. whitespace-only UPLOAD_TOKEN_SECRET is rejected", !uploadsConfigured());
+    process.env.UPLOAD_TOKEN_SECRET = "s".repeat(32);
+    let emptyKeyThrew = false;
+    try {
+      createUploadToken("");
+    } catch {
+      emptyKeyThrew = true;
+    }
+    assert("68. createUploadToken rejects empty API key", emptyKeyThrew);
+    const { token } = createUploadToken("real-key");
+    assert("68. readUploadToken accepts valid token", readUploadToken(token) === "real-key");
+    assert("68. readUploadToken rejects non-canonical base64url suffix", readUploadToken(`${token}!!!!`) === undefined);
+    const { createCipheriv, createHash, randomBytes } = await import("node:crypto");
+    const key = createHash("sha256").update(process.env.UPLOAD_TOKEN_SECRET).digest();
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", key, iv);
+    cipher.setAAD(Buffer.from("assemblyai-mcp-upload-v1"));
+    const ct = Buffer.concat([cipher.update(JSON.stringify({ k: "", exp: Date.now() + 60_000 }), "utf8"), cipher.final()]);
+    const forgedEmpty = Buffer.concat([iv, cipher.getAuthTag(), ct]).toString("base64url");
+    assert("68. readUploadToken rejects empty key inside ciphertext", readUploadToken(forgedEmpty) === undefined);
+    if (saved === undefined) delete process.env.UPLOAD_TOKEN_SECRET;
+    else process.env.UPLOAD_TOKEN_SECRET = saved;
+  }
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);

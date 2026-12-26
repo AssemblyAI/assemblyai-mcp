@@ -9,7 +9,7 @@ const AAD = Buffer.from("assemblyai-mcp-upload-v1");
 
 function secretKey(): Buffer | undefined {
   const secret = process.env.UPLOAD_TOKEN_SECRET;
-  if (!secret || secret.length < 32) return undefined;
+  if (!secret || secret.trim().length < 32) return undefined;
   return createHash("sha256").update(secret).digest();
 }
 
@@ -20,6 +20,7 @@ export function uploadsConfigured(): boolean {
 export function createUploadToken(apiKey: string, now = Date.now()): { token: string; expiresAt: number } {
   const key = secretKey();
   if (!key) throw new Error("Local file uploads are not configured on this server (UPLOAD_TOKEN_SECRET is unset).");
+  if (!apiKey) throw new Error("API key is required to create an upload token.");
   const expiresAt = now + UPLOAD_TTL_MS;
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key, iv);
@@ -31,7 +32,7 @@ export function createUploadToken(apiKey: string, now = Date.now()): { token: st
 
 export function readUploadToken(token: string, now = Date.now()): string | undefined {
   const key = secretKey();
-  if (!key) return undefined;
+  if (!key || !/^[A-Za-z0-9_-]+$/.test(token)) return undefined;
   try {
     const raw = Buffer.from(token, "base64url");
     if (raw.length < 29) return undefined;
@@ -40,7 +41,9 @@ export function readUploadToken(token: string, now = Date.now()): string | undef
     decipher.setAuthTag(raw.subarray(12, 28));
     const plain = Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString("utf8");
     const { k, exp } = JSON.parse(plain) as { k?: unknown; exp?: unknown };
-    if (typeof k !== "string" || typeof exp !== "number" || exp <= now) return undefined;
+    if (typeof k !== "string" || k.length === 0 || typeof exp !== "number" || !Number.isFinite(exp) || exp <= now) {
+      return undefined;
+    }
     return k;
   } catch {
     return undefined;
