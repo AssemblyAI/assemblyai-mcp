@@ -4186,6 +4186,24 @@ async function run() {
     });
   }
 
+  // submit_transcript treats whitespace-only file.download_url as absent
+  {
+    await withClientServer(async (client) => {
+      resetMock([jsonResponse(200, { id: "txn-ws-file", status: "queued" })]);
+      const result = await callTool(
+        client,
+        "submit_transcript",
+        { audio_url: "https://example.com/a.mp3", file: { download_url: "   ", file_id: "f1" } },
+        "k"
+      );
+      assert(
+        "submit_transcript ignores whitespace-only file.download_url and uses audio_url",
+        result.isError !== true && calls.length === 1 && JSON.parse(calls[0]?.body ?? "{}").audio_url === "https://example.com/a.mp3",
+        `isError=${result.isError} text=${result.content?.[0]?.text}`
+      );
+    });
+  }
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);

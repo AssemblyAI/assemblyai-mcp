@@ -28,7 +28,7 @@ const chatgptFileParam = z.preprocess((value) => {
   if (value === null) return { download_url: "", file_id: "", _empty: "null" };
   if (typeof value === "object" && !Array.isArray(value)) {
     const file = value as { download_url?: unknown; file_id?: unknown };
-    if (file.download_url === undefined || file.download_url === null || file.download_url === "") {
+    if (file.download_url === undefined || file.download_url === null || (typeof file.download_url === "string" && file.download_url.trim() === "")) {
       return {
         ...file,
         download_url: "",
