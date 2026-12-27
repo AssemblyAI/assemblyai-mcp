@@ -143,8 +143,8 @@ function parseTtsError(text: string, status: number, retryAfter?: number): TtsEr
       }
     }
     const param = typeof body?.param === "string" ? body.param.trim() : "";
-    if (details.length > 0) message = [summary, ...details].filter(Boolean).join("; ");
-    else if (summary) message = param && !summary.includes(param) ? `${param}: ${summary}` : summary;
+    const described = [summary, ...details].filter(Boolean).join("; ");
+    if (described) message = param && !described.includes(param) ? `${param}: ${described}` : described;
   } catch {
     // Plain-text proxy errors use the same output limit.
   }
@@ -303,14 +303,14 @@ export async function createTtsToken(
         signal,
       });
       if (response.status >= 500) {
-        lastError = new AssemblyAIError(await errorMessage(response), response.status);
+        lastError = new AssemblyAIError((await tokenError(response)).message, response.status);
         if (signal.aborted) throw lastError;
         continue;
       }
       if (!response.ok) {
-        const message = await errorMessage(response);
+        const { message, invalidKey } = await tokenError(response);
         // The token host answers a bad key with 404 "Invalid API key"; report it as the 401 it is.
-        const status = response.status === 404 && /invalid api key/i.test(message) ? 401 : response.status;
+        const status = response.status === 404 && invalidKey ? 401 : response.status;
         throw new AssemblyAIError(message, status);
       }
       let body: unknown;
@@ -345,22 +345,26 @@ export async function createTtsToken(
 }
 
 /** Token errors are logged, so report only the summary, never `errors[]` details that could echo the key. */
-async function errorMessage(response: Response): Promise<string> {
+async function tokenError(response: Response): Promise<{ message: string; invalidKey: boolean }> {
   const { text, readFailed } = await safeErrorText(response);
-  if (readFailed) return `HTTP ${response.status}: failed to read error response`;
+  const summary = readFailed ? "failed to read error response" : tokenErrorSummary(text);
+  return { message: `HTTP ${response.status}: ${summary.slice(0, 500)}`, invalidKey: /invalid api key/i.test(text) };
+}
+
+function tokenErrorSummary(text: string): string {
   try {
     const raw = JSON.parse(text);
     for (const body of [raw, raw?.error]) {
       for (const key of ["error", "message", "detail"] as const) {
         if (body && typeof body === "object" && typeof body[key] === "string" && body[key].trim().length > 0) {
-          return `HTTP ${response.status}: ${body[key].trim().slice(0, 500)}`;
+          return body[key].trim();
         }
       }
     }
-    if (raw?.error && typeof raw.error === "object") return `HTTP ${response.status}: no error message was given`;
+    if (raw?.error && typeof raw.error === "object") return "no error message was given";
   } catch {
   }
-  return `HTTP ${response.status}: ${text.slice(0, 500)}`;
+  return text;
 }
 
 function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {

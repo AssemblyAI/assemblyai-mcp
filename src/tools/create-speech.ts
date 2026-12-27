@@ -107,7 +107,8 @@ function loggableCode(code: string | undefined): string | null {
 }
 
 function hintFor(err: TtsError): string {
-  switch (err.code ?? (err.status === 429 ? "rate_limited" : undefined)) {
+  const wait = ` Wait ${err.retryAfterSeconds ?? 5} seconds, then call again once.`;
+  switch (err.code) {
     case "delivery_uncertain":
       return "";
     case "voice_not_found":
@@ -122,8 +123,9 @@ function hintFor(err: TtsError): string {
       return " That cloned voice is not ready to speak with this model yet. Wait a moment or leave voice_id out for a library voice.";
     case "rate_limited":
     case "at_capacity":
-      return ` Wait ${err.retryAfterSeconds ?? 5} seconds, then call again once.`;
+      return wait;
     default:
+      if (err.status === 429) return wait;
       return err.status >= 500 ? " This is temporary. Call again once; if it fails again, tell the user." : "";
   }
 }

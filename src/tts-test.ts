@@ -1069,9 +1069,30 @@ async function run() {
     const outerCode = await inlineError(422, { code: "voice_not_paired", error: { message: "Still preparing" } });
     assert("22. a code outside the nested error keeps its hint", outerCode.includes("Still preparing") && outerCode.includes("not ready"), outerCode);
 
-    resetMock([json(404, { message: "Invalid API key", error: { message: "Not found" } })]);
-    const rejected = textOf(await speak(client, { text: "Hi." }));
-    assert("22. an outer Invalid API key beside a nested error is a rejected key", rejected.includes("rejected the API key"), rejected);
+    for (const body of [
+      { message: "Invalid API key", error: { message: "Not found" } },
+      { error: { error: "not_found", message: "Invalid API key" } },
+      { error: "Not Found", message: "Invalid API key" },
+    ]) {
+      resetMock([json(404, body)]);
+      const rejected = textOf(await speak(client, { text: "Hi." }));
+      assert("22. a token 404 naming an invalid API key in any field is a rejected key", rejected.includes("rejected the API key"), rejected);
+    }
+
+    for (const retryAfter of ["37", new Date(Date.now() + 37_000).toUTCString()]) {
+      resetMock([
+        new Response(JSON.stringify({ error: { code: "rate_limit_exceeded", message: "Slow down" } }), {
+          status: 429,
+          headers: { "Content-Type": "application/json", "Retry-After": retryAfter },
+        }),
+      ]);
+      const limited = textOf(await speak(client, { text: "Hi.", delivery: "inline" }));
+      const seconds = Number(/Wait (\d+) seconds/.exec(limited)?.[1] ?? 0);
+      assert("22. a 429 with an unfamiliar code keeps the wait guidance", seconds >= 30 && seconds <= 38, limited);
+    }
+
+    const paramOnly = await inlineError(422, { param: "voice_id", errors: [{ message: "must be lowercase" }] });
+    assert("22. param is named when errors[] entries omit it", paramOnly.includes("voice_id: must be lowercase"), paramOnly);
 
     const logs: string[] = [];
     const savedLog = console.log;
