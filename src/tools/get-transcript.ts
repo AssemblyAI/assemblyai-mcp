@@ -35,6 +35,34 @@ const REDACTED_AUDIO_MISSING_STEP =
   "No redacted audio file exists for this transcript, and calling get_transcript again will not create one. " +
   "To get redacted audio, submit the audio again with redact_pii: true and redact_pii_audio: true.";
 
+const FEATURE_RESULTS = {
+  speaker_labels: "utterances",
+  sentiment_analysis: "sentiment_analysis_results",
+  entity_detection: "entities",
+  auto_highlights: "auto_highlights_result",
+  content_safety: "content_safety_labels",
+  iab_categories: "iab_categories_result",
+} as const satisfies Partial<Record<keyof TranscriptRecord, keyof TranscriptRecord>>;
+
+type Feature = keyof typeof FEATURE_RESULTS;
+
+/** The API answers null, with no warning, for a feature it did not run. A feature that ran and found nothing has an empty result. */
+function skippedFeatures(record: TranscriptRecord): Feature[] {
+  if (record.status !== "completed" || !record.text) return [];
+  return (Object.keys(FEATURE_RESULTS) as Feature[]).filter(
+    (feature) => record[feature] === true && record[FEATURE_RESULTS[feature]] == null
+  );
+}
+
+function skippedFeaturesStep(features: Feature[], s: ShapedTranscript): string {
+  return (
+    `AssemblyAI returned no result for ${features.join(", ")}. This is not the same as finding nothing, so tell the user. ` +
+    (s.language_detection && s.language_code
+      ? `The detected language is ${s.language_code}, and some features do not support every language.`
+      : "Some features do not support every language.")
+  );
+}
+
 export function registerGetTranscript(server: McpServer): void {
   server.registerTool(
     "get_transcript",
@@ -116,6 +144,10 @@ export function registerGetTranscript(server: McpServer): void {
         } else if (redactedAudioMissing) {
           shaped.next_step = REDACTED_AUDIO_MISSING_STEP;
         }
+        if (shaped.skipped_features) {
+          const step = skippedFeaturesStep(shaped.skipped_features, shaped);
+          shaped.next_step = shaped.next_step ? `${shaped.next_step} ${step}` : step;
+        }
         log({
           event: "tool_call",
           tool: "get_transcript",
@@ -179,6 +211,7 @@ interface ShapedTranscript {
   redacted_audio_url?: string;
   redacted_audio_pending?: boolean;
   redacted_audio_error?: string;
+  skipped_features?: Feature[];
   /** Claude Code shows the model only structuredContent. */
   next_step?: string;
   metadata?: { domain_used?: string | null; warnings?: Array<string | { message: string }> };
@@ -239,6 +272,8 @@ function shape(record: TranscriptRecord, redactedAudioUrl?: string, includeWords
   if (record.unredacted_text != null) out.unredacted_text = record.unredacted_text;
   if (redactedAudioUrl !== undefined) out.redacted_audio_url = redactedAudioUrl;
   if (record.metadata != null) out.metadata = record.metadata;
+  const skipped = skippedFeatures(record);
+  if (skipped.length > 0) out.skipped_features = skipped;
   return out;
 }
 
@@ -373,6 +408,9 @@ function formatTranscript(
   }
   if (s.unredacted_text) {
     lines.push(...renderUnredactedText(s.unredacted_text));
+  }
+  if (s.skipped_features) {
+    lines.push("", "--- skipped features ---", skippedFeaturesStep(s.skipped_features, s));
   }
   if (s.metadata?.warnings && s.metadata.warnings.length > 0) {
     lines.push(...renderWarnings(s.metadata.warnings));

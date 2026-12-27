@@ -124,6 +124,10 @@ highlights, unredacted text, the redacted-audio URL, and processing
 warnings when requested/present. Raw fields are mirrored in
 `structuredContent`.
 
+A feature that was requested but came back with no result, such as
+`sentiment_analysis` on Spanish audio, is listed in `skipped_features` and in a
+labeled section, so that an agent does not report it as "nothing found".
+
 When reported by the API, `webhook_status_code` (the receiver's HTTP status)
 and `webhook_auth` (whether an authentication header was used) appear in a
 labeled webhook-delivery section and in `structuredContent`. The section is left
