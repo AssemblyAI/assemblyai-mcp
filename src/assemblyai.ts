@@ -125,6 +125,9 @@ export interface TranscriptRecord {
   webhook_status_code?: number | null;
   webhook_auth?: boolean | null;
   speech_model_used?: string;
+  audio_channels?: number | null;
+  unredacted_utterances?: TranscriptRecord["utterances"] | null;
+  unredacted_words?: TranscriptRecord["words"] | null;
   audio_duration?: number | null;
   words?: Array<{ text: string; start: number; end: number; confidence: number; speaker: string | null }>;
   utterances?: Array<{
@@ -154,9 +157,6 @@ export interface TranscriptRecord {
   content_safety_labels?: ContentSafetyLabels;
   iab_categories_result?: IabCategoriesResult;
   auto_highlights_result?: AutoHighlightsResult;
-  audio_channels?: number | null;
-  unredacted_utterances?: TranscriptRecord["utterances"] | null;
-  unredacted_words?: TranscriptRecord["words"] | null;
   unredacted_text?: string;
   redact_pii_audio?: boolean;
   metadata?: { domain_used?: string | null; warnings?: Array<string | { message: string }> };
