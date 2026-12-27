@@ -40,7 +40,7 @@ const previousBaseUrl = process.env.ASSEMBLYAI_BASE_URL;
 process.env.ASSEMBLYAI_BASE_URL = baseUrl;
 const {
   AssemblyAIError, getTranscript, getRedactedAudio, deleteTranscript,
-  submitTranscript, requestWithRetry, withRequestKeyProbes,
+  submitTranscript, uploadFile, requestWithRetry, withRequestKeyProbes,
 } = await import("./assemblyai");
 if (previousBaseUrl === undefined) delete process.env.ASSEMBLYAI_BASE_URL;
 else process.env.ASSEMBLYAI_BASE_URL = previousBaseUrl;
@@ -279,6 +279,19 @@ try {
       (err: unknown) => err instanceof AssemblyAIError && err.status === 503 && err.retryAfterSeconds === 30,
     );
     assert.equal(attempts, 1);
+  });
+  await test("outbound POST and upload requests pass redirect: error to fetch", async () => {
+    const seen: Array<{ url: string; redirect: RequestRedirect | undefined }> = [];
+    globalThis.fetch = (async (input, init) => {
+      seen.push({ url: String(input), redirect: init?.redirect });
+      return new Response(null, { status: 307, headers: { Location: "/redirected" } });
+    }) as typeof fetch;
+    await assert.rejects(() => submitTranscript("test-key", { audio_url: "https://example.com/a.mp3" }));
+    assert.equal(seen[0]?.redirect, "error");
+    assert.equal(seen.length, 1);
+    await assert.rejects(() => uploadFile("test-key", new Uint8Array([1, 2, 3]).buffer));
+    assert.equal(seen[1]?.redirect, "error");
+    assert.equal(seen.length, 2);
   });
 } finally {
   globalThis.fetch = originalFetch;
