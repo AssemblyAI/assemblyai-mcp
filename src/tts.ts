@@ -131,8 +131,10 @@ async function ttsError(response: Response): Promise<TtsError> {
     const body = JSON.parse(text);
     if (body && typeof body === "object") {
       if (typeof body.code === "string") code = body.code;
-      if (typeof body.message === "string") message = body.message;
-      if (typeof body.retry_after_seconds === "number") effectiveRetryAfter = body.retry_after_seconds;
+      if (typeof body.message === "string") message = body.message.slice(0, 500);
+      if (typeof body.retry_after_seconds === "number" && Number.isFinite(body.retry_after_seconds) && body.retry_after_seconds >= 0) {
+        effectiveRetryAfter = body.retry_after_seconds;
+      }
     }
   } catch {
   }
