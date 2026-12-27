@@ -43,11 +43,19 @@ function powershellQuote(value: string): string {
   return `'${value.replace(/['\u2018\u2019\u201A\u201B]/g, "$&$&")}'`;
 }
 
-/** Escape non-ASCII code units and backslashes so shell-embedded JSON stays 7-bit ASCII and survives Windows argv, which halves backslash pairs. */
+/** Windows CreateProcessW caps the full command line (including `powershell.exe -Command "..."`) at 32,767 UTF-16 units. */
+const MAX_PS_COMMAND_CHARS = 28_000;
+
+/** Escape backslashes (which Windows argv halves) and non-ASCII code units so shell-embedded JSON stays 7-bit ASCII. */
 function asciiJsonStringify(value: unknown): string {
   return JSON.stringify(value)
     .replaceAll("\\\\", "\\u005c")
     .replace(/[\u0080-\uffff]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
+/** Escape backslashes only, keeping UTF-8 compact for WriteAllText when \uXXXX escaping would overflow CreateProcessW. */
+function compactJsonStringify(value: unknown): string {
+  return JSON.stringify(value).replaceAll("\\\\", "\\u005c");
 }
 
 function knownVoiceLanguage(voiceId: string): SpeechLanguage | undefined {
@@ -328,9 +336,8 @@ export function registerCreateSpeech(server: McpServer): void {
         const mintedAt = Date.now();
         const token = await createTtsToken(apiKey, SPEECH_TOKEN_TTL_SECONDS, Math.min(TOKEN_DEADLINE_MS, budget));
         const outputFile = `speech-${randomBytes(4).toString("hex")}.${format}`;
-        const body = asciiJsonStringify(
-          speechRequestBody({ text: args.text, voice_id: args.voice_id, language: args.language, format })
-        );
+        const speechBody = speechRequestBody({ text: args.text, voice_id: args.voice_id, language: args.language, format });
+        const body = asciiJsonStringify(speechBody);
         // No --fail-with-body: it needs curl 7.76+.
         // The buffered speech endpoint allows up to 600 seconds per request.
         const maxTimeSeconds = 610;
@@ -342,12 +349,17 @@ export function registerCreateSpeech(server: McpServer): void {
         const bodyFile = outputFile.replace(/\.\w+$/, ".json");
         const bodyPath = `(Join-Path $PWD ${powershellQuote(bodyFile)})`;
         const outPath = `(Join-Path $PWD ${powershellQuote(outputFile)})`;
-        const commandPowershell =
-          `[IO.File]::WriteAllText(${bodyPath}, ${powershellQuote(body)}); ` +
+        const buildPowershellCommand = (jsonBody: string) =>
+          `[IO.File]::WriteAllText(${bodyPath}, ${powershellQuote(jsonBody)}); ` +
           `curl.exe -sS --max-time ${maxTimeSeconds} -o ${outPath} -w '%{http_code}\\n' ` +
           `-H ${powershellQuote(`Authorization: ${token}`)} -H 'Content-Type: application/json' ` +
           `--data-binary ('@' + ${bodyPath}) ${powershellQuote(`${ttsBaseUrl()}/v1/speech`)}; ` +
           `Remove-Item -LiteralPath ${bodyPath}`;
+        const asciiPs = buildPowershellCommand(body);
+        const commandPowershell =
+          asciiPs.length > MAX_PS_COMMAND_CHARS
+            ? buildPowershellCommand(compactJsonStringify(speechBody))
+            : asciiPs;
         const unknownVoice = args.voice_id !== undefined && voiceLanguage === undefined;
         const voiceWarning = unknownVoice
           ? `voice_id "${args.voice_id}" is not one of the voices this tool knows. Use it only if the user gave it to you; ` +
