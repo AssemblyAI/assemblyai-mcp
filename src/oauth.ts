@@ -325,7 +325,7 @@ async function exchangeUpstream(
       Number.isNaN(rotatesAt) ? Infinity : rotatesAt,
       tokenExpiry(accessToken) ?? Infinity
     );
-    setBounded(cache, entry, { apiKey: body.api_key, until }, MAX_CACHE_ENTRIES);
+    if (until > deps.now()) setBounded(cache, entry, { apiKey: body.api_key, until }, MAX_CACHE_ENTRIES);
     log({
       event: "oauth_exchange_ok",
       connectionId: typeof body.connection_id === "string" ? body.connection_id : undefined,
