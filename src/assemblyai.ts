@@ -612,7 +612,7 @@ function errorFromText(status: number, text: string, retryAfterSeconds?: number)
     }
     if (details.length) reasons.unshift(details.join("; ").slice(0, 500));
     if (value || reasons.length) {
-      const message = typeof value === "string" ? value : "API error";
+      const message = typeof value === "string" ? value.slice(0, 500) : "API error";
       return new AssemblyAIError(
         `HTTP ${status}: ${message}`, status, undefined, reasons.join("; ") || undefined, retryAfterSeconds
       );

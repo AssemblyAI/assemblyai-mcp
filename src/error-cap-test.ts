@@ -308,6 +308,16 @@ async function run() {
       String(plain));
   }
 
+  for (const field of ["error", "message", "detail"] as const) {
+    globalThis.fetch = async () => new Response(JSON.stringify({ [field]: "X".repeat(10_000) }), { status: 400 });
+    const longErr = await requestWithRetry("test-key", "GET", "/v2/transcript/test", undefined, 1).catch((err: unknown) => err);
+    assert(
+      `long string JSON ${field} is capped at 500 chars`,
+      longErr instanceof AssemblyAIError && longErr.message === `HTTP 400: ${"X".repeat(500)}`,
+      `length=${longErr instanceof Error ? longErr.message.length : String(longErr)}`
+    );
+  }
+
   globalThis.fetch = originalFetch;
   console.log(`\n${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
