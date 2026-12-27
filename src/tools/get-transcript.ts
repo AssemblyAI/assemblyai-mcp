@@ -203,9 +203,16 @@ function shape(record: TranscriptRecord, redactedAudioUrl?: string, includeWords
   // The API sends explicit nulls for missing data.
   if (record.utterances != null && record.utterances.length > 0) {
     const speakers = normalizeTranslatedUtterances(record.utterances);
-    out.speakers = includeWords ? speakers : speakers?.map(({ words: _words, ...u }) => u);
-  } else if (includeWords && record.words != null && record.words.length > 0) {
-    // No speaker_labels: utterances are null and the words only exist at the top level.
+    if (speakers && speakers.length > 0) {
+      out.speakers = includeWords ? speakers : speakers.map(({ words: _words, ...u }) => u);
+    }
+  }
+  if (
+    includeWords &&
+    !out.speakers?.some((u) => Array.isArray(u.words) && u.words.length > 0) &&
+    Array.isArray(record.words) &&
+    record.words.length > 0
+  ) {
     out.words = record.words;
   }
   if (record.summary !== undefined) out.summary = record.summary;

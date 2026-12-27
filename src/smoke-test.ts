@@ -4279,6 +4279,55 @@ async function run() {
     });
   }
 
+  // get_transcript preserves top-level words when include_words=true and utterances lack per-utterance words
+  {
+    await withClientServer(async (client) => {
+      resetMock([
+        jsonResponse(200, {
+          id: "txn-top-words",
+          status: "completed",
+          text: "Hi there",
+          utterances: [{ speaker: "A", text: "Hi there", start: 0, end: 800 }],
+          words: [
+            { text: "Hi", start: 0, end: 300, confidence: 0.99, speaker: "A" },
+            { text: "there", start: 350, end: 800, confidence: 0.98, speaker: "A" },
+          ],
+        }),
+      ]);
+      const res = await callTool(client, "get_transcript", { transcript_id: "txn-top-words", include_words: true }, "k");
+      const text = res.content?.[0]?.text ?? "";
+      assert(
+        "get_transcript surfaces top-level words when utterances omit words",
+        res.isError !== true &&
+          text.includes("--- words (start/end are milliseconds from audio start) ---") &&
+          text.includes("[A] 0–300: Hi") &&
+          Array.isArray(res.structuredContent?.words) &&
+          (res.structuredContent.words as unknown[]).length === 2,
+        text
+      );
+
+      resetMock([
+        jsonResponse(200, {
+          id: "txn-null-utt",
+          status: "completed",
+          text: "Hi",
+          utterances: [null],
+          words: [{ text: "Hi", start: 0, end: 300, confidence: 0.99 }],
+        }),
+      ]);
+      const resNull = await callTool(client, "get_transcript", { transcript_id: "txn-null-utt", include_words: true }, "k");
+      const nullText = resNull.content?.[0]?.text ?? "";
+      assert(
+        "get_transcript omits empty speakers and surfaces top-level words when utterances are all null",
+        resNull.isError !== true &&
+          resNull.structuredContent?.speakers === undefined &&
+          nullText.includes("0–300: Hi") &&
+          Array.isArray(resNull.structuredContent?.words),
+        nullText
+      );
+    });
+  }
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);
