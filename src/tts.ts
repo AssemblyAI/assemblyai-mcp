@@ -1,4 +1,4 @@
-import { AssemblyAIError, readErrorText } from "./assemblyai";
+import { AssemblyAIError, parseRetryAfter, readErrorText } from "./assemblyai";
 
 export function ttsEnabled(): boolean {
   return process.env.TTS_ENABLED === "1";
@@ -118,25 +118,38 @@ async function safeErrorText(response: Response): Promise<{ text: string; readFa
   }
 }
 
+function parseTtsError(text: string, status: number, retryAfter?: number): TtsError {
+  let message = text;
+  let code: string | undefined;
+  try {
+    const raw = JSON.parse(text);
+    const body = raw?.error && typeof raw.error === "object" ? raw.error : raw;
+    if (typeof body?.code === "string") code = body.code;
+    const delay = body?.retry_after_seconds;
+    if (Number.isFinite(delay) && delay >= 0) retryAfter = delay;
+    const parts: string[] = [];
+    const summary = [body?.error, body?.message, body?.detail].find(v => typeof v === "string" && v.trim());
+    if (summary) parts.push(summary.trim());
+    if (Array.isArray(body?.errors)) {
+      for (const item of body.errors.slice(0, 10)) {
+        const detail = [item?.param, item?.message].filter(v => typeof v === "string" && v.trim()).join(": ");
+        if (detail) parts.push(detail);
+      }
+    }
+    if (parts.length) message = parts.join("; ");
+  } catch {
+    // Plain-text proxy errors use the same output limit.
+  }
+  return new TtsError(`HTTP ${status}: ${message.slice(0, 500)}`, status, code, retryAfter);
+}
+
 async function ttsError(response: Response): Promise<TtsError> {
-  const retryAfter = numberHeader(response, "retry-after");
+  const retryAfter = parseRetryAfter(response.headers.get("retry-after"));
   const { text, readFailed } = await safeErrorText(response);
   if (readFailed) {
     return new TtsError(`HTTP ${response.status}: failed to read error response`, response.status, undefined, retryAfter);
   }
-  let code: string | undefined;
-  let message = text.slice(0, 500);
-  let effectiveRetryAfter = retryAfter;
-  try {
-    const body = JSON.parse(text);
-    if (body && typeof body === "object") {
-      if (typeof body.code === "string") code = body.code;
-      if (typeof body.message === "string") message = body.message;
-      if (typeof body.retry_after_seconds === "number") effectiveRetryAfter = body.retry_after_seconds;
-    }
-  } catch {
-  }
-  return new TtsError(`HTTP ${response.status}: ${message}`, response.status, code, effectiveRetryAfter);
+  return parseTtsError(text, response.status, retryAfter);
 }
 
 /** The speech was already synthesized, so it was billed. */
@@ -324,18 +337,7 @@ export async function createTtsToken(
 }
 
 async function errorMessage(response: Response): Promise<string> {
-  const { text, readFailed } = await safeErrorText(response);
-  if (readFailed) return `HTTP ${response.status}: failed to read error response`;
-  try {
-    const body = JSON.parse(text);
-    for (const key of ["error", "message", "detail"] as const) {
-      if (body && typeof body === "object" && typeof body[key] === "string" && body[key].trim().length > 0) {
-        return `HTTP ${response.status}: ${body[key].trim().slice(0, 500)}`;
-      }
-    }
-  } catch {
-  }
-  return `HTTP ${response.status}: ${text.slice(0, 500)}`;
+  return (await ttsError(response)).message;
 }
 
 function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {
