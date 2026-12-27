@@ -58,7 +58,8 @@ Running your own copy? `npm install && npm run dev` serves it at
 `http://localhost:3000/mcp` (see [Local dev](#local-dev)).
 
 Then prompt the agent, e.g. *"transcribe this audio file and summarize it:
-https://assembly.ai/wildfires.mp3"*.
+https://assembly.ai/wildfires.mp3"*. In Claude Code you can also type
+`/mcp__assemblyai__transcribe https://assembly.ai/wildfires.mp3` (see [Prompts](#prompts)).
 
 ## Tools
 
@@ -81,6 +82,20 @@ instead of post-hoc.
 The server also sends this flow to the client as MCP `instructions`
 (`src/instructions.ts`), so clients that load tools on demand know when to look
 for them. When a tool is added, mention it there.
+
+### Prompts
+
+Clients that support MCP prompts show these as commands. `recording` is a public
+link, the id of a finished transcript or, when `UPLOAD_TOKEN_SECRET` is set, a file on
+your computer.
+
+| Prompt | In Claude Code | What the agent does |
+|---|---|---|
+| `transcribe` | `/mcp__assemblyai__transcribe <recording>` | Returns the full transcript. |
+| `meeting-notes` | `/mcp__assemblyai__meeting-notes <recording>` | Transcribes with speaker labels, then writes a summary, the decisions, and the action items with who took each. |
+| `translate` | `/mcp__assemblyai__translate <language> <recording>` | Transcribes, then translates with `understand_transcript`. |
+
+They live in `src/prompts.ts` and only name tools that this server offers.
 
 ### `submit_transcript` parameter surface
 
@@ -311,6 +326,7 @@ One row per feature. A PR names the rows it changes (see `.github/pull_request_t
 | Delete a transcript | `delete_transcript` | `src/tools/delete-transcript.ts` | `smoke-test.ts` | |
 | Local file upload | `create_upload_url`, `POST /upload/<token>` | `src/tools/create-upload-url.ts`, `src/upload-token.ts`, `app/upload/[token]/route.ts`, `src/assemblyai.ts` | `smoke-test.ts`, `request-timeout-test.ts` | `UPLOAD_TOKEN_SECRET` |
 | Text to speech | `create_speech` | `src/tools/create-speech.ts`, `src/tts.ts` | `tts-test.ts` | `TTS_ENABLED=1` |
+| Prompts | `prompts/list`, `prompts/get` | `src/prompts.ts`, `app/page.tsx` | `mcp-route-test.ts` | |
 | MCP endpoint | `/mcp` | `app/mcp/[[...path]]/route.ts`, `src/server.ts`, `src/instructions.ts`, `src/json-body.ts`, `src/deadline.ts` | `smoke-test.ts`, `mcp-route-test.ts`, `oauth-test.ts` (CORS and browser retry guidance) | |
 | Claude plugin bundle | `plugins/assemblyai/` | `.claude-plugin/plugin.json`, `.claude-plugin/icon.png`, `.mcp.json`, `skills/assemblyai-workflows/SKILL.md` within the plugin folder | `claude plugin validate --strict --profile directory plugins/assemblyai` | |
 | OpenAI domain verification | `GET /.well-known/openai-apps-challenge` | `public/.well-known/openai-apps-challenge` | Unauthenticated HTTP check: 200 and exact portal token | |
