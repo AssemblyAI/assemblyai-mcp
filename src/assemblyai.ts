@@ -252,6 +252,10 @@ export const UPLOAD_TIMEOUT_MS = 50_000;
 const MIN_ATTEMPT_MS = 1_000;
 
 /** Not retried: the body is a one-shot upload, and a retry after a slow success stores the file twice. */
+export function isRedirectError(err: unknown): boolean {
+  return err instanceof TypeError && err.cause instanceof Error && /unexpected redirect/i.test(err.cause.message);
+}
+
 export async function uploadFile(
   apiKey: string,
   data: ArrayBuffer,
@@ -287,6 +291,9 @@ export async function uploadFile(
     body = await response.json();
   } catch (err) {
     if (err instanceof AssemblyAIError) throw err;
+    if (isRedirectError(err)) {
+      throw new AssemblyAIError("AssemblyAI upload returned an unexpected redirect.", 502);
+    }
     if (signal.aborted || (err instanceof Error && err.name === "TimeoutError")) {
       throw new AssemblyAIError(
         `AssemblyAI upload did not finish within ${Math.round(timeoutMs / 1000)} s. Try again shortly.`,
@@ -388,6 +395,9 @@ async function attemptRequest<T>(
         );
       }
       if (signal.aborted) throw timeoutError(method, timeoutMs);
+      if (isRedirectError(err)) {
+        throw new AssemblyAIError("AssemblyAI returned an unexpected redirect.", 502);
+      }
       if (response?.ok && method !== "GET") {
         throw new AssemblyAIError(
           `AssemblyAI accepted the request (HTTP ${response.status}), but the response was cut off: ${String(err)}. ` +
@@ -482,7 +492,13 @@ export async function requestWithRetry<T>(
       responded = true;
       onStatus?.(status);
     }).catch((error: unknown) => {
-      if (method !== "GET" && !responded && error instanceof AssemblyAIError && error.status === 502) {
+      if (
+        method !== "GET" &&
+        !responded &&
+        error instanceof AssemblyAIError &&
+        error.status === 502 &&
+        !/unexpected redirect/i.test(error.message)
+      ) {
         throw new AssemblyAIError(
           `${error.message}. No response arrived, so the request may still have gone through, ` +
             "and repeating it could run it twice.",

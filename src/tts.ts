@@ -1,6 +1,4 @@
-import { AssemblyAIError, readErrorText } from "./assemblyai";
-
-import { runWithBatchKeyProbe } from "./assemblyai";
+import { AssemblyAIError, isRedirectError, readErrorText, runWithBatchKeyProbe } from "./assemblyai";
 
 export function ttsEnabled(): boolean {
   return process.env.TTS_ENABLED === "1";
@@ -216,6 +214,9 @@ async function sendSpeech(
     });
   } catch (err) {
     if (signal.aborted || (err instanceof Error && err.name === "TimeoutError")) throw err;
+    if (isRedirectError(err)) {
+      throw new TtsError("The speech service returned an unexpected redirect.", 502);
+    }
     throw new TtsError(
       "The speech service could not be reached. The request may have been billed. Do not retry the same text.",
       502,
@@ -330,6 +331,9 @@ async function mintToken(
       return token;
     } catch (err) {
       if (err instanceof AssemblyAIError) throw err;
+      if (isRedirectError(err)) {
+        throw new AssemblyAIError("The token service returned an unexpected redirect.", 502);
+      }
       if (signal.aborted) {
         throw new AssemblyAIError(
           `The token service did not answer within ${deadlineMs / 1000} seconds. ` +
