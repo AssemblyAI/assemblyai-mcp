@@ -314,7 +314,7 @@ async function exchangeUpstream(
       api_key_rotates_at?: unknown;
       connection_id?: unknown;
     };
-    if (typeof body.api_key !== "string" || body.api_key.length === 0) {
+    if (typeof body.api_key !== "string" || !/^[\x21-\x7E]+$/.test(body.api_key)) {
       log({ event: "oauth_exchange_unavailable", level: "error", reason: "no_key_in_response" });
       return { kind: "unavailable", detail: "AssemblyAI returned no API key" };
     }
