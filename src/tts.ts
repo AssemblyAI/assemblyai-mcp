@@ -1,5 +1,7 @@
 import { AssemblyAIError, readErrorText } from "./assemblyai";
 
+import { runWithBatchKeyProbe } from "./assemblyai";
+
 export function ttsEnabled(): boolean {
   return process.env.TTS_ENABLED === "1";
 }
@@ -195,6 +197,13 @@ export async function createSpeech(
   options: SpeechOptions,
   limits: SpeechLimits = {}
 ): Promise<SpeechResult> {
+  return runWithBatchKeyProbe(apiKey, ttsBaseUrl(), limits.timeoutMs ?? SPEECH_TIMEOUT_MS,
+    onStatus => sendSpeech(apiKey, options, limits, onStatus));
+}
+
+async function sendSpeech(
+  apiKey: string, options: SpeechOptions, limits: SpeechLimits, onStatus?: (status: number) => void
+): Promise<SpeechResult> {
   const signal = AbortSignal.timeout(limits.timeoutMs ?? SPEECH_TIMEOUT_MS);
   let response: Response;
   try {
@@ -212,6 +221,7 @@ export async function createSpeech(
       "delivery_uncertain"
     );
   }
+  onStatus?.(response.status);
   if (!response.ok) throw await ttsError(response);
   const rawContentType = response.headers.get("content-type");
   const mimeType = ((rawContentType ?? "audio/mpeg").split(";")[0] ?? "audio/mpeg").trim();
@@ -269,6 +279,13 @@ export async function createTtsToken(
   expiresInSeconds: number,
   deadlineMs: number = TOKEN_DEADLINE_MS
 ): Promise<string> {
+  return runWithBatchKeyProbe(apiKey, tokenBaseUrl(), deadlineMs,
+    onStatus => mintToken(apiKey, expiresInSeconds, deadlineMs, onStatus));
+}
+
+async function mintToken(
+  apiKey: string, expiresInSeconds: number, deadlineMs: number, onStatus?: (status: number) => void
+): Promise<string> {
   // Retrying is safe here: a token costs nothing, unlike the speech itself.
   const signal = AbortSignal.timeout(deadlineMs);
   let lastError: unknown;
@@ -281,6 +298,8 @@ export async function createTtsToken(
         body: JSON.stringify({ product: "tts", expires_in_seconds: expiresInSeconds, access: TTS_TOKEN_ACCESS }),
         signal,
       });
+      // The token service can encode invalid keys as a 404. Wait for its error body.
+      if (response.status !== 404) onStatus?.(response.status);
       if (response.status >= 500) {
         lastError = new AssemblyAIError(await errorMessage(response), response.status);
         if (signal.aborted) throw lastError;

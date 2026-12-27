@@ -489,6 +489,15 @@ export async function requestWithRetry<T>(
       throw error;
     });
 
+  return runWithBatchKeyProbe(apiKey, baseUrl, timeoutMs, send);
+}
+
+export async function runWithBatchKeyProbe<T>(
+  apiKey: string,
+  baseUrl: string,
+  timeoutMs: number | undefined,
+  send: (onStatus?: (status: number) => void) => Promise<T>
+): Promise<T> {
   const probes = requestKeyProbes.getStore();
   if (!probes) return send();
 
