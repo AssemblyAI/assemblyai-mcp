@@ -246,8 +246,9 @@ export function renderSpeechUnderstanding(response: SpeechUnderstandingResponse)
               lines.push(`[${u.speaker}] ${formatMs(u.start)}–${formatMs(u.end)}: ${u.text}`);
             }
           }
-        } else if (cf?.mapping && Object.keys(cf.mapping).length > 0) {
-          lines.push("", CUSTOM_FORMATTING_HEADER);
+        }
+        if (cf?.mapping && Object.keys(cf.mapping).length > 0) {
+          lines.push("", cf.formatted_text ? "--- custom_formatting_mapping ---" : CUSTOM_FORMATTING_HEADER);
           for (const [original, formatted] of Object.entries(cf.mapping)) {
             lines.push(`${original} → ${formatted}`);
           }

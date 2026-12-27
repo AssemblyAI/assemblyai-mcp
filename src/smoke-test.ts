@@ -4279,6 +4279,41 @@ async function run() {
     });
   }
 
+  // renderSpeechUnderstanding renders custom_formatting.mapping even when formatted_text is also present
+  {
+    await withClientServer(async (client) => {
+      resetMock([
+        jsonResponse(200, {
+          transcript_id: "txn-cf-both",
+          speech_understanding: {
+            response: {
+              custom_formatting: {
+                status: "success",
+                formatted_text: "Call 555-0100.",
+                mapping: { "five five five zero one zero zero": "555-0100" },
+              },
+            },
+          },
+        }),
+      ]);
+      const res = await callTool(
+        client,
+        "understand_transcript",
+        { transcript_id: "txn-cf-both", speech_understanding: { request: { custom_formatting: { formats: ["phone"] } } } },
+        "k"
+      );
+      const text = res.content?.[0]?.text ?? "";
+      assert(
+        "understand_transcript renders custom_formatting.mapping alongside formatted_text",
+        res.isError !== true &&
+          text.includes("Call 555-0100.") &&
+          text.includes("--- custom_formatting_mapping ---") &&
+          text.includes("five five five zero one zero zero → 555-0100"),
+        text
+      );
+    });
+  }
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);
