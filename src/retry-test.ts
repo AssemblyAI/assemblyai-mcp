@@ -293,6 +293,47 @@ try {
     assert.equal(seen[1]?.redirect, "error");
     assert.equal(seen.length, 2);
   });
+  await test("redirect rejections fail fast as 502 without retrying or claiming delivery uncertainty", async () => {
+    const redirectErr = Object.assign(new TypeError("fetch failed"), { cause: new Error("unexpected redirect") });
+    let getCalls = 0;
+    globalThis.fetch = (async () => {
+      getCalls++;
+      throw redirectErr;
+    }) as typeof fetch;
+    await assert.rejects(
+      () => requestWithRetry("test-key", "GET", "/v2/transcript/x", undefined, 3, baseUrl, 5000),
+      (err: unknown) =>
+        err instanceof AssemblyAIError && err.status === 502 && /unexpected redirect/i.test(err.message)
+    );
+    assert.equal(getCalls, 1);
+
+    let postCalls = 0;
+    globalThis.fetch = (async () => {
+      postCalls++;
+      throw redirectErr;
+    }) as typeof fetch;
+    await assert.rejects(
+      () => submitTranscript("test-key", { audio_url: "https://example.com/a.mp3" }),
+      (err: unknown) =>
+        err instanceof AssemblyAIError &&
+        err.status === 502 &&
+        /unexpected redirect/i.test(err.message) &&
+        !/no response arrived/i.test(err.message)
+    );
+    assert.equal(postCalls, 1);
+
+    let uploadCalls = 0;
+    globalThis.fetch = (async () => {
+      uploadCalls++;
+      throw redirectErr;
+    }) as typeof fetch;
+    await assert.rejects(
+      () => uploadFile("test-key", new Uint8Array([1, 2, 3]).buffer),
+      (err: unknown) =>
+        err instanceof AssemblyAIError && err.status === 502 && /unexpected redirect/i.test(err.message)
+    );
+    assert.equal(uploadCalls, 1);
+  });
 } finally {
   globalThis.fetch = originalFetch;
   server.closeAllConnections();

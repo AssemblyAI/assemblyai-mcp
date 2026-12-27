@@ -18,6 +18,7 @@ import {
   MAX_INLINE_SPEECH_CHARS,
   MAX_SPEECH_CHARS,
   SPEECH_TOKEN_TTL_SECONDS,
+  TtsError,
 } from "./tts";
 
 interface FetchCall {
@@ -1392,6 +1393,53 @@ async function run() {
     }) as typeof fetch;
     await createSpeech(KEY, { text: "Hello.", voice_id: "ash", format: "mp3" });
     assert("createSpeech passes redirect: 'error' to fetch", redirects[0] === "error", `redirect=${String(redirects[0])}`);
+  }
+
+  // Redirect rejections fail fast without retrying or falsely warning of billing uncertainty.
+  {
+    const redirectErr = Object.assign(new TypeError("fetch failed"), { cause: new Error("unexpected redirect") });
+    resetMock([]);
+    let speechCalls = 0;
+    globalThis.fetch = (async () => {
+      speechCalls++;
+      throw redirectErr;
+    }) as typeof fetch;
+    let speechErr: unknown;
+    try {
+      await createSpeech(KEY, { text: "Hello.", format: "mp3" });
+    } catch (e) {
+      speechErr = e;
+    }
+    assert(
+      "createSpeech reports unexpected redirect without delivery_uncertain or billing warning",
+      speechErr instanceof TtsError &&
+        speechErr.status === 502 &&
+        speechErr.code === undefined &&
+        /unexpected redirect/i.test(speechErr.message) &&
+        !/may have been billed/i.test(speechErr.message) &&
+        speechCalls === 1,
+      `calls=${speechCalls} err=${String(speechErr)}`
+    );
+
+    let tokenCalls = 0;
+    globalThis.fetch = (async () => {
+      tokenCalls++;
+      throw redirectErr;
+    }) as typeof fetch;
+    let tokenErr: unknown;
+    try {
+      await createTtsToken(KEY, SPEECH_TOKEN_TTL_SECONDS, 5000);
+    } catch (e) {
+      tokenErr = e;
+    }
+    assert(
+      "createTtsToken fails fast on unexpected redirect without retrying",
+      tokenErr instanceof AssemblyAIError &&
+        tokenErr.status === 502 &&
+        /unexpected redirect/i.test(tokenErr.message) &&
+        tokenCalls === 1,
+      `calls=${tokenCalls} err=${String(tokenErr)}`
+    );
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);
