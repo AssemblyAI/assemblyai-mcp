@@ -1238,6 +1238,22 @@ async function run() {
     }
   }
 
+  // A generic detail field must not mask scope signals in sibling error_description or message fields on HTTP 403.
+  for (const field of ["error_description", "message"] as const) {
+    clearExchangeCache();
+    const { deps } = stub([
+      Response.json({ detail: "Access denied", [field]: "Missing required scope: aai:api" }, { status: 403 }),
+    ]);
+    const handler = withOAuthExchange(async () => new Response("ok"), deps);
+    const res = await handler(mcpRequest(accessToken(undefined, `generic-detail-${field}`)));
+    const challenge = res.headers.get("WWW-Authenticate") ?? "";
+    assert(
+      `403 generic detail does not mask scope in ${field}`,
+      res.status === 403 && challenge.includes('error="insufficient_scope"') && challenge.includes('scope="'),
+      `status=${res.status} challenge=${challenge}`
+    );
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 }

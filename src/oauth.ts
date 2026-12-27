@@ -335,13 +335,22 @@ async function exchangeUpstream(
     return { kind: "key", apiKey: body.api_key };
   }
 
+  const scrubSecrets = (value: string) => {
+    const scrubbedService = serviceToken ? value.split(serviceToken).join("[redacted]") : value;
+    return (accessToken ? scrubbedService.split(accessToken).join("[redacted]") : scrubbedService)
+      .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, "[redacted]");
+  };
   const rawDetail = detailOf(parsed, response.status);
-  const scrubbedService = serviceToken ? rawDetail.split(serviceToken).join("[redacted]") : rawDetail;
-  const filteredDetail = (accessToken ? scrubbedService.split(accessToken).join("[redacted]") : scrubbedService)
-    .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, "[redacted]");
+  const filteredDetail = scrubSecrets(rawDetail);
   const detail = filteredDetail.slice(0, 1024);
   const loggedDetail = scrubForLog(filteredDetail) ?? `HTTP ${response.status}`;
-  const errorCode = (parsed as { error?: unknown } | null)?.error;
+  const errorFields = (parsed && typeof parsed === "object" ? parsed : {}) as {
+    detail?: unknown;
+    error_description?: unknown;
+    message?: unknown;
+    error?: unknown;
+  };
+  const errorCode = errorFields.error;
   if (response.status === 401 && (detail === "Unknown client" || errorCode === "Unknown client")) {
     // "Unknown client": AssemblyAI refused this deployment's service token, which sign-in can't fix. Log its claims, never the token.
     const { iss, aud, project_id, environment } = claimsOf(serviceToken);
@@ -361,8 +370,8 @@ async function exchangeUpstream(
   if (response.status === 403) {
     log({ event: "oauth_exchange_rejected", level: "warn", tokenHash: tokenId, status: 403, detail: loggedDetail });
     // Only a missing-scope 403 is fixed by a new consent; other AssemblyAI 403s need a fresh sign-in, which a 401 starts.
-    const needsScope = [filteredDetail, errorCode].some(
-      (value) => typeof value === "string" && /scope/i.test(value.replace(/https?:\/\/\S+/gi, ""))
+    const needsScope = [errorFields.detail, errorFields.error_description, errorFields.message, errorCode].some(
+      (value) => typeof value === "string" && /scope/i.test(scrubSecrets(value).replace(/https?:\/\/\S+/gi, ""))
     );
     return needsScope
       ? { kind: "insufficient_scope", detail }
