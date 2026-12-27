@@ -3,6 +3,7 @@ import { createMcpHandler, withMcpAuth } from "mcp-handler";
 
 import { withRequestKeyProbes } from "../../../src/assemblyai";
 import { withRequestClock } from "../../../src/deadline";
+import { serverInstructions } from "../../../src/instructions";
 import { withJsonBodyCheck } from "../../../src/json-body";
 import { RESOURCE_METADATA_PATH, withMissingCredentialsChallenge, withOAuthExchange } from "../../../src/oauth";
 import { registerTools } from "../../../src/server";
@@ -12,7 +13,10 @@ const handler = createMcpHandler(
   (server) => {
     registerTools(server);
   },
-  { serverInfo: { name: manifest.name, version: manifest.version } },
+  {
+    serverInfo: { name: manifest.name, version: manifest.version },
+    instructions: serverInstructions(),
+  },
   {
     streamableHttpEndpoint: "/mcp",
     // The spec replaced HTTP+SSE with streamable HTTP in 2025-03-26. SSE needs
