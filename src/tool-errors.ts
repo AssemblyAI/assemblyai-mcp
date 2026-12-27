@@ -27,6 +27,14 @@ export function requireApiKey(extra: { authInfo?: { token: string } }): string {
   return apiKey;
 }
 
+const JWT_RE = /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g;
+
+export function redactSecretsForCaller(text: string, apiKey?: string): string {
+  let out = text;
+  if (apiKey && apiKey.length >= 8) out = out.replaceAll(apiKey, "[redacted]");
+  return out.replace(JWT_RE, "[redacted]");
+}
+
 export function handleToolError(err: unknown, ctx: ToolErrorContext): never {
   const payload: Record<string, unknown> = {
     tool: ctx.tool,
@@ -54,8 +62,15 @@ export function handleToolError(err: unknown, ctx: ToolErrorContext): never {
   }
   logError({ ...payload, event: ctx.errorEvent }, err);
   // Gateway reasons can echo caller input, so they go to the caller only, never to the log.
-  if (err instanceof AssemblyAIError && err.detail) {
-    throw new AssemblyAIError(`${err.message} (${err.detail})`, err.status, err.transcriptId, undefined, err.retryAfterSeconds);
+  if (err instanceof AssemblyAIError) {
+    const raw = err.detail ? `${err.message} (${err.detail})` : err.message;
+    const redacted = redactSecretsForCaller(raw, ctx.apiKey);
+    if (err.detail || redacted !== err.message) {
+      throw new AssemblyAIError(redacted, err.status, err.transcriptId, undefined, err.retryAfterSeconds);
+    }
+  } else if (err instanceof Error) {
+    const redacted = redactSecretsForCaller(err.message, ctx.apiKey);
+    if (redacted !== err.message) throw new Error(redacted);
   }
   throw err;
 }
