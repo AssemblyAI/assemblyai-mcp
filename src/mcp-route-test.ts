@@ -64,6 +64,17 @@ async function runCase() {
   assert.equal(anonymous.status, 401, "auth still runs before the method check");
   assert.match(anonymous.headers.get("www-authenticate") ?? "", /oauth-protected-resource/);
 
+  for (const method of ["GET", "DELETE"] as const) {
+    const fn = method === "GET" ? GET : DELETE;
+    const res = await fn(new Request("http://localhost/mcp", { method, headers }));
+    assert.equal(res.status, 405, `${method} /mcp returns 405`);
+    assert.equal(res.headers.get("allow"), "POST, OPTIONS", `${method} /mcp includes Allow header`);
+    assert.equal(res.headers.get("content-type"), "application/json", `${method} /mcp includes JSON Content-Type`);
+    assert.equal(res.headers.get("access-control-allow-methods"), "POST, OPTIONS", `${method} /mcp CORS matches supported methods`);
+    const body = await res.json();
+    assert.equal(body?.error?.code, -32000, `${method} /mcp returns JSON-RPC error body`);
+  }
+
   // Exercise the actual streamable HTTP POST endpoint, not a mocked handler.
   const response = await POST(new Request("http://localhost/mcp", {
     method: "POST",
