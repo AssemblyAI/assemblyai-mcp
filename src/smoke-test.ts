@@ -1488,6 +1488,41 @@ async function run() {
     );
   });
 
+  // Sanitized live response reported in #62, with the transcript ID replaced.
+  await withClientServer(async (client) => {
+    resetMock([
+      jsonResponse(200, {
+        id: "txn-purged",
+        is_deleted: true,
+        status: "completed",
+        audio_url: "http://deleted_by_user",
+        text: "Deleted by user.",
+        words: null,
+        utterances: null,
+      }),
+    ]);
+    const result = await callTool(client, "get_transcript", { transcript_id: "txn-purged" }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "30b. get_transcript reports deleted status without the placeholder",
+      text.includes("status=deleted") && !text.includes("Deleted by user."),
+      text
+    );
+    assert(
+      "30b. structuredContent has status=deleted and deleted=true",
+      result.structuredContent?.status === "deleted" && result.structuredContent?.deleted === true,
+      JSON.stringify(result.structuredContent)
+    );
+  });
+
+  await withClientServer(async (client) => {
+    resetMock([jsonResponse(200, { id: "said", status: "completed", text: "Deleted by user.", words: null, utterances: null })]);
+    const result = await callTool(client, "get_transcript", { transcript_id: "said" }, "k");
+    assert("spoken deletion phrase stays intact", result.structuredContent?.status === "completed" &&
+      result.structuredContent.text === "Deleted by user.", JSON.stringify(result.structuredContent));
+  });
+
+  // 31. renderSpeechUnderstanding: mapping-only custom_formatting, failed-feature marker, empty action_items note
   await withClientServer(async (client) => {
     resetMock([
       jsonResponse(200, {
