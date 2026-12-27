@@ -4133,6 +4133,64 @@ async function run() {
     );
   });
 
+  // get_transcript names a requested feature that came back with no result
+  await withClientServer(async (client) => {
+    const read = async (record: Record<string, unknown>, ...more: Response[]) => {
+      resetMock([jsonResponse(200, { id: "txn-skip", status: "completed", text: "Un águila.", ...record }), ...more]);
+      const result = await callTool(client, "get_transcript", { transcript_id: "txn-skip" }, "k");
+      return {
+        text: result.content?.[0]?.text ?? "",
+        skipped: JSON.stringify(result.structuredContent?.skipped_features),
+        step: String(result.structuredContent?.next_step ?? ""),
+      };
+    };
+    // What the live API returned for Spanish audio with these features on.
+    const spanish = {
+      language_code: "es", language_detection: true,
+      sentiment_analysis: true, sentiment_analysis_results: null,
+      auto_highlights: true, auto_highlights_result: null,
+      entity_detection: true, entities: [{ text: "Esopo", entity_type: "person_name", start: 0, end: 9 }],
+    };
+    const es = await read(spanish);
+    assert("skipped features: listed in structuredContent", es.skipped === '["sentiment_analysis","auto_highlights"]', es.skipped);
+    assert(
+      "skipped features: listed in a text section",
+      /--- skipped features ---\n.*sentiment_analysis, auto_highlights/.test(es.text),
+      es.text
+    );
+    assert(
+      "skipped features: next_step says it is not an empty result and names the detected language",
+      es.step.includes("sentiment_analysis, auto_highlights") && /not the same as finding nothing/.test(es.step) && es.step.includes("detected language is es"),
+      es.step
+    );
+    const { language_detection: _detection, ...known } = spanish;
+    const noDetection = await read(known);
+    assert("skipped features: no language claim without language_detection",
+      noDetection.skipped !== undefined && !noDetection.step.includes("detected"), noDetection.step);
+
+    const all = await read({
+      speaker_labels: true, utterances: null, sentiment_analysis: true, sentiment_analysis_results: null,
+      entity_detection: true, entities: null, content_safety: true, content_safety_labels: null,
+      iab_categories: true, iab_categories_result: null, auto_highlights: true, auto_highlights_result: null,
+    });
+    assert("skipped features: all six features are checked", JSON.parse(all.skipped ?? "[]").length === 6, all.skipped);
+
+    for (const [name, record] of [
+      ["ran and found nothing", { sentiment_analysis: true, sentiment_analysis_results: [], entity_detection: true, entities: [] }],
+      ["was not requested", { sentiment_analysis: false, sentiment_analysis_results: null, auto_highlights: null, auto_highlights_result: null }],
+      ["had no speech to work on", { ...spanish, text: "" }],
+      ["belongs to an unfinished job", { ...spanish, status: "processing", text: null }],
+      ["belongs to a failed job", { ...spanish, status: "error", text: null, error: "Download error" }],
+    ] as const) {
+      const { skipped, text } = await read(record);
+      assert(`skipped features: not reported when the feature ${name}`, skipped === undefined && !text.includes("skipped features"), text);
+    }
+
+    const pending = await read({ ...spanish, redact_pii_audio: true }, jsonResponse(400, { error: "not ready" }));
+    assert("skipped features: keeps the redacted audio step",
+      pending.step.includes("redacted audio is not ready") && pending.step.includes("sentiment_analysis"), pending.step);
+  });
+
   // #324 submit_transcript and delete_transcript honor Retry-After on HTTP 429
   {
     await withClientServer(async (client) => {

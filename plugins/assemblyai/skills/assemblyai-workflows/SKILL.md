@@ -25,7 +25,7 @@ Submit once and retain the returned `transcript_id`. Poll `get_transcript` about
 
 Use `summarize_transcript` for a summary. Use `understand_transcript` for supported chaptered summaries, speaker identification, translation, or action items. Follow its current schema and ask for a missing translation target. When these needs are known at submission, use supported inline `speech_understanding` options where appropriate.
 
-Only claim that a feature succeeded when its returned status and output support that claim. Explain unavailable features, errors, incomplete results, and uncertain speaker identities. Fetch per-word timestamps only when the user needs that level of detail.
+Only claim that a feature succeeded when its returned status and output support that claim. Explain unavailable features, errors, incomplete results, and uncertain speaker identities. If `get_transcript` returns `skipped_features`, say that those features gave no result, not that they found nothing. Fetch per-word timestamps only when the user needs that level of detail.
 
 ## Redact and delete carefully
 

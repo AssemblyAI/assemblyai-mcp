@@ -148,6 +148,9 @@ export interface TranscriptRecord {
   entities?: Array<{ text: string; entity_type: string; start: number; end: number }>;
   translated_texts?: Record<string, string>;
   speech_understanding?: { request?: unknown; response?: SpeechUnderstandingResponse };
+  speaker_labels?: boolean | null;
+  sentiment_analysis?: boolean | null;
+  entity_detection?: boolean | null;
   content_safety?: boolean | null;
   iab_categories?: boolean | null;
   auto_highlights?: boolean | null;
