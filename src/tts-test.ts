@@ -18,6 +18,7 @@ import {
   MAX_INLINE_SPEECH_CHARS,
   MAX_SPEECH_CHARS,
   SPEECH_TOKEN_TTL_SECONDS,
+  TtsError,
 } from "./tts";
 
 interface FetchCall {
@@ -1392,6 +1393,46 @@ async function run() {
     }) as typeof fetch;
     await createSpeech(KEY, { text: "Hello.", voice_id: "ash", format: "mp3" });
     assert("createSpeech passes redirect: 'error' to fetch", redirects[0] === "error", `redirect=${String(redirects[0])}`);
+  }
+
+  // ttsError and numberHeader reject negative, hex, scientific, and float header values.
+  {
+    const prevFetch = globalThis.fetch;
+    try {
+      for (const bad of ["-10", "0x10", "1e3", "3.5"]) {
+        globalThis.fetch = (async () =>
+          json(429, { message: "slow down" }, { "Retry-After": bad })) as typeof fetch;
+        let err: unknown;
+        try {
+          await createSpeech(KEY, { text: "Hello.", format: "mp3" });
+        } catch (e) {
+          err = e;
+        }
+        assert(
+          `ttsError rejects malformed Retry-After header ${JSON.stringify(bad)}`,
+          err instanceof TtsError && err.retryAfterSeconds === undefined,
+          `retryAfterSeconds=${err instanceof TtsError ? String(err.retryAfterSeconds) : String(err)}`
+        );
+      }
+
+      globalThis.fetch = (async () =>
+        new Response(new Uint8Array([1, 2, 3]), {
+          status: 200,
+          headers: {
+            "Content-Type": "audio/mpeg",
+            "X-TTS-Billed-Characters": "-5",
+            "X-TTS-Audio-Duration-Ms": "1e3",
+          },
+        })) as typeof fetch;
+      const result = await createSpeech(KEY, { text: "Hello.", format: "mp3" });
+      assert(
+        "createSpeech ignores negative and scientific metadata count headers",
+        result.billedCharacters === undefined && result.durationMs === undefined,
+        `billed=${String(result.billedCharacters)} duration=${String(result.durationMs)}`
+      );
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);
