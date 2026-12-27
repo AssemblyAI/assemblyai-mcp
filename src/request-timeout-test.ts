@@ -523,6 +523,49 @@ async function run() {
             String(urlErr)
           );
         }
+
+        for (const [label, raw] of [["HTML", "<html>ok</html>"], ["empty", ""]] as const) {
+          globalThis.fetch = (async () => new Response(raw, { status: 200 })) as typeof fetch;
+          let jsonErr: unknown;
+          try {
+            await uploadFile("test-key", new Uint8Array([1]).buffer);
+          } catch (e) {
+            jsonErr = e;
+          }
+          assert(
+            `17. uploadFile wraps non-JSON 200 (${label}) as 502 AssemblyAIError instead of raw SyntaxError`,
+            jsonErr instanceof AssemblyAIError &&
+              jsonErr.status === 502 &&
+              !/SyntaxError/i.test(jsonErr.message),
+            String(jsonErr)
+          );
+        }
+
+        globalThis.fetch = (async (_url, init) =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                init?.signal?.addEventListener("abort", () =>
+                  controller.error(init.signal?.reason ?? new Error("aborted"))
+                );
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )) as typeof fetch;
+        let post200Err: unknown;
+        try {
+          await uploadFile("test-key", new Uint8Array([1]).buffer, 1000);
+        } catch (e) {
+          post200Err = e;
+        }
+        assert(
+          "17. uploadFile warns file may already be uploaded on post-200 timeout instead of Try again shortly",
+          post200Err instanceof AssemblyAIError &&
+            post200Err.status === 504 &&
+            /already have been uploaded/i.test(post200Err.message) &&
+            !/Try again shortly/i.test(post200Err.message),
+          String(post200Err)
+        );
       } finally {
         globalThis.fetch = oldFetch;
       }

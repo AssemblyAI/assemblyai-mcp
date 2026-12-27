@@ -264,7 +264,7 @@ export async function uploadFile(
     );
   }
   const signal = AbortSignal.timeout(timeoutMs);
-  let response: Response;
+  let response: Response | undefined;
   let body: unknown;
   try {
     response = await fetch(`${DEFAULT_BASE_URL}/v2/upload`, {
@@ -284,12 +284,23 @@ export async function uploadFile(
       }
       throw err;
     }
-    body = await response.json();
+    try {
+      body = await response.json();
+    } catch (parseErr) {
+      if (signal.aborted || (parseErr instanceof Error && parseErr.name === "TimeoutError")) throw parseErr;
+      if (parseErr instanceof SyntaxError) {
+        throw new AssemblyAIError("AssemblyAI upload returned an invalid response.", 502);
+      }
+      throw parseErr;
+    }
   } catch (err) {
     if (err instanceof AssemblyAIError) throw err;
     if (signal.aborted || (err instanceof Error && err.name === "TimeoutError")) {
       throw new AssemblyAIError(
-        `AssemblyAI upload did not finish within ${Math.round(timeoutMs / 1000)} s. Try again shortly.`,
+        response?.ok
+          ? `AssemblyAI accepted the upload (HTTP ${response.status}), but reading the response did not finish within ` +
+            `${Math.round(timeoutMs / 1000)} s. The file may already have been uploaded.`
+          : `AssemblyAI upload did not finish within ${Math.round(timeoutMs / 1000)} s. Try again shortly.`,
         504
       );
     }
