@@ -1069,19 +1069,30 @@ async function run() {
     const outerCode = await inlineError(422, { code: "voice_not_paired", error: { message: "Still preparing" } });
     assert("22. a code outside the nested error keeps its hint", outerCode.includes("Still preparing") && outerCode.includes("not ready"), outerCode);
 
+    resetMock([json(404, { message: "Invalid API key", error: { message: "Not found" } })]);
+    const rejected = textOf(await speak(client, { text: "Hi." }));
+    assert("22. an outer Invalid API key beside a nested error is a rejected key", rejected.includes("rejected the API key"), rejected);
+
     const logs: string[] = [];
     const savedLog = console.log;
     console.log = (...args) => { logs.push(args.map(String).join(" ")); };
     try {
-      await inlineError(400, { error: { code: "private speech canary", message: "oops" } });
-      resetMock([json(400, { message: "Bad request", errors: [{ param: "Authorization", message: "key-canary" }] })]);
-      await speak(client, { text: "Hi." });
+      for (const code of ["private speech canary", "canary123."]) await inlineError(400, { error: { code, message: "oops" } });
+      const errors = [{ param: "Authorization", message: "key-canary" }];
+      for (const body of [
+        { message: "Bad request", errors },
+        { message: "Bad request", error: { code: "invalid", errors } },
+        { error: { code: "invalid", errors } },
+      ]) {
+        resetMock([json(400, body)]);
+        await speak(client, { text: "Hi." });
+      }
     } finally {
       console.log = savedLog;
     }
     assert(
       "22. free-text codes and token errors[] stay out of the logs",
-      logs.filter((line) => line.includes("create_speech_error")).length === 2 && !/canary/.test(logs.join("")),
+      logs.filter((line) => line.includes("create_speech_error")).length === 5 && !/canary/.test(logs.join("")),
       logs.join("\n")
     );
   });

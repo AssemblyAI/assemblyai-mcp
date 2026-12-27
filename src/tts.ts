@@ -118,6 +118,12 @@ async function safeErrorText(response: Response): Promise<{ text: string; readFa
   }
 }
 
+/** Codes safe to log. Any other value came from the response and could echo the speech or the key. */
+export const LOGGABLE_TTS_CODES: ReadonlySet<string> = new Set([
+  "at_capacity", "biometric_terms_not_accepted", "delivery_uncertain", "insufficient_funds", "invalid_parameter",
+  "rate_limited", "unauthorized", "voice_blocked", "voice_expired", "voice_not_found", "voice_not_paired",
+]);
+
 function parseTtsError(text: string, status: number, retryAfter?: number): TtsError {
   let message = text;
   let code: string | undefined;
@@ -125,8 +131,7 @@ function parseTtsError(text: string, status: number, retryAfter?: number): TtsEr
     const raw = JSON.parse(text);
     const nested = raw?.error && typeof raw.error === "object" && !Array.isArray(raw.error);
     const body = nested ? { ...raw, ...raw.error } : raw;
-    // The code is logged, so accept only an identifier, never free text that could echo the speech.
-    if (typeof body?.code === "string" && /^[a-z0-9_.-]{1,64}$/i.test(body.code)) code = body.code;
+    if (typeof body?.code === "string") code = body.code;
     const delay = body?.retry_after_seconds;
     if (Number.isFinite(delay) && delay >= 0) retryAfter = delay;
     const summary = [body?.message, body?.error, body?.detail].find((v) => typeof v === "string" && v.trim())?.trim();
@@ -345,12 +350,14 @@ async function errorMessage(response: Response): Promise<string> {
   if (readFailed) return `HTTP ${response.status}: failed to read error response`;
   try {
     const raw = JSON.parse(text);
-    const body = raw?.error && typeof raw.error === "object" ? raw.error : raw;
-    for (const key of ["error", "message", "detail"] as const) {
-      if (body && typeof body === "object" && typeof body[key] === "string" && body[key].trim().length > 0) {
-        return `HTTP ${response.status}: ${body[key].trim().slice(0, 500)}`;
+    for (const body of [raw, raw?.error]) {
+      for (const key of ["error", "message", "detail"] as const) {
+        if (body && typeof body === "object" && typeof body[key] === "string" && body[key].trim().length > 0) {
+          return `HTTP ${response.status}: ${body[key].trim().slice(0, 500)}`;
+        }
       }
     }
+    if (raw?.error && typeof raw.error === "object") return `HTTP ${response.status}: no error message was given`;
   } catch {
   }
   return `HTTP ${response.status}: ${text.slice(0, 500)}`;

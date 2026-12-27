@@ -24,6 +24,7 @@ import {
   speechRequestBody,
   TOKEN_DEADLINE_MS,
   ttsBaseUrl,
+  LOGGABLE_TTS_CODES,
   TtsError,
 } from "../tts";
 
@@ -98,6 +99,11 @@ function countChars(text: string): number {
   let n = 0;
   for (const _ of text) n++;
   return n;
+}
+
+function loggableCode(code: string | undefined): string | null {
+  if (code === undefined) return null;
+  return LOGGABLE_TTS_CODES.has(code) ? code : "unrecognized";
 }
 
 function hintFor(err: TtsError): string {
@@ -416,7 +422,7 @@ export function registerCreateSpeech(server: McpServer): void {
         // Only the speech API sees the text, so log its errors' status and code, never their message.
         const logFailure = (event: string) =>
           err instanceof TtsError
-            ? log({ ...payload, event, level: "error", http_status: err.status, code: err.code ?? null })
+            ? log({ ...payload, event, level: "error", http_status: err.status, code: loggableCode(err.code) })
             : logError({ ...payload, event, http_status: err.status }, err);
         if (err.status === 401) {
           logFailure("assemblyai_rejected_key");
