@@ -164,6 +164,52 @@ async function run() {
     `${late.error instanceof Error ? late.error.message : JSON.stringify(late.result)} after ${progress.length} progress`);
 
   assert("the gateway was called once per tool call", gatewayCalls === 5, `${gatewayCalls} calls`);
+
+  // 6. Cancelling extra.signal stops progress notifications immediately without waiting for work() to settle.
+  {
+    const { withProgress } = await import("./progress");
+    const ac = new AbortController();
+    let sent = 0;
+    let resolveWork!: () => void;
+    const p = withProgress(
+      {
+        _meta: { progressToken: "cancel-tok" },
+        signal: ac.signal,
+        sendNotification: async () => { sent++; },
+      } as unknown as Parameters<typeof withProgress>[0],
+      "Working",
+      () => new Promise<void>((r) => { resolveWork = r; })
+    );
+    mock.timers.tick(INTERVAL_MS);
+    await flush();
+    const beforeAbort = sent;
+    ac.abort();
+    mock.timers.tick(INTERVAL_MS * 3);
+    await flush();
+    const afterAbort = sent;
+    resolveWork();
+    await p;
+    assert("6. aborting extra.signal stops progress notifications", beforeAbort === 1 && afterAbort === 1,
+      `before=${beforeAbort} after=${afterAbort}`);
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    let preSent = 0;
+    await withProgress(
+      {
+        _meta: { progressToken: "pre-abort-tok" },
+        signal: preAborted.signal,
+        sendNotification: async () => { preSent++; },
+      } as unknown as Parameters<typeof withProgress>[0],
+      "Working",
+      async () => {
+        mock.timers.tick(INTERVAL_MS * 2);
+        await flush();
+      }
+    );
+    assert("6. pre-aborted extra.signal sends no progress notifications", preSent === 0, `sent=${preSent}`);
+  }
+
   mock.timers.reset();
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
