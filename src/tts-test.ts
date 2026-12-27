@@ -1052,6 +1052,40 @@ async function run() {
     );
   });
 
+  await withClient(async (client) => {
+    const inlineError = async (status: number, body: unknown): Promise<string> => {
+      resetMock([json(status, body)]);
+      return textOf(await speak(client, { text: "Hi.", delivery: "inline" }));
+    };
+    const flat = await inlineError(422, { code: "invalid_parameter", message: "Invalid parameter", param: "voice_id" });
+    const nested = await inlineError(422, { error: { code: "invalid_parameter", message: "Invalid parameter", param: "voice_id" } });
+    assert(
+      "22. #196 param is named without errors[], flat or nested",
+      [flat, nested].every((text) => text.includes("voice_id: Invalid parameter")),
+      `${flat} | ${nested}`
+    );
+    const both = await inlineError(400, { error: "bad_request", message: "Useful detail" });
+    assert("22. message wins over a bare error label", both.includes("HTTP 400: Useful detail"), both);
+    const outerCode = await inlineError(422, { code: "voice_not_paired", error: { message: "Still preparing" } });
+    assert("22. a code outside the nested error keeps its hint", outerCode.includes("Still preparing") && outerCode.includes("not ready"), outerCode);
+
+    const logs: string[] = [];
+    const savedLog = console.log;
+    console.log = (...args) => { logs.push(args.map(String).join(" ")); };
+    try {
+      await inlineError(400, { error: { code: "private speech canary", message: "oops" } });
+      resetMock([json(400, { message: "Bad request", errors: [{ param: "Authorization", message: "key-canary" }] })]);
+      await speak(client, { text: "Hi." });
+    } finally {
+      console.log = savedLog;
+    }
+    assert(
+      "22. free-text codes and token errors[] stay out of the logs",
+      logs.filter((line) => line.includes("create_speech_error")).length === 2 && !/canary/.test(logs.join("")),
+      logs.join("\n")
+    );
+  });
+
   // Issue #189: the homepage lists create_speech exactly when tools/list offers it.
   // next/headers needs a request scope, so the page renders in a child process with it mocked.
   const homepageTools = (ttsEnabled: string | undefined): string[] => {

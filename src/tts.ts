@@ -123,20 +123,23 @@ function parseTtsError(text: string, status: number, retryAfter?: number): TtsEr
   let code: string | undefined;
   try {
     const raw = JSON.parse(text);
-    const body = raw?.error && typeof raw.error === "object" ? raw.error : raw;
-    if (typeof body?.code === "string") code = body.code;
+    const nested = raw?.error && typeof raw.error === "object" && !Array.isArray(raw.error);
+    const body = nested ? { ...raw, ...raw.error } : raw;
+    // The code is logged, so accept only an identifier, never free text that could echo the speech.
+    if (typeof body?.code === "string" && /^[a-z0-9_.-]{1,64}$/i.test(body.code)) code = body.code;
     const delay = body?.retry_after_seconds;
     if (Number.isFinite(delay) && delay >= 0) retryAfter = delay;
-    const parts: string[] = [];
-    const summary = [body?.error, body?.message, body?.detail].find(v => typeof v === "string" && v.trim());
-    if (summary) parts.push(summary.trim());
+    const summary = [body?.message, body?.error, body?.detail].find((v) => typeof v === "string" && v.trim())?.trim();
+    const details: string[] = [];
     if (Array.isArray(body?.errors)) {
       for (const item of body.errors.slice(0, 10)) {
-        const detail = [item?.param, item?.message].filter(v => typeof v === "string" && v.trim()).join(": ");
-        if (detail) parts.push(detail);
+        const detail = [item?.param, item?.message].filter((v) => typeof v === "string" && v.trim()).join(": ");
+        if (detail) details.push(detail);
       }
     }
-    if (parts.length) message = parts.join("; ");
+    const param = typeof body?.param === "string" ? body.param.trim() : "";
+    if (details.length > 0) message = [summary, ...details].filter(Boolean).join("; ");
+    else if (summary) message = param && !summary.includes(param) ? `${param}: ${summary}` : summary;
   } catch {
     // Plain-text proxy errors use the same output limit.
   }
@@ -336,8 +339,21 @@ export async function createTtsToken(
   throw new AssemblyAIError(`The token service could not be reached: ${String(lastError)}`, 502);
 }
 
+/** Token errors are logged, so report only the summary, never `errors[]` details that could echo the key. */
 async function errorMessage(response: Response): Promise<string> {
-  return (await ttsError(response)).message;
+  const { text, readFailed } = await safeErrorText(response);
+  if (readFailed) return `HTTP ${response.status}: failed to read error response`;
+  try {
+    const raw = JSON.parse(text);
+    const body = raw?.error && typeof raw.error === "object" ? raw.error : raw;
+    for (const key of ["error", "message", "detail"] as const) {
+      if (body && typeof body === "object" && typeof body[key] === "string" && body[key].trim().length > 0) {
+        return `HTTP ${response.status}: ${body[key].trim().slice(0, 500)}`;
+      }
+    }
+  } catch {
+  }
+  return `HTTP ${response.status}: ${text.slice(0, 500)}`;
 }
 
 function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {
