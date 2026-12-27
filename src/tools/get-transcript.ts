@@ -72,7 +72,7 @@ export function registerGetTranscript(server: McpServer): void {
         let redactedAudioPending = false;
         let redactedAudioError: string | undefined;
         let redactedAudioMissing = false;
-        if (record.status === "completed" && record.redact_pii_audio === true) {
+        if (record.is_deleted !== true && record.status === "completed" && record.redact_pii_audio === true) {
           try {
             const audio = await getRedactedAudio(apiKey, args.transcript_id);
             redactedAudioUrl =
@@ -150,7 +150,8 @@ type WordTiming = NonNullable<NonNullable<TranscriptRecord["utterances"]>[number
 
 interface ShapedTranscript {
   transcript_id: string;
-  status: TranscriptRecord["status"];
+  status: TranscriptRecord["status"] | "deleted";
+  deleted?: boolean;
   throttled?: boolean;
   text?: string;
   confidence?: number;
@@ -182,6 +183,7 @@ interface ShapedTranscript {
 }
 
 function shape(record: TranscriptRecord, redactedAudioUrl?: string, includeWords = false): ShapedTranscript {
+  if (record.is_deleted === true) return { transcript_id: record.id, status: "deleted", deleted: true };
   const out: ShapedTranscript = {
     transcript_id: record.id,
     status: record.status,
@@ -248,6 +250,7 @@ function formatTranscript(
   requested: Pick<TranscriptRecord, "content_safety" | "iab_categories" | "auto_highlights" | "words" | "webhook_url">,
   redactedAudioMissing: boolean
 ): string {
+  if (s.status === "deleted") return `status=deleted transcript_id=${s.transcript_id}. This transcript was deleted.`;
   const webhookLines: string[] = [];
   if (requested.webhook_url !== null && (s.webhook_status_code !== undefined || s.webhook_auth !== undefined)) {
     webhookLines.push("", "--- webhook delivery (reported values) ---");
