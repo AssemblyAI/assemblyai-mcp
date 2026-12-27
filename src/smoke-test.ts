@@ -4279,6 +4279,52 @@ async function run() {
     });
   }
 
+  // submit_transcript sends the download link behind a Google Drive or GitHub file page
+  await withClientServer(async (client) => {
+    const id = "1YvY3gX-4ZwY7K4r3J0THKNTvvolB3D-S";
+    const drive = `https://drive.google.com/uc?id=${id}&export=download`;
+    const repo = "https://github.com/AssemblyAI-Community/audio-examples";
+    const submit = async (args: Record<string, unknown>) => {
+      resetMock([jsonResponse(200, { id: "txn-share", status: "queued" })]);
+      const result = await callTool(client, "submit_transcript", args, "k");
+      return {
+        sent: JSON.parse(calls[0]?.body ?? "{}").audio_url as string,
+        text: result.content?.[0]?.text ?? "",
+        step: String(result.structuredContent?.next_step),
+      };
+    };
+    for (const [page, download, site] of [
+      [`https://drive.google.com/file/d/${id}/view?usp=sharing`, drive, "Google Drive"],
+      [`https://drive.google.com/file/u/1/d/${id}/preview`, drive, "Google Drive"],
+      [`https://drive.google.com/open?id=${id}&usp=drive_fs`, drive, "Google Drive"],
+      [`https://drive.google.com/file/d/${id}/view?resourcekey=0-abc`, `${drive}&resourcekey=0-abc`, "Google Drive"],
+      [`${repo}/blob/main/20230607%20me.mp3`, `${repo}/raw/main/20230607%20me.mp3`, "GitHub"],
+      ["https://github.com/o/blob/blob/main/blob/a.mp3", "https://github.com/o/blob/raw/main/blob/a.mp3", "GitHub"],
+    ]) {
+      const { sent, text, step } = await submit({ audio_url: page });
+      assert(`share link: ${page} is submitted as its download link`, sent === download, sent);
+      assert(
+        `share link: the agent is told about the ${site} link in text and next_step`,
+        [text, step].every((s) => s.includes(`${site} page`) && s.includes("Call get_transcript")),
+        text
+      );
+    }
+    for (const url of [
+      drive,
+      `https://drive.google.com/drive/folders/${id}`,
+      `${repo}/raw/main/a.mp3`,
+      `${repo}/releases/download/v1/a.mp3`,
+      "https://raw.githubusercontent.com/o/r/main/a.mp3",
+      `https://cdn.example.com/file/d/${id}/view`,
+      "https://github.com.example.com/o/r/blob/main/a.mp3",
+    ]) {
+      const { sent, text } = await submit({ audio_url: url });
+      assert(`share link: ${url} is left alone`, sent === url && !text.includes(" page"), `${sent} ${text}`);
+    }
+    const attached = await submit({ file: { download_url: `${repo}/blob/main/a.mp3`, file_id: "f1" } });
+    assert("share link: a ChatGPT attachment is left alone", attached.sent === `${repo}/blob/main/a.mp3`, attached.sent);
+  });
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);

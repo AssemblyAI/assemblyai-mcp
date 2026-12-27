@@ -4,6 +4,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { submitTranscript } from "../assemblyai";
 import { log, keyHash } from "../log";
 import { allowedHostnames, LOCAL_HOSTNAMES, publicOrigin } from "../origin";
+import { downloadLink } from "../share-links";
 import { speechUnderstandingSchema, validateSpeakerMetadata } from "../speech-understanding-schema";
 import { handleToolError, requireApiKey } from "../tool-errors";
 import { uploadsConfigured } from "../upload-token";
@@ -613,7 +614,8 @@ export function registerSubmitTranscript(server: McpServer): void {
           throw new Error("language_detection_options.localization supports one English spelling locale. Choose en_au or en_uk.");
         }
         const { audio_url: _url, file: _file, summarization: _ignored, ...rest } = args;
-        const record = await submitTranscript(apiKey, { audio_url: audioUrl, ...rest });
+        const share = source === "audio_url" ? downloadLink(audioUrl) : undefined;
+        const record = await submitTranscript(apiKey, { audio_url: share?.url ?? audioUrl, ...rest });
         log({
           event: "tool_call",
           tool: "submit_transcript",
@@ -624,10 +626,12 @@ export function registerSubmitTranscript(server: McpServer): void {
           sent,
           file_param: fileParam,
           source,
+          ...(share && { share_link: share.site }),
         });
         const throttled = typeof record.throttled === "boolean" ? record.throttled : undefined;
         const nextStep = (throttled ? "AssemblyAI reports this transcript is throttled. " : "") +
-          "Call get_transcript with this transcript_id every ~3s until status is completed or error.";
+          "Call get_transcript with this transcript_id every ~3s until status is completed or error." +
+          (share ? ` ${share.note}` : "");
         return {
           content: [
             {
