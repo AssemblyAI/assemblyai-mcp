@@ -2,7 +2,13 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { understandTranscript } from "../llm-gateway";
 import { speechUnderstandingSchema, validateSpeakerMetadata } from "../speech-understanding-schema";
-import { renderTranslations, renderTranslatedUtterances, renderSpeechUnderstanding } from "../transcript-sections";
+import {
+  normalizeTranslatedTexts,
+  normalizeTranslatedUtterances,
+  renderTranslations,
+  renderTranslatedUtterances,
+  renderSpeechUnderstanding,
+} from "../transcript-sections";
 import { log, keyHash } from "../log";
 import { withProgress } from "../progress";
 import { handleToolError, requireApiKey } from "../tool-errors";
@@ -69,14 +75,14 @@ export function registerUnderstandTranscript(server: McpServer): void {
 
         const requestId = response.request_id ? ` request_id=${response.request_id}` : "";
         const lines: string[] = [`transcript_id=${args.transcript_id}${requestId}`];
-        if (response.translated_texts && Object.keys(response.translated_texts).length > 0) {
-          lines.push(...renderTranslations(response.translated_texts));
+        const translatedTexts = normalizeTranslatedTexts(response.translated_texts);
+        const utterances = normalizeTranslatedUtterances(response.utterances);
+
+        if (translatedTexts) {
+          lines.push(...renderTranslations(translatedTexts));
         }
-        if (
-          Array.isArray(response.utterances) &&
-          response.utterances.some((u) => u && u.translated_texts && Object.keys(u.translated_texts).length > 0)
-        ) {
-          lines.push(...renderTranslatedUtterances(response.utterances.filter((u): u is NonNullable<typeof u> => u != null)));
+        if (utterances?.some(u => u.translated_texts)) {
+          lines.push(...renderTranslatedUtterances(utterances));
         }
         if (response.speech_understanding?.response) {
           lines.push(...renderSpeechUnderstanding(response.speech_understanding.response));
@@ -88,9 +94,9 @@ export function registerUnderstandTranscript(server: McpServer): void {
           content: [{ type: "text" as const, text: lines.join("\n") }],
           structuredContent: {
             transcript_id: args.transcript_id,
-            translated_texts: response.translated_texts,
+            translated_texts: translatedTexts,
             speech_understanding: response.speech_understanding,
-            utterances: response.utterances,
+            utterances,
             request_id: response.request_id,
           },
         };
