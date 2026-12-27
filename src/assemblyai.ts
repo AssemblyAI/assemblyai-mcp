@@ -492,10 +492,20 @@ export async function requestWithRetry<T>(
       throw error;
     });
 
+  return runWithBatchKeyProbe(apiKey, baseUrl, timeoutMs, send);
+}
+
+/** `service` must differ for services that judge keys separately, even when they share a host. */
+export async function runWithBatchKeyProbe<T>(
+  apiKey: string,
+  service: string,
+  timeoutMs: number | undefined,
+  send: (onStatus?: (status: number) => void) => Promise<T>
+): Promise<T> {
   const probes = requestKeyProbes.getStore();
   if (!probes) return send();
 
-  const probeKey = `${baseUrl}\u0000${apiKey}`;
+  const probeKey = `${service}\u0000${apiKey}`;
   const existing = probes.get(probeKey);
   if (existing) {
     const spareMs = (timeoutMs ?? remainingMs() - RETURN_RESERVE_MS) - MIN_ATTEMPT_MS;
