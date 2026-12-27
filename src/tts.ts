@@ -1,6 +1,4 @@
-import { AssemblyAIError, readErrorText } from "./assemblyai";
-
-import { runWithBatchKeyProbe } from "./assemblyai";
+import { AssemblyAIError, parseRetryAfter, readErrorText, runWithBatchKeyProbe } from "./assemblyai";
 
 export function ttsEnabled(): boolean {
   return process.env.TTS_ENABLED === "1";
@@ -105,10 +103,10 @@ interface SpeechResult {
 }
 
 function numberHeader(response: Response, name: string): number | undefined {
-  const raw = response.headers.get(name);
-  if (raw === null || raw.trim() === "") return undefined;
+  const raw = response.headers.get(name)?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return undefined;
   const value = Number(raw);
-  return Number.isFinite(value) ? value : undefined;
+  return Number.isSafeInteger(value) ? value : undefined;
 }
 
 async function safeErrorText(response: Response): Promise<{ text: string; readFailed: boolean }> {
@@ -121,7 +119,7 @@ async function safeErrorText(response: Response): Promise<{ text: string; readFa
 }
 
 async function ttsError(response: Response): Promise<TtsError> {
-  const retryAfter = numberHeader(response, "retry-after");
+  const retryAfter = parseRetryAfter(response.headers.get("retry-after"));
   const { text, readFailed } = await safeErrorText(response);
   if (readFailed) {
     return new TtsError(`HTTP ${response.status}: failed to read error response`, response.status, undefined, retryAfter);
