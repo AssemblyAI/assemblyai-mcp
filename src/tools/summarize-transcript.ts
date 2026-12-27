@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
+import { getTranscript, type TranscriptRecord } from "../assemblyai";
 import { summarizeViaLlmGateway, LLM_GATEWAY_MODEL } from "../llm-gateway";
 import { log, keyHash } from "../log";
 import { withProgress } from "../progress";
@@ -28,6 +29,19 @@ function llmGatewayRateLimitMessage(retryAfterSeconds: number | undefined): stri
     "LLM Gateway rate limit reached. It limits requests and tokens per minute, by account tier " +
     `(${LLM_GATEWAY_RATE_LIMITS_URL}). ${wait}`
   );
+}
+
+function speakerTurns(record: TranscriptRecord): string | undefined {
+  if (!record.utterances?.length) return undefined;
+  return record.utterances
+    .map(({ speaker, text }) => `${/^[A-Z0-9]{1,2}$/.test(speaker) ? `Speaker ${speaker}` : speaker}: ${text}`)
+    .join("\n");
+}
+
+function transcriptRateLimitMessage(retryAfterSeconds: number | undefined): string {
+  const wait =
+    retryAfterSeconds !== undefined ? `Wait ${retryAfterSeconds} second${retryAfterSeconds === 1 ? "" : "s"}` : "Wait ~60 seconds";
+  return `Rate limited by AssemblyAI while reading the transcript. No summary was requested. ${wait}, then try again.`;
 }
 
 export function registerSummarizeTranscript(server: McpServer): void {
@@ -77,13 +91,13 @@ export function registerSummarizeTranscript(server: McpServer): void {
 
       const prompt = customPrompt ?? STYLE_PROMPTS[args.style === "custom" ? "bullets" : args.style];
 
+      let reading = true;
       try {
-        const summary = await withProgress(extra, "Waiting for the LLM Gateway summary", () =>
-          summarizeViaLlmGateway(apiKey, {
-            transcript_id: args.transcript_id,
-            prompt,
-          })
-        );
+        const summary = await withProgress(extra, "Waiting for the LLM Gateway summary", async () => {
+          const transcript = speakerTurns(await getTranscript(apiKey, args.transcript_id));
+          reading = false;
+          return summarizeViaLlmGateway(apiKey, { transcript_id: args.transcript_id, prompt, transcript });
+        });
         log({
           event: "tool_call",
           tool: "summarize_transcript",
@@ -107,9 +121,9 @@ export function registerSummarizeTranscript(server: McpServer): void {
           apiKey,
           start,
           transcriptId: args.transcript_id,
-          notFoundMessage: `LLM Gateway could not find transcript ${args.transcript_id} (404). Make sure it has completed and belongs to this API key.`,
-          rateLimitMessage: llmGatewayRateLimitMessage,
-          errorEvent: "llm_gateway_error",
+          notFoundMessage: `${reading ? "AssemblyAI" : "LLM Gateway"} could not find transcript ${args.transcript_id} (404). Make sure it has completed and belongs to this API key.`,
+          rateLimitMessage: reading ? transcriptRateLimitMessage : llmGatewayRateLimitMessage,
+          errorEvent: reading ? "tool_error" : "llm_gateway_error",
         });
       }
     }
