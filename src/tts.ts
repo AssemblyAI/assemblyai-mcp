@@ -197,7 +197,7 @@ export async function createSpeech(
   options: SpeechOptions,
   limits: SpeechLimits = {}
 ): Promise<SpeechResult> {
-  return runWithBatchKeyProbe(apiKey, ttsBaseUrl(), limits.timeoutMs ?? SPEECH_TIMEOUT_MS,
+  return runWithBatchKeyProbe(apiKey, `${ttsBaseUrl()}/v1/speech`, limits.timeoutMs ?? SPEECH_TIMEOUT_MS,
     onStatus => sendSpeech(apiKey, options, limits, onStatus));
 }
 
@@ -279,7 +279,7 @@ export async function createTtsToken(
   expiresInSeconds: number,
   deadlineMs: number = TOKEN_DEADLINE_MS
 ): Promise<string> {
-  return runWithBatchKeyProbe(apiKey, tokenBaseUrl(), deadlineMs,
+  return runWithBatchKeyProbe(apiKey, `${tokenBaseUrl()}/v1/token`, deadlineMs,
     onStatus => mintToken(apiKey, expiresInSeconds, deadlineMs, onStatus));
 }
 

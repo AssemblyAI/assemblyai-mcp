@@ -336,6 +336,37 @@ async function run() {
     }
 
     {
+      const bases = ["ASSEMBLYAI_TTS_BASE_URL", "ASSEMBLYAI_TOKEN_BASE_URL"] as const;
+      const saved = bases.map((name) => process.env[name]);
+      for (const name of bases) process.env[name] = "https://proxy.test";
+      const urls: string[] = [];
+      globalThis.fetch = (async (url: string | URL | Request) => {
+        urls.push(String(url));
+        return String(url).endsWith("/v1/token")
+          ? new Response(JSON.stringify({ error: "Invalid API key" }), { status: 401 })
+          : new Response(new Uint8Array([0xff, 0xfb, 0x90, 0x00]), {
+              status: 200,
+              headers: { "content-type": "audio/mpeg", "x-tts-billed-characters": "8" },
+            });
+      }) as typeof fetch;
+      try {
+        const messages = [createSpeechCall(1, "file"), createSpeechCall(2, "inline"), createSpeechCall(3, "inline")];
+        const payloads = await ssePayloads(await POST(batchRequest("shared-host-key", messages)));
+        assert(
+          "7. #162 a token rejection does not block speech when both services share a host",
+          urls.filter((u) => u.endsWith("/v1/speech")).length === 2 && urls.filter((u) => u.endsWith("/v1/token")).length === 1 &&
+            payloads.filter((p) => textOf(p).includes("8 characters billed")).length === 2,
+          `urls=${JSON.stringify(urls)}`
+        );
+      } finally {
+        bases.forEach((name, i) => {
+          if (saved[i] === undefined) delete process.env[name];
+          else process.env[name] = saved[i];
+        });
+      }
+    }
+
+    {
       const sent: string[] = [];
       globalThis.fetch = (async (_url, init) => {
         sent.push(JSON.parse(String(init?.body)).text);
