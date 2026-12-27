@@ -9,7 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 import { registerTools } from "./server";
-import { log, logError, MAX_LOG_FIELD_CHARS, MAX_LOG_STACK_CHARS } from "./log";
+import { log, logError, MAX_LOG_FIELD_CHARS, MAX_LOG_STACK_CHARS, scrubForLog } from "./log";
 import { MAX_BODY_BYTES, MAX_JSON_DEPTH, withJsonBodyCheck } from "./json-body";
 import { renderSuSummary } from "./transcript-sections";
 
@@ -4277,6 +4277,28 @@ async function run() {
         );
       }
     });
+  }
+
+  // scrubForLog redacts standard Base64 secrets containing +, /, or = without eating file or stack paths
+  {
+    const b64Pad = "abcd+efgh/ijkl+mnop/qrst+uvwx/yz==";
+    const outPad = scrubForLog(`Invalid webhook_auth_header_value: ${b64Pad}`) ?? "";
+    assert(
+      "scrubForLog redacts standard Base64 secret with +, /, and =",
+      !outPad.includes(b64Pad) && !outPad.includes("==") && outPad.endsWith(": [redacted]"),
+      outPad
+    );
+    const b64Slash = "dG9rZW4vYWJjL2RlZmdoaWprbG1ub3Bxcg";
+    const outSlash = scrubForLog(`Invalid token=${b64Slash}`) ?? "";
+    assert(
+      "scrubForLog redacts standard Base64 secret containing only /",
+      !outSlash.includes(b64Slash) && outSlash === "Invalid token=[redacted]",
+      outSlash
+    );
+    const stackLine = "at foo (node:internal/process/task_queues:104:5)";
+    assert("scrubForLog preserves node internal stack paths", scrubForLog(stackLine) === stackLine, scrubForLog(stackLine));
+    const fileLine = "at bar (/app/src/tools/Submit1.ts:10:2)";
+    assert("scrubForLog preserves source file paths", scrubForLog(fileLine) === fileLine, scrubForLog(fileLine));
   }
 
   globalThis.fetch = originalFetch;
