@@ -18,6 +18,8 @@ import {
   renderUnredactedText,
   renderRedactedAudio,
   renderWarnings,
+  normalizeTranslatedTexts,
+  normalizeTranslatedUtterances,
   type SpeechUnderstandingResponse,
   type ContentSafetyLabels,
   type IabCategoriesResult,
@@ -200,7 +202,8 @@ function shape(record: TranscriptRecord, redactedAudioUrl?: string, includeWords
   if (typeof record.audio_duration === "number") out.audio_duration = record.audio_duration;
   // The API sends explicit nulls for missing data.
   if (record.utterances != null && record.utterances.length > 0) {
-    out.speakers = includeWords ? record.utterances : record.utterances.map(({ words: _words, ...u }) => u);
+    const speakers = normalizeTranslatedUtterances(record.utterances);
+    out.speakers = includeWords ? speakers : speakers?.map(({ words: _words, ...u }) => u);
   } else if (includeWords && record.words != null && record.words.length > 0) {
     // No speaker_labels: utterances are null and the words only exist at the top level.
     out.words = record.words;
@@ -210,7 +213,8 @@ function shape(record: TranscriptRecord, redactedAudioUrl?: string, includeWords
   if (record.sentiment_analysis_results && record.sentiment_analysis_results.length > 0)
     out.sentiment = record.sentiment_analysis_results;
   if (record.entities && record.entities.length > 0) out.entities = record.entities;
-  if (record.translated_texts != null) out.translated_texts = record.translated_texts;
+  const translatedTexts = normalizeTranslatedTexts(record.translated_texts);
+  if (translatedTexts) out.translated_texts = translatedTexts;
   if (record.speech_understanding != null) {
     const su = record.speech_understanding;
     const formatting = su.response?.custom_formatting;
@@ -328,10 +332,10 @@ function formatTranscript(
     lines.push(s.summary);
   }
 
-  if (s.translated_texts && Object.keys(s.translated_texts).length > 0) {
+  if (s.translated_texts) {
     lines.push(...renderTranslations(s.translated_texts));
   }
-  if (s.speakers && s.speakers.some((u) => u.translated_texts && Object.keys(u.translated_texts).length > 0)) {
+  if (s.speakers && s.speakers.length > 0) {
     lines.push(...renderTranslatedUtterances(s.speakers));
   }
   if (s.speech_understanding?.response) {
