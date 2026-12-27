@@ -210,7 +210,7 @@ export function registerCreateSpeech(server: McpServer): void {
         throw new Refusal(message);
       };
 
-      if (args.text.trim() === "") refuse("blank_text", "text is blank. Pass the words to speak.");
+      if (/^[\s\p{Cf}]*$/u.test(args.text)) refuse("blank_text", "text is blank. Pass the words to speak.");
       const limit = delivery === "inline" ? MAX_INLINE_SPEECH_CHARS : MAX_SPEECH_CHARS;
       if (chars > limit) {
         refuse(
