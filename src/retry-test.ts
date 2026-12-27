@@ -293,6 +293,35 @@ try {
     assert.equal(seen[1]?.redirect, "error");
     assert.equal(seen.length, 2);
   });
+  await test("attemptRequest honors Retry-After on a retried 5xx whose error body drops", async () => {
+    const slept: number[] = [];
+    const realSetTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = ((cb: () => void, ms?: number) => {
+      if (typeof ms === "number" && ms >= 500) slept.push(ms);
+      return realSetTimeout(cb, 0);
+    }) as typeof setTimeout;
+    let count = 0;
+    globalThis.fetch = (async () => {
+      count++;
+      if (count === 1) {
+        return new Response(
+          new ReadableStream({
+            pull(controller) {
+              controller.error(new TypeError("terminated"));
+            },
+          }),
+          { status: 503, headers: { "Retry-After": "20" } }
+        );
+      }
+      return Response.json({ id: "t1", status: "completed" });
+    }) as typeof fetch;
+    try {
+      await requestWithRetry("test-key", "GET", "/v2/transcript/t1", undefined, 3, baseUrl, 60_000);
+      assert.deepEqual(slept, [20_000]);
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+    }
+  });
 } finally {
   globalThis.fetch = originalFetch;
   server.closeAllConnections();
