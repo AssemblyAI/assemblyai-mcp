@@ -209,24 +209,18 @@ export function renderSpeechUnderstanding(response: SpeechUnderstandingResponse)
       }
       case "custom_formatting": {
         const cf = response.custom_formatting;
-        const formattedUtterances = cf?.formatted_utterances;
-        const hasFormattedUtterances = Array.isArray(formattedUtterances) && formattedUtterances.length > 0;
-        if (cf?.formatted_text || hasFormattedUtterances) {
-          if (cf?.formatted_text) {
-            lines.push(...renderCustomFormatting(cf.formatted_text));
-          } else {
-            lines.push("", CUSTOM_FORMATTING_HEADER);
-          }
-          if (hasFormattedUtterances) {
-            for (const u of formattedUtterances) {
-              lines.push(`${speakerPrefix(u.speaker)}${formatMs(u.start)}–${formatMs(u.end)}: ${u.text}`);
-            }
-          }
-        } else if (cf?.mapping && Object.keys(cf.mapping).length > 0) {
+        const formattedUtterances = Array.isArray(cf?.formatted_utterances) ? cf.formatted_utterances.filter((u) => u != null) : [];
+        const mapping = Object.entries(cf?.mapping ?? {});
+        if (cf?.formatted_text) {
+          lines.push(...renderCustomFormatting(cf.formatted_text));
+        } else if (formattedUtterances.length > 0 || mapping.length > 0) {
           lines.push("", CUSTOM_FORMATTING_HEADER);
-          for (const [original, formatted] of Object.entries(cf.mapping)) {
-            lines.push(`${original} → ${formatted}`);
-          }
+        }
+        for (const u of formattedUtterances) {
+          lines.push(`${speakerPrefix(u.speaker)}${formatMs(u.start)}–${formatMs(u.end)}: ${u.text}`);
+        }
+        if (!cf?.formatted_text) {
+          for (const [original, formatted] of mapping) lines.push(`${original} → ${formatted}`);
         }
         break;
       }

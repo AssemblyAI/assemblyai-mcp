@@ -1523,6 +1523,7 @@ async function run() {
             custom_formatting: {
               status: "success",
               formatted_utterances: [{ speaker: undefined, start: 0, end: 1500, text: "Hello, world." }],
+              mapping: { "one dollar": "$1" },
             },
           },
         },
@@ -1533,7 +1534,7 @@ async function run() {
     assert(
       "31c. #163 custom_formatting renders formatted_utterances without formatted_text and omits missing speakers",
       !result.isError &&
-        text.includes("--- custom_formatting (transcript with requested formats applied) ---\n0:00–0:01: Hello, world.") &&
+        text.includes("--- custom_formatting (transcript with requested formats applied) ---\n0:00–0:01: Hello, world.\none dollar → $1") &&
         text.includes("--- utterances (per-speaker segments; start/end are milliseconds from audio start) ---\n0:00–0:01: Hello world.") &&
         text.includes("0:00–0:01 es: Hola mundo.") &&
         !text.includes("[undefined]") &&
