@@ -234,11 +234,12 @@ function shape(record: TranscriptRecord, redactedAudioUrl?: string, includeWords
   if (record.iab_categories_result != null) out.iab_categories_result = record.iab_categories_result;
   if (record.auto_highlights_result != null) out.auto_highlights_result = record.auto_highlights_result;
   if (typeof record.audio_channels === "number") out.audio_channels = record.audio_channels;
-  const original = record.unredacted_utterances;
+  const mayReturnOriginal = record.redact_pii_return_unredacted !== false;
+  const original = mayReturnOriginal ? record.unredacted_utterances?.filter((u) => u != null) : undefined;
   if (original?.length) {
     out.unredacted_utterances = includeWords ? original : original.map(({ words: _words, ...u }) => u);
   }
-  if (includeWords && record.unredacted_words?.length && !original?.some(u => u.words?.length)) {
+  if (mayReturnOriginal && includeWords && record.unredacted_words?.length && !original?.some(u => u.words?.length)) {
     out.unredacted_words = record.unredacted_words;
   }
   if (record.unredacted_text != null) out.unredacted_text = record.unredacted_text;

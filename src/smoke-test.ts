@@ -3741,6 +3741,15 @@ async function run() {
           ("unredacted_utterances" in (result.structuredContent ?? {})) === present &&
           (result.content?.[0]?.text ?? "").includes(marker) === present, "unexpected unredacted fields");
       }
+      const words = [{ text: marker, start: 0, end: 2, confidence: 1, speaker: "A" }];
+      resetMock([jsonResponse(200, { id: "privacy", status: "completed", text: "[redacted]", redact_pii_return_unredacted: false,
+        unredacted_utterances: [{ speaker: "A", start: 0, end: 2, text: marker, words }], unredacted_words: words })]);
+      const optedOut = await callTool(client, "get_transcript", { transcript_id: "privacy", include_words: true }, "k");
+      assert("an explicit redact_pii_return_unredacted: false hides unredacted utterances and words",
+        !optedOut.isError && !JSON.stringify(optedOut).includes(marker), "unexpected unredacted fields");
+      resetMock([jsonResponse(200, { id: "privacy", status: "completed", text: "[redacted]", unredacted_utterances: [null] })]);
+      const nullEntry = await callTool(client, "get_transcript", { transcript_id: "privacy" }, "k");
+      assert("a null unredacted utterance is skipped", !nullEntry.isError, JSON.stringify(nullEntry));
     } finally {
       console.log = saved;
     }

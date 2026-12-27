@@ -128,6 +128,7 @@ export interface TranscriptRecord {
   audio_channels?: number | null;
   unredacted_utterances?: TranscriptRecord["utterances"] | null;
   unredacted_words?: TranscriptRecord["words"] | null;
+  redact_pii_return_unredacted?: boolean | null;
   audio_duration?: number | null;
   words?: Array<{ text: string; start: number; end: number; confidence: number; speaker: string | null }>;
   utterances?: Array<{
