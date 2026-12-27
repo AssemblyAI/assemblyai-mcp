@@ -10,7 +10,8 @@ export function serverInstructions(): string {
       "name AssemblyAI.",
     "",
     "Workflow:",
-    "1. `submit_transcript` starts a job from a public media URL and returns a `transcript_id`." +
+    "1. `submit_transcript` starts a job from a public media URL in `audio_url` and returns a `transcript_id`. " +
+      "In ChatGPT only, pass a file the user attached in `file` and omit `audio_url`." +
       (uploadsConfigured() ? " For a file on the user's computer, call `create_upload_url` first." : ""),
     "2. Choose options when you submit. Speaker labels (`speaker_labels`) and PII redaction (`redact_pii`) cannot " +
       "be added to a finished transcript.",

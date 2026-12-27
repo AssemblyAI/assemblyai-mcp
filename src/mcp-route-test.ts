@@ -104,6 +104,8 @@ async function runCase() {
   const instructions = initialized.result.instructions;
   assert.equal(typeof instructions, "string", "initialize returns server instructions");
   assert.ok(instructions.length <= 2048, `instructions are ${instructions.length} characters`);
+  assert.match(instructions, /In ChatGPT only, pass a file the user attached in `file` and omit `audio_url`/,
+    "initialize explains ChatGPT attachments regardless of local upload configuration");
   const listing = await POST(new Request("http://localhost/mcp", {
     method: "POST",
     headers: { ...headers, accept: "application/json, text/event-stream", "content-type": "application/json" },
