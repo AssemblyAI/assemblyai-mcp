@@ -2117,6 +2117,12 @@ async function run() {
     );
     for (const [where, guidance] of [["text", text], ["next_step", nextStep]] as const) {
       assert(
+        `46. ${where} keeps stereo channels separate when compressing a large upload (#515)`,
+        guidance.includes("ffmpeg -i in.wav -b:a 64k out.mp3") && !guidance.includes("-ac 1") &&
+          guidance.includes("mono only if merging channels is acceptable") &&
+          guidance.includes("more than two channels") && guidance.includes("public URL")
+      );
+      assert(
         `46. ${where} says how to fill in a path with quotes or $ (#209)`,
         guidance.includes("write each ' in the path as '\\''") && guidance.includes("not ~ or a variable such as $HOME") &&
           guidance.includes("In PowerShell, always put single quotes") && guidance.includes("double each single quote") &&

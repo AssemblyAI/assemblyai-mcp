@@ -1,6 +1,6 @@
 import { AssemblyAIError, UPLOAD_TIMEOUT_MS, uploadFile } from "../../../src/assemblyai";
 import { log, logError, keyHash } from "../../../src/log";
-import { MAX_UPLOAD_BYTES, readUploadToken, uploadsConfigured } from "../../../src/upload-token";
+import { MAX_UPLOAD_BYTES, readUploadToken, UPLOAD_SIZE_GUIDANCE, uploadsConfigured } from "../../../src/upload-token";
 
 export const maxDuration = 60;
 const UPLOAD_RETURN_RESERVE_MS = 5_000;
@@ -58,9 +58,7 @@ async function handle(req: Request, { params }: { params: Promise<{ token: strin
 
 function tooLarge(): Response {
   return json(413, {
-    error:
-      "The file is too large: uploads are limited to 4.5 MB. Compress it (e.g. ffmpeg -i in -ac 1 -b:a 32k out.mp3) " +
-      "or use a public URL with submit_transcript.",
+    error: `The file is too large: uploads are limited to 4.5 MB. ${UPLOAD_SIZE_GUIDANCE}`,
   });
 }
 
