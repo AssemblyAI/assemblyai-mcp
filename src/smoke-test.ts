@@ -3349,8 +3349,8 @@ async function run() {
     }
     const text = res.content?.[0]?.text ?? "";
     assert(
-      "62. the error is logged, but without the metadata.errors reason (it can echo caller input)",
-      logged.some((l) => l.includes("invalid request body")) && !logged.some((l) => l.includes("klingon")),
+      "62. the error is logged with its status, but without any upstream text (it can echo caller input)",
+      logged.some((l) => l.includes("HTTP 400: API error")) && !logged.some((l) => /invalid request body|klingon/.test(l)),
       logged.join("\n").slice(0, 500)
     );
     assert(

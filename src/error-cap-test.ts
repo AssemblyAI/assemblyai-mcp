@@ -308,6 +308,47 @@ async function run() {
       String(plain));
   }
 
+  const echoed = `private words\nsecond line ${marker}`;
+  for (const [name, body, message, detail] of [
+    ["message", JSON.stringify({ message: echoed }), echoed, undefined],
+    ["error", JSON.stringify({ error: echoed }), echoed, undefined],
+    ["detail", JSON.stringify({ detail: echoed }), echoed, undefined],
+    ["message with a structured detail", JSON.stringify({ message: echoed, detail: [{ msg: "required" }] }), echoed, "required"],
+    ["plain text", echoed, echoed, undefined],
+    ["plain text with replacement patterns", `$& $' ${echoed}`, `$& $' ${echoed}`, undefined],
+  ] as const) {
+    for (const status of [400, 401, 404, 429, 500]) {
+      globalThis.fetch = async () => new Response(body, { status });
+      const upstream = await requestWithRetry("test-key", "POST", "/v1/chat/completions", {}, 1).catch((err: unknown) => err);
+      const logs: string[] = [];
+      const originalLog = console.log;
+      let callerError: unknown;
+      console.log = (line) => logs.push(String(line));
+      try {
+        handleToolError(upstream, {
+          tool: "summarize_transcript", apiKey: "test-key", start: Date.now(), errorEvent: "llm_gateway_error",
+        });
+      } catch (error) {
+        callerError = error;
+      } finally {
+        console.log = originalLog;
+      }
+      const logged = logs.join("");
+      const { error } = JSON.parse(logged) as { error: { name: string; message: string; stack: string } };
+      assert(`${status} ${name}: the log has the status and stack frames, not the upstream text`,
+        logs.length === 1 && !/private words|second line|synthetic-marker/.test(logged) &&
+          error.name === "AssemblyAIError" && error.message === `HTTP ${status}: API error` &&
+          error.stack.includes(`HTTP ${status}: API error\n    at `),
+        logged);
+      if (status !== 401) {
+        assert(`${status} ${name}: the caller still gets the upstream text`,
+          callerError instanceof AssemblyAIError && callerError.status === status &&
+            callerError.message === `HTTP ${status}: ${message}${detail ? ` (${detail})` : ""}`,
+          String(callerError));
+      }
+    }
+  }
+
   globalThis.fetch = originalFetch;
   console.log(`\n${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
