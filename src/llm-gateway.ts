@@ -64,7 +64,11 @@ export async function summarizeViaLlmGateway(
     LLM_GATEWAY_TIMEOUT_MS
   );
   if (!data || typeof data !== "object" || !Array.isArray(data.choices)) {
-    throw new AssemblyAIError("LLM Gateway returned an invalid response.", 502);
+    throw new AssemblyAIError(
+      "LLM Gateway accepted the request, but returned an invalid response. " +
+        "The request may still have gone through, so repeating it could run it twice.",
+      502
+    );
   }
   const choice = data.choices[0];
   const content = choice?.message?.content;
