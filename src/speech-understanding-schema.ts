@@ -24,11 +24,16 @@ export const speechUnderstandingSchema = z.strictObject({
         .describe("Translate the transcript into one or more languages."),
       speaker_identification: z
         .looseObject({
-          speaker_type: z.enum(["name", "role"]).describe("Map diarization labels to real names or to roles."),
+          speaker_type: z
+            .enum(["name", "role", "name_role"])
+            .describe("Map diarization labels to real names, roles, or both."),
           known_values: z
             .array(z.string())
             .optional()
-            .describe("Known names/roles (≤35 chars each). Use known_values OR speakers, not both."),
+            .describe(
+              "Known names/roles (≤35 chars each). Use known_values OR speakers, not both. " +
+                "For speaker_type='name_role', use speakers."
+            ),
           speakers: z
             .array(
               z.looseObject({
@@ -39,8 +44,8 @@ export const speechUnderstandingSchema = z.strictObject({
             )
             .optional()
             .describe(
-              "Richer metadata per speaker; each entry needs name (speaker_type='name') or role " +
-                "(speaker_type='role'); extra custom fields allowed."
+              "Richer metadata per speaker; each entry needs name (speaker_type='name'), role " +
+                "(speaker_type='role'), or at least one of them, ideally both (speaker_type='name_role'); extra custom fields allowed."
             ),
         })
         .optional()
@@ -80,7 +85,11 @@ export function validateSpeakerMetadata(input?: z.infer<typeof speechUnderstandi
   if (!identification?.speakers) return;
   const field = identification.speaker_type;
   identification.speakers.forEach((speaker, index) => {
-    if (!speaker[field]?.trim()) {
+    if (field === "name_role") {
+      if (!speaker.name?.trim() && !speaker.role?.trim()) {
+        throw new Error(`speaker_identification.speakers[${index}] needs a nonempty name or role for speaker_type "name_role".`);
+      }
+    } else if (!speaker[field]?.trim()) {
       throw new Error(`speaker_identification.speakers[${index}].${field} must be nonempty for speaker_type "${field}".`);
     }
   });

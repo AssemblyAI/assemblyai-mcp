@@ -4039,6 +4039,52 @@ async function run() {
     }
   }
 
+  for (const tool of ["submit_transcript", "understand_transcript"] as const) {
+    const source =
+      tool === "submit_transcript"
+        ? { audio_url: "https://example.com/x.mp3", speaker_labels: true }
+        : { transcript_id: "txn-id" };
+
+    for (const hints of [
+      { speakers: [{ name: "Pat", role: "Host" }, { name: "Sam" }, { role: "Guest" }] },
+      {},
+    ]) {
+      await withClientServer(async (client) => {
+        resetMock([jsonResponse(200, { id: "txn-id", status: "queued" })]);
+        const identification = { speaker_type: "name_role", ...hints };
+        const result = await callTool(client, tool, {
+          ...source,
+          speech_understanding: { request: { speaker_identification: identification } },
+        }, "k");
+        const sent = JSON.parse(calls[0]?.body ?? "{}");
+        assert(
+          `#66 ${tool} sends name_role with ${JSON.stringify(hints)}`,
+          !result.isError && calls.length === 1 &&
+            JSON.stringify(sent.speech_understanding?.request?.speaker_identification) === JSON.stringify(identification),
+          `calls=${calls.length} text=${result.content?.[0]?.text ?? ""}`
+        );
+      });
+    }
+
+    for (const invalid of [{}, { name: " ", role: "" }, { description: "Asks the questions" }]) {
+      await withClientServer(async (client) => {
+        resetMock([]);
+        const result = await callTool(client, tool, {
+          ...source,
+          speech_understanding: { request: { speaker_identification: {
+            speaker_type: "name_role", speakers: [{ name: "Pat" }, invalid],
+          } } },
+        }, "k");
+        const text = result.content?.[0]?.text ?? "";
+        assert(
+          `#66 ${tool} refuses a name_role speaker with neither name nor role: ${JSON.stringify(invalid)}`,
+          result.isError === true && calls.length === 0 && text.includes("speakers[1]") && text.includes("name or role"),
+          `calls=${calls.length} text=${text}`
+        );
+      });
+    }
+  }
+
   // #341 isOwnUploadLink blocks unspecified bind addresses 0.0.0.0 and [::]
   {
     await withClientServer(async (client) => {
