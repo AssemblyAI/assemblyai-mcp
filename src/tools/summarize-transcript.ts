@@ -135,7 +135,7 @@ export function registerSummarizeTranscript(server: McpServer): void {
           apiKey,
           start,
           transcriptId: args.transcript_id,
-          notFoundMessage: 
+          notFoundMessage:
             `LLM Gateway could not find transcript ${args.transcript_id} or model ${model} (404). Make sure the transcript has ` +
             `completed and belongs to this API key, and that the model is listed at ${LLM_GATEWAY_MODELS_URL}.`,
           rateLimitMessage: llmGatewayRateLimitMessage,
