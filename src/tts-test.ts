@@ -1,31 +1,4 @@
-/**
- * Offline tests for create_speech (text to speech), with a stubbed fetch.
- *
- * Run with: npx tsx src/tts-test.ts   (part of `npm test`)
- *
- *   1. create_speech is hidden unless TTS_ENABLED is exactly "1"
- *   2. when offered: titled, not read-only, and the description states the cost
- *   3. delivery "file": mints a TTS-only token, returns a curl command, calls no TTS
- *   4. the command is a safe shell literal for hostile text
- *   5. format, voice and language reach the command; wav sets the container
- *   6. text limits count Unicode code points; over the limit is refused with no request
- *   7. delivery "inline": one buffered MP3 request, the audio comes back as an audio block
- *   8. inline refusals: too long, wav, blank; an empty clip is an error
- *   9. API errors map to a next step (voice, funds, rate limit, key)
- *  10. token service failures; one deadline covers every attempt, the backoff and the body read
- *  11. logs never hold the text, the token or the key, even when an API error echoes the text
- *  12. each file command saves to its own file name
- *  13. inline audio is read only up to the size cap, never buffered whole
- *  14. sign-in time counts: the tool works only in what is left of the 60 s request
- *  15. the guidance is in structuredContent.next_step (Claude Code shows the model only that)
- *  16. a voice_id that is not a known voice gets a warning, not a refusal
- *  17. SSML (text that starts with <speak>) is refused before any request
- *  18. text over the schema bound gets the real limit (5,000), not 10,000
- *  19. command_powershell uses curl.exe and keeps the text a PowerShell literal
- *  20. a known voice with another language is refused with no request; matching or unknown voices are not
- *  21. voice IDs like "constructor" are not taken as known voices (own-property check)
- */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,6 +11,7 @@ import { registerTools } from "./server";
 import { AssemblyAIError } from "./assemblyai";
 import { withRequestClock } from "./deadline";
 import {
+  createSpeech,
   createTtsToken,
   INLINE_BIT_RATE,
   MAX_INLINE_AUDIO_BYTES,
@@ -114,7 +88,6 @@ interface ToolResult {
 
 async function withClient<T>(fn: (client: Client) => Promise<T>): Promise<T> {
   const server = new McpServer({ name: "tts-test", version: "0.0.0" });
-  // Stand in for withMcpAuth: take the key from _meta and put it in extra.authInfo.
   const originalRegister = server.registerTool.bind(server);
   server.registerTool = ((name: string, config: unknown, cb: unknown) => {
     const wrapped = async (args: unknown, extra: { _meta?: { bearer?: string }; authInfo?: { token: string } }) => {
@@ -141,7 +114,6 @@ const speak = async (client: Client, args: Record<string, unknown>) =>
   (await client.callTool({ name: "create_speech", arguments: args, _meta: { bearer: KEY } })) as ToolResult;
 const textOf = (res: ToolResult) => res.content?.find((c) => c.type === "text")?.text ?? "";
 
-/** Run fn with console.log captured; returns the captured lines. */
 async function captureLogs(fn: () => Promise<void>): Promise<string> {
   const lines: string[] = [];
   const originalLog = console.log;
@@ -154,8 +126,7 @@ async function captureLogs(fn: () => Promise<void>): Promise<string> {
   return lines.join("\n");
 }
 
-// A promise that never settles lets the event loop drain and the process exit 0
-// with no summary. Make that a failure.
+// A never-settling promise lets Node exit 0 with no summary.
 let finished = false;
 process.on("exit", (code) => {
   if (!finished && code === 0) {
@@ -168,7 +139,6 @@ async function run() {
   installMockFetch();
   console.log("Running TTS tests…\n");
 
-  // 1. The flag
   for (const value of [undefined, "0", "true", ""]) {
     if (value === undefined) delete process.env.TTS_ENABLED;
     else process.env.TTS_ENABLED = value;
@@ -186,16 +156,29 @@ async function run() {
   delete process.env.ASSEMBLYAI_TTS_BASE_URL;
   delete process.env.ASSEMBLYAI_TOKEN_BASE_URL;
 
-  // 2. The definition
   await withClient(async (client) => {
     const { tools } = await client.listTools();
     const tool = tools.find((t) => t.name === "create_speech");
     assert(
-      "2. create_speech is offered, titled, not read-only and not destructive",
-      Boolean(tool?.title) && tool?.annotations?.readOnlyHint === false && tool?.annotations?.destructiveHint === false,
+      "2. create_speech is offered, titled, not read-only, not destructive, with an explicit openWorldHint",
+      // The smoke test runs with TTS off, so its all-hints check (test 43) never sees this tool.
+      Boolean(tool?.title) &&
+        tool?.annotations?.readOnlyHint === false &&
+        tool?.annotations?.destructiveHint === false &&
+        typeof tool?.annotations?.openWorldHint === "boolean",
       JSON.stringify(tool?.annotations)
     );
     const description = tool?.description ?? "";
+    const language = tool?.inputSchema.properties?.language as { enum?: string[] } | undefined;
+    const advertised = language?.enum ?? [];
+    const expected = [
+      "english", "spanish", "german", "italian", "portuguese", "french", "japanese", "vietnamese",
+      "chinese", "swedish", "dutch", "russian", "danish", "hindi", "arabic", "norwegian", "romanian",
+      "finnish", "korean", "urdu", "catalan", "hebrew", "turkish", "cantonese", "afrikaans",
+    ];
+    assert("tools/list advertises all 25 HTTP speech languages",
+      advertised.length === expected.length && expected.every(value => advertised.includes(value)),
+      JSON.stringify(advertised));
     assert(
       "2. the description states the cost and asks for an explicit request",
       description.includes("billed") && description.includes("explicitly asks"),
@@ -208,7 +191,50 @@ async function run() {
     );
   });
 
-  // 3. File delivery: a token, a command, no synthesis
+  await withClient(async (client) => {
+    const args = { text: "こんにちは", language: "japanese" };
+    resetMock([audioOk(new Uint8Array([1]), { "X-TTS-Language": "japanese" })]);
+    const inline = await speak(client, { ...args, delivery: "inline" });
+    assert("Japanese reaches the inline speech request",
+      !inline.isError && calls.length === 1 && JSON.parse(calls[0]?.body ?? "{}").language === "japanese",
+      textOf(inline));
+
+    resetMock([tokenOk()]);
+    const file = await speak(client, { ...args, delivery: "file" });
+    for (const field of ["command", "command_powershell"]) {
+      assert(`Japanese reaches the speech body in ${field}`,
+        !file.isError && String(file.structuredContent?.[field]).includes('"language":"japanese"'), textOf(file));
+    }
+
+    resetMock([tokenOk()]);
+    const cross = await speak(client, { ...args, voice_id: "aai-kyla" });
+    assert("a known English voice can speak Japanese with a quality notice",
+      !cross.isError && textOf(cross).includes("recorded in english") &&
+      String(cross.structuredContent?.command).includes('"language":"japanese"'), textOf(cross));
+  });
+
+  // expires_at is anchored before createTtsToken() completes so slow mints never overstate TTL.
+  await withClient(async (client) => {
+    const savedFetch = globalThis.fetch;
+    let t0 = 0;
+    globalThis.fetch = (async () => {
+      t0 = Date.now();
+      await new Promise((r) => setTimeout(r, 20));
+      return tokenOk();
+    }) as typeof fetch;
+    try {
+      const res = await speak(client, { text: "Hello.", delivery: "file" });
+      const expires = Date.parse(String(res.structuredContent?.expires_at));
+      assert(
+        "create_speech anchors expires_at before createTtsToken finishes",
+        expires <= t0 + SPEECH_TOKEN_TTL_SECONDS * 1000,
+        `drift=${expires - (t0 + SPEECH_TOKEN_TTL_SECONDS * 1000)}ms`
+      );
+    } finally {
+      globalThis.fetch = savedFetch;
+    }
+  });
+
   await withClient(async (client) => {
     resetMock([tokenOk()]);
     const res = await speak(client, { text: "Hello there." });
@@ -221,8 +247,29 @@ async function run() {
       call?.url === "https://token.us.assemblyai.com/v1/token" && call.method === "POST" &&
         call.headers.authorization === KEY &&
         JSON.stringify(JSON.parse(call.body ?? "{}")) ===
-          JSON.stringify({ product: "tts", expires_in_seconds: SPEECH_TOKEN_TTL_SECONDS }),
+          JSON.stringify({
+            product: "tts",
+            expires_in_seconds: SPEECH_TOKEN_TTL_SECONDS,
+            access: {
+              tts: { enabled: true },
+              streaming: { enabled: false },
+              speech_to_speech: { enabled: false },
+              sync: { enabled: false },
+              dictation: { enabled: false },
+              llm_gateway: { enabled: false },
+            },
+          }),
       JSON.stringify(call)
+    );
+    const access = (JSON.parse(call?.body ?? "{}") as { access?: Record<string, { enabled?: unknown }> }).access;
+    assert(
+      "3. the token request denies all non-TTS products and allows only TTS (#108, #240)",
+      access?.tts?.enabled === true &&
+        ["streaming", "speech_to_speech", "sync", "dictation", "llm_gateway"].every(
+          (product) => access?.[product]?.enabled === false
+        ) &&
+        Object.entries(access ?? {}).every(([product, rule]) => product === "tts" || rule.enabled === false),
+      JSON.stringify(access)
     );
     assert(
       "3. the command carries the token, never the API key",
@@ -233,7 +280,7 @@ async function run() {
     assert(
       "3. the command posts a buffered MP3 JSON request to the TTS host and saves speech-<random>.mp3",
       /^speech-[0-9a-f]{8}\.mp3$/.test(outputFile) &&
-        command.startsWith(`curl -sS -o '${outputFile}' `) && command.endsWith("'https://tts.us.assemblyai.com/v1/speech'") &&
+        command.startsWith(`curl -sS --max-time 610 -o '${outputFile}' `) && command.endsWith("'https://tts.us.assemblyai.com/v1/speech'") &&
         command.includes("-H 'Content-Type: application/json' -d '") &&
         command.includes('"encoding":"mp3"') && command.includes('"stream":false') &&
         text.includes(`saves the audio as ${outputFile}`) && res.structuredContent?.delivery === "file",
@@ -253,9 +300,6 @@ async function run() {
     );
   });
 
-  // 4. The text is the caller's: it must stay a shell literal. The payload only
-  // ever writes a marker file in a temp dir, so a quoting bug fails this test
-  // and harms nothing.
   await withClient(async (client) => {
     const dir = mkdtempSync(join(tmpdir(), "tts-test-"));
     const marker = join(dir, "injected");
@@ -264,7 +308,6 @@ async function run() {
     resetMock([tokenOk("tok'en")]);
     const res = await speak(client, { text: hostile });
     const command = String(res.structuredContent?.command ?? "");
-    // Same words, but printed instead of sent: each shell word on its own line.
     let printed = "";
     try {
       printed = execFileSync("sh", ["-c", command.replace(/^curl /, "printf '%s\\n' ")], {
@@ -273,7 +316,6 @@ async function run() {
         stdio: ["ignore", "pipe", "ignore"],
       });
     } catch {
-      // A shell error is a quoting failure; the assertions below report it.
     }
     const injected = existsSync(marker);
     rmSync(dir, { recursive: true, force: true });
@@ -284,7 +326,6 @@ async function run() {
     try {
       parsed = JSON.parse(words[bodyAt] ?? "");
     } catch {
-      // leave parsed empty: the assertion below fails with the words
     }
     assert(
       "4. the shell hands curl the exact text, as one JSON argument on one line",
@@ -298,7 +339,7 @@ async function run() {
     );
     assert(
       "4. the words are exactly curl's arguments, nothing extra",
-      words.filter((w) => w !== "").length === 12 && words[11] === "https://tts.us.assemblyai.com/v1/speech",
+      words.filter((w) => w !== "").length === 14 && words[13] === "https://tts.us.assemblyai.com/v1/speech",
       JSON.stringify(words)
     );
     assert(
@@ -309,7 +350,6 @@ async function run() {
     );
   });
 
-  // 5. Options reach the command
   await withClient(async (client) => {
     resetMock([tokenOk()]);
     const res = await speak(client, { text: "Hola.", voice_id: "aai-constanza", language: "spanish", format: "wav" });
@@ -328,10 +368,9 @@ async function run() {
     assert("5. a language outside the six is refused by the schema", badLanguage.isError === true && calls.length === 0);
   });
 
-  // 6. Limits are in code points
   await withClient(async (client) => {
     resetMock([tokenOk()]);
-    const emoji = "😀".repeat(MAX_SPEECH_CHARS); // 2 UTF-16 units each
+    const emoji = "😀".repeat(MAX_SPEECH_CHARS);
     const ok = await speak(client, { text: emoji });
     assert(
       `6. ${MAX_SPEECH_CHARS} code points are accepted, though they are ${emoji.length} UTF-16 units`,
@@ -348,7 +387,6 @@ async function run() {
     );
   });
 
-  // 7. Inline delivery
   await withClient(async (client) => {
     const bytes = new Uint8Array([0xff, 0xfb, 0x90, 0x00, 1, 2, 3, 4, 5]);
     resetMock([audioOk(bytes)]);
@@ -379,7 +417,6 @@ async function run() {
     assert("7. the structured content does not repeat the audio", !JSON.stringify(res.structuredContent).includes(audio?.data ?? "x"));
   });
 
-  // 8. Inline refusals
   await withClient(async (client) => {
     resetMock([]);
     const long = await speak(client, { text: "a".repeat(MAX_INLINE_SPEECH_CHARS + 1), delivery: "inline" });
@@ -401,7 +438,6 @@ async function run() {
     );
   });
 
-  // 9. API errors
   await withClient(async (client) => {
     const inline = { text: "Hi.", delivery: "inline" };
     resetMock([ttsError(422, "voice_not_found", "voice_id: no voice 'aai-nope'")]);
@@ -433,18 +469,20 @@ async function run() {
     const key = await speak(client, inline);
     assert(
       "9. a rejected key gets the standard Bearer-token message, without the key",
-      key.isError === true && textOf(key).includes("rejected the API key") && !textOf(key).includes(KEY),
+      key.isError === true && textOf(key).includes("rejected the API key") && !textOf(key).includes(KEY) &&
+        // OAuth (Claude.ai) users set no Bearer token, so they also get the re-authenticate hint (issue #101).
+        textOf(key).includes("re-authenticate"),
       textOf(key)
     );
   });
 
-  // 10. Token service
   await withClient(async (client) => {
     resetMock([json(401, { detail: "Invalid API key" })]);
     const rejected = await speak(client, { text: "Hi." });
     assert(
       "10. a key the token service rejects gets the standard message, and no command",
-      rejected.isError === true && textOf(rejected).includes("rejected the API key") && !textOf(rejected).includes("curl"),
+      rejected.isError === true && textOf(rejected).includes("rejected the API key") && !textOf(rejected).includes("curl") &&
+        textOf(rejected).includes("re-authenticate"),
       textOf(rejected)
     );
     // The real token host answers a bad key with 404 "Invalid API key".
@@ -482,14 +520,11 @@ async function run() {
     );
   });
 
-  // 10b. The token request has one deadline for all attempts, the backoff and the body read
   {
     const realFetch = globalThis.fetch;
-    // AbortSignal.timeout's timer does not hold the process open; in the server,
-    // the HTTP listener does. Here, hold it open until these checks finish.
+    // AbortSignal.timeout's timer does not hold the process open.
     const keepAlive = setInterval(() => {}, 1_000);
     let attempts = 0;
-    // Never answers; gives up only when its signal aborts, as real fetch does.
     const stall = (signal: AbortSignal | null | undefined) =>
       new Promise<never>((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason), { once: true }));
     try {
@@ -510,7 +545,6 @@ async function run() {
         `${String(err)} after ${Date.now() - t0} ms, ${attempts} attempts`
       );
 
-      // Headers arrive, then the body stalls: the same deadline covers the read.
       attempts = 0;
       globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
         attempts++;
@@ -536,7 +570,6 @@ async function run() {
         `${String(err)} after ${Date.now() - t0} ms`
       );
 
-      // A 5xx, then a deadline shorter than the backoff: no second attempt.
       attempts = 0;
       globalThis.fetch = (async () => {
         attempts++;
@@ -560,7 +593,6 @@ async function run() {
     }
   }
 
-  // 11. Logs
   await withClient(async (client) => {
     const secretText = "The merger closes on Friday at noon.";
     const logs = await captureLogs(async () => {
@@ -568,7 +600,6 @@ async function run() {
       await speak(client, { text: secretText });
       resetMock([audioOk(new Uint8Array([1, 2, 3]))]);
       await speak(client, { text: secretText, delivery: "inline" });
-      // An API error that echoes the text back: in the message, and in a non-JSON body.
       resetMock([ttsError(422, "invalid_parameter", `text: cannot speak "${secretText}"`)]);
       await speak(client, { text: secretText, delivery: "inline" });
       resetMock([new Response(`<html>Bad Gateway for ${secretText}</html>`, { status: 502 })]);
@@ -606,7 +637,6 @@ async function run() {
     );
   });
 
-  // 12. Each file command saves to its own file, so split parts do not overwrite each other
   await withClient(async (client) => {
     const names = new Set<string>();
     for (let i = 0; i < 20; i++) {
@@ -621,10 +651,8 @@ async function run() {
     );
   });
 
-  // 13. Inline audio is read only up to the cap, never buffered whole
   await withClient(async (client) => {
     const CHUNK = 256 * 1024;
-    /** A body that makes chunks on demand and counts what was pulled. */
     const endless = (limitChunks = Infinity) => {
       const stats = { pulled: 0, cancelled: false };
       const body = new ReadableStream<Uint8Array>({
@@ -640,7 +668,6 @@ async function run() {
       return { body, stats };
     };
 
-    // a) The declared size is over the cap: refused before reading the body.
     let s = endless();
     resetMock([audioOk(s.body as unknown as Uint8Array, { "Content-Length": String(MAX_INLINE_AUDIO_BYTES + 1) })]);
     let res = await speak(client, { text: "Hello.", delivery: "inline" });
@@ -651,7 +678,6 @@ async function run() {
       `${textOf(res)} | pulled ${s.stats.pulled}, cancelled ${s.stats.cancelled}`
     );
 
-    // b) No declared size and a body that never ends: stops just past the cap.
     s = endless();
     resetMock([audioOk(s.body as unknown as Uint8Array)]);
     res = await speak(client, { text: "Hello.", delivery: "inline" });
@@ -662,7 +688,6 @@ async function run() {
       `${textOf(res)} | pulled ${s.stats.pulled}, cancelled ${s.stats.cancelled}`
     );
 
-    // c) A body read in chunks, under the cap: returned whole.
     s = endless(4);
     resetMock([audioOk(s.body as unknown as Uint8Array)]);
     res = await speak(client, { text: "Hello.", delivery: "inline" });
@@ -674,9 +699,7 @@ async function run() {
     );
   });
 
-  // 14. Sign-in time counts: the tool works only in what is left of the 60 s request
   {
-    /** Call fn as if the request arrived `usedMs` ago (sign-in took that long). */
     const afterSignIn = <T>(usedMs: number, fn: () => Promise<T>): Promise<T> => {
       const realNow = Date.now;
       Date.now = () => realNow() - usedMs;
@@ -706,7 +729,6 @@ async function run() {
         res = await afterSignIn(40_000, () => speak(client, { text: "Hello." }));
         assert("14. file delivery with 20 s left still works", res.isError !== true && calls.length === 1, textOf(res));
 
-        // 44 s used: 16 s left, minus 5 s to return: speech gets 11 s, not 50 s.
         const realFetch = globalThis.fetch;
         globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) =>
           new Promise<never>((_, reject) =>
@@ -731,11 +753,19 @@ async function run() {
     }
   }
 
-  // 15. next_step: the rules reach the model in clients that show only structuredContent
   await withClient(async (client) => {
     resetMock([tokenOk()]);
     const res = await speak(client, { text: "Hello there." });
     const next = String(res.structuredContent?.next_step ?? "");
+    for (const [view, guidance] of [["text", textOf(res)], ["structured", next]] as const) {
+      assert(
+        `file delivery: ${view} distinguishes a partial HTTP 200 transfer from a complete one`,
+        guidance.includes("Exit code 28") && guidance.includes("timed out") &&
+          guidance.includes("$LASTEXITCODE") && guidance.includes("nonzero") &&
+          guidance.includes("incomplete") && guidance.includes("may already have been billed"),
+        guidance
+      );
+    }
     assert(
       "15. file next_step says each run bills again, run it once, 401 = expired, do not show the command",
       next.includes("Each run bills again. Run it once") && next.includes("401 means the command expired") &&
@@ -760,7 +790,6 @@ async function run() {
     );
   });
 
-  // 16. Voice check: the catalog has thousands of voices and no list endpoint, so warn, do not refuse
   await withClient(async (client) => {
     resetMock([tokenOk()]);
     let res = await speak(client, { text: "Hello.", voice_id: "aai-nobody" });
@@ -775,11 +804,51 @@ async function run() {
     res = await speak(client, { text: "Hallo.", voice_id: "aai-magdalena", language: "german" });
     next = String(res.structuredContent?.next_step ?? "");
     assert("16. a known library voice has no warning", res.isError !== true && !next.includes("not one of the voices"), next);
+    for (const voice_id of ["aai-montgomery", "aai-selena", "aai-charlotte", "aai-arno"]) {
+      resetMock([tokenOk()]);
+      res = await speak(client, { text: "Hello.", voice_id });
+      next = String(res.structuredContent?.next_step ?? "");
+      assert(
+        `16. ${voice_id}, an American English voice the voice_id description names, has no warning`,
+        res.isError !== true && calls.length === 1 && !next.includes("not one of the voices"),
+        next
+      );
+    }
+    for (const voice_id of ["aai-wallace", "aai-horstpeter", "aai-kanon", "aai-tuan"]) {
+      resetMock([tokenOk()]);
+      res = await speak(client, { text: "Hello.", voice_id });
+      next = String(res.structuredContent?.next_step ?? "");
+      assert(
+        `16. ${voice_id}, a voice the docs list, has no warning in next_step or in the text`,
+        res.isError !== true && calls.length === 1 && !next.includes("not one of the voices") &&
+          !textOf(res).includes("not one of the voices"),
+        next
+      );
+    }
+    resetMock([tokenOk()]);
+    res = await speak(client, { text: "Hello.", voice_id: "aai-kanon", language: "english" });
+    next = String(res.structuredContent?.next_step ?? "");
+    assert(
+      "16. aai-kanon in English gets the accent notice, not the unknown-voice warning",
+      res.isError !== true && next.includes("recorded in japanese") && !next.includes("not one of the voices"),
+      next
+    );
   });
 
-  // 17. SSML is not supported: refuse it before a token or a speech request
   await withClient(async (client) => {
-    for (const text of ['<speak>Hello <break time="1s"/> world</speak>', '  \n<SPEAK version="1.1">Hi</SPEAK>', "<speak/>"]) {
+    for (const text of [
+      '<speak>Hello <break time="1s"/> world</speak>',
+      '  \n<SPEAK version="1.1">Hi</SPEAK>',
+      "<speak/>",
+      '<?xml version="1.0"?>\n<speak>Hello</speak>',
+      "<!-- comment --><speak>hello</speak>",
+      '<?xml version="1.0"?><!-- c --><speak>hello</speak>',
+      '<?xml version="1.0"?><!DOCTYPE speak><speak>hello</speak>',
+      '<?XML version="1.0"?><speak/>',
+      '<!DOCTYPE speak SYSTEM "a>b"><speak/>',
+      '<!DOCTYPE speak [<!-- ] > --><!ENTITY example "a>b">]><!-- c --><speak/>',
+      '\uFEFF <!-- first --> <?style x?> <!-- second --> <SPEAK/>',
+    ]) {
       for (const delivery of ["file", "inline"]) {
         resetMock([tokenOk(), audioOk(new Uint8Array([1]))]);
         const res = await speak(client, { text, delivery });
@@ -791,12 +860,18 @@ async function run() {
         );
       }
     }
-    resetMock([tokenOk()]);
-    const res = await speak(client, { text: "<speaker notes> are not SSML." });
-    assert("17. text that only starts like <speaker is not refused", res.isError !== true, textOf(res));
+    for (const text of [
+      "<speaker notes> are not SSML.",
+      "<!-- note -->plain text with <speak> later",
+      "<!DOCTYPE speak><speaker/>",
+      "<!-- unfinished <speak/>",
+    ]) {
+      resetMock([tokenOk()]);
+      const res = await speak(client, { text });
+      assert(`17. allow text without a speak root: ${text}`, !res.isError && calls.length === 1, textOf(res));
+    }
   });
 
-  // 18. Over the schema bound, the message gives the real limit
   await withClient(async (client) => {
     resetMock([]);
     let res = await speak(client, { text: "a".repeat(MAX_SPEECH_CHARS * 2 + 1) });
@@ -823,7 +898,6 @@ async function run() {
     );
   });
 
-  // 19. PowerShell: curl.exe, the JSON body from a file, every value a single-quoted literal
   await withClient(async (client) => {
     const hostile = `It's ‘curly’ $(Get-Date) $env:PATH \`n "quoted" é 😀; Remove-Item -Recurse ~`;
     resetMock([tokenOk("tok'en")]);
@@ -831,7 +905,6 @@ async function run() {
     const ps = String(res.structuredContent?.command_powershell ?? "");
     const outputFile = String(res.structuredContent?.output_file ?? "");
     const bodyFile = outputFile.replace(/\.mp3$/, ".json");
-    // Split into PowerShell single-quoted literals ('' is one ') and bare words.
     const words: string[] = [];
     const rest: string[] = [];
     const quote = /['‘’‚‛]/;
@@ -861,37 +934,38 @@ async function run() {
     try {
       body = JSON.parse(words[1] ?? "");
     } catch {
-      // the assertion below reports it
     }
     assert(
-      "19. the literals are: body file, JSON body (exact text), out file, -w, token header, content type, @body file, URL, body file",
-      words.length === 9 && words[0] === bodyFile && body.text === hostile && words[2] === outputFile &&
+      "19. the literals are: body file, JSON body (exact text), out file, -w, token header, content type, @, body file, URL, body file",
+      words.length === 10 && words[0] === bodyFile && body.text === hostile && words[2] === outputFile &&
         words[3] === "%{http_code}\\n" && words[4] === "Authorization: tok'en" &&
-        words[5] === "Content-Type: application/json" && words[6] === `@${bodyFile}` &&
-        words[7] === "https://tts.us.assemblyai.com/v1/speech" && words[8] === bodyFile,
+        words[5] === "Content-Type: application/json" && words[6] === "@" && words[7] === bodyFile &&
+        words[8] === "https://tts.us.assemblyai.com/v1/speech" && words[9] === bodyFile,
       JSON.stringify(words)
     );
     const bare = rest.join("").replace(/\s+/g, " ").trim();
     assert(
-      "19. outside the literals there is only fixed code: WriteAllText, curl.exe (not the curl alias), Remove-Item",
-      bare === "[IO.File]::WriteAllText((Join-Path $PWD ), ); curl.exe -sS -o -w -H -H --data-binary ; Remove-Item",
+      "19. outside the literals there is only fixed code: WriteAllText, curl.exe (not the curl alias), Remove-Item with $PWD paths",
+      bare === "[IO.File]::WriteAllText((Join-Path $PWD ), ); curl.exe -sS --max-time 610 -o (Join-Path $PWD ) -w -H -H --data-binary ( + (Join-Path $PWD )) ; Remove-Item -LiteralPath (Join-Path $PWD )",
       bare
     );
     assert("19. the PowerShell command never holds the API key", !ps.includes(KEY));
   });
 
-  // 20. A known voice speaks one language: another language is refused before any request
   await withClient(async (client) => {
     for (const delivery of ["file", "inline"]) {
-      resetMock([tokenOk(), audioOk(new Uint8Array([1]))]);
-      const res = await speak(client, { text: "Hallo, wie geht es dir?", voice_id: "aai-carrie", language: "german", delivery });
-      const text = textOf(res);
-      assert(
-        `20. aai-carrie (english) with language "german" and ${delivery} is refused with no request`,
-        res.isError === true && calls.length === 0 && text.includes('voice_id "aai-carrie" speaks english, but language is "german"') &&
-          text.includes("aai-magdalena") && text.includes("aai-jorg") && text.includes("Nothing was billed"),
-        `${text} | ${calls.length} calls`
-      );
+      resetMock([delivery === "inline" ? audioOk(new Uint8Array([1]), {
+        "X-TTS-Voice-Id": "aai-carrie", "X-TTS-Language": "spanish",
+      }) : tokenOk()]);
+      const res = await speak(client, { text: "Hola.", voice_id: "aai-carrie", language: "spanish", delivery });
+      const bodies = delivery === "inline" ? [calls[0]?.body ?? ""] :
+        [String(res.structuredContent?.command), String(res.structuredContent?.command_powershell)];
+      assert(`20. ${delivery} preserves the explicit voice and language with one request`,
+        !res.isError && calls.length === 1 && bodies.every(body =>
+          body.includes('"voice_id":"aai-carrie"') && body.includes('"language":"spanish"')), textOf(res));
+      assert(`20. ${delivery} explains the accent in both outputs`,
+        [textOf(res), String(res.structuredContent?.next_step)].every(view =>
+          view.includes("recorded in english") && view.includes("accent")), textOf(res));
     }
     resetMock([tokenOk()]);
     let res = await speak(client, { text: "Hallo.", voice_id: "aai-jorg", language: "german" });
@@ -909,7 +983,6 @@ async function run() {
     );
   });
 
-  // 21. Names from the object prototype are not known voices
   await withClient(async (client) => {
     for (const voice_id of ["constructor", "toString", "__proto__"]) {
       resetMock([tokenOk()]);
@@ -922,6 +995,537 @@ async function run() {
       );
     }
   });
+
+  await withClient(async (client) => {
+    resetMock([
+      json(422, {
+        code: "invalid_parameter",
+        message: "Invalid parameter",
+        param: "voice_id",
+        errors: [{ param: "voice_id", message: "must be lowercase slug or UUID" }],
+      }),
+    ]);
+    const paramErr = await speak(client, { text: "Hi.", delivery: "inline" });
+    assert(
+      "22. 422 errors[] details are surfaced instead of generic Invalid parameter",
+      paramErr.isError === true && textOf(paramErr).includes("voice_id: must be lowercase slug or UUID"),
+      textOf(paramErr)
+    );
+
+    const futureDate = new Date(Date.now() + 42_000).toUTCString();
+    resetMock([
+      new Response(JSON.stringify({ code: "rate_limited", message: "Too many requests", retry_after_seconds: null }), {
+        status: 429,
+        headers: { "Content-Type": "application/json", "Retry-After": futureDate },
+      }),
+    ]);
+    const dateLimited = await speak(client, { text: "Hi.", delivery: "inline" });
+    const match = /Wait (\d+) seconds/.exec(textOf(dateLimited));
+    const waited = Number(match?.[1] ?? 0);
+    assert(
+      "22. HTTP-date Retry-After parses wait seconds instead of falling back to 5",
+      dateLimited.isError === true && waited >= 35 && waited <= 45,
+      textOf(dateLimited)
+    );
+
+    resetMock([
+      json(422, {
+        code: "voice_not_paired",
+        message: "Voice is still preparing for this model.",
+      }),
+    ]);
+    const unpaired = await speak(client, { text: "Hi.", delivery: "inline", voice_id: "my-clone" });
+    assert(
+      "22. voice_not_paired includes actionable cloned-voice guidance",
+      unpaired.isError === true && textOf(unpaired).includes("not ready"),
+      textOf(unpaired)
+    );
+
+    resetMock([json(400, { error: { message: "Nested OpenAI-style token error" } })]);
+    const nestedTokenErr = await speak(client, { text: "Hi." });
+    assert(
+      "22. createTtsToken surfaces nested error.message instead of raw JSON",
+      nestedTokenErr.isError === true &&
+        textOf(nestedTokenErr).includes("HTTP 400: Nested OpenAI-style token error") &&
+        !textOf(nestedTokenErr).includes('{"error"'),
+      textOf(nestedTokenErr)
+    );
+  });
+
+  await withClient(async (client) => {
+    const inlineError = async (status: number, body: unknown): Promise<string> => {
+      resetMock([json(status, body)]);
+      return textOf(await speak(client, { text: "Hi.", delivery: "inline" }));
+    };
+    const flat = await inlineError(422, { code: "invalid_parameter", message: "Invalid parameter", param: "voice_id" });
+    const nested = await inlineError(422, { error: { code: "invalid_parameter", message: "Invalid parameter", param: "voice_id" } });
+    assert(
+      "22. #196 param is named without errors[], flat or nested",
+      [flat, nested].every((text) => text.includes("voice_id: Invalid parameter")),
+      `${flat} | ${nested}`
+    );
+    const both = await inlineError(400, { error: "bad_request", message: "Useful detail" });
+    assert("22. message wins over a bare error label", both.includes("HTTP 400: Useful detail"), both);
+    const label = await inlineError(400, { message: "Useful detail", error: { error: "bad_request" } });
+    assert("22. an outer message wins over a nested error label", label.includes("HTTP 400: Useful detail"), label);
+    const outerCode = await inlineError(422, { code: "voice_not_paired", error: { message: "Still preparing" } });
+    assert("22. a code outside the nested error keeps its hint", outerCode.includes("Still preparing") && outerCode.includes("not ready"), outerCode);
+
+    for (const body of [
+      { message: "Invalid API key", error: { message: "Not found" } },
+      { error: { error: "not_found", message: "Invalid API key" } },
+      { error: "Not Found", message: "Invalid API key" },
+      '{"error":"Invalid\\u0020API key"}',
+    ]) {
+      resetMock([typeof body === "string" ? new Response(body, { status: 404 }) : json(404, body)]);
+      const rejected = textOf(await speak(client, { text: "Hi." }));
+      assert("22. a token 404 naming an invalid API key in any field is a rejected key", rejected.includes("rejected the API key"), rejected);
+    }
+
+    for (const retryAfter of ["37", new Date(Date.now() + 37_000).toUTCString()]) {
+      resetMock([
+        new Response(JSON.stringify({ error: { code: "rate_limit_exceeded", message: "Slow down" } }), {
+          status: 429,
+          headers: { "Content-Type": "application/json", "Retry-After": retryAfter },
+        }),
+      ]);
+      const limited = textOf(await speak(client, { text: "Hi.", delivery: "inline" }));
+      const seconds = Number(/Wait (\d+) seconds/.exec(limited)?.[1] ?? 0);
+      assert("22. a 429 with an unfamiliar code keeps the wait guidance", seconds >= 30 && seconds <= 38, limited);
+    }
+
+    const nullDelay = await inlineError(429, {
+      retry_after_seconds: 65,
+      error: { code: "rate_limit_exceeded", message: "Slow down", retry_after_seconds: null },
+    });
+    assert("22. a null nested delay keeps the outer one", nullDelay.includes("Wait 65 seconds"), nullDelay);
+    const nullCode = await inlineError(503, { code: "at_capacity", message: "Busy", error: { code: null, message: null } });
+    assert("22. null nested fields keep the outer code and message", nullCode.includes("HTTP 503: Busy Wait 5 seconds"), nullCode);
+
+    const paramOnly = await inlineError(422, { param: "voice_id", errors: [{ message: "must be lowercase" }] });
+    assert("22. param is named when errors[] entries omit it", paramOnly.includes("voice_id: must be lowercase"), paramOnly);
+
+    const logs: string[] = [];
+    const savedLog = console.log;
+    console.log = (...args) => { logs.push(args.map(String).join(" ")); };
+    try {
+      for (const code of ["private speech canary", "canary123."]) await inlineError(400, { error: { code, message: "oops" } });
+      const errors = [{ param: "Authorization", message: "key-canary" }];
+      for (const body of [
+        { message: "Bad request", errors },
+        { message: "Bad request", error: { code: "invalid", errors } },
+        { error: { code: "invalid", errors } },
+      ]) {
+        resetMock([json(400, body)]);
+        await speak(client, { text: "Hi." });
+      }
+    } finally {
+      console.log = savedLog;
+    }
+    assert(
+      "22. free-text codes and token errors[] stay out of the logs",
+      logs.filter((line) => line.includes("create_speech_error")).length === 5 && !/canary/.test(logs.join("")),
+      logs.join("\n")
+    );
+  });
+
+  // Issue #189: the homepage lists create_speech exactly when tools/list offers it.
+  // next/headers needs a request scope, so the page renders in a child process with it mocked.
+  const homepageTools = (ttsEnabled: string | undefined): string[] => {
+    const env = { ...process.env };
+    if (ttsEnabled === undefined) delete env.TTS_ENABLED;
+    else env.TTS_ENABLED = ttsEnabled;
+    const render = [
+      'import { mock } from "node:test";',
+      'mock.module("next/headers", { exports: { headers: async () => new Headers({ host: "localhost:3000" }) } });',
+      'const { renderToStaticMarkup } = await import("react-dom/server");',
+      'const { default: Home } = await import("./app/page.tsx");',
+      "console.log(JSON.stringify([...renderToStaticMarkup(await Home()).matchAll(/<code>([a-z_]+)<\\/code>/g)].map((m) => m[1])));",
+    ].join("\n");
+    const child = spawnSync(
+      process.execPath,
+      ["--import", "tsx", "--experimental-test-module-mocks", "--input-type=module", "--eval", render],
+      { cwd: join(import.meta.dirname, ".."), env, encoding: "utf8", timeout: 30_000 }
+    );
+    try {
+      return JSON.parse(child.stdout.trim().split("\n").pop() ?? "");
+    } catch {
+      return [`(render failed: ${child.stderr.slice(0, 300)})`];
+    }
+  };
+  for (const value of [undefined, "0", "true"]) {
+    const listed = homepageTools(value);
+    assert(
+      `22. the homepage does not list create_speech with TTS_ENABLED=${JSON.stringify(value)}`,
+      listed.includes("submit_transcript") && !listed.includes("create_speech"),
+      listed.join(", ")
+    );
+  }
+  const listedWithTts = homepageTools("1");
+  assert(
+    "22. the homepage lists create_speech once with TTS_ENABLED=1, as tools/list does (#189)",
+    listedWithTts.includes("submit_transcript") && listedWithTts.filter((name) => name === "create_speech").length === 1,
+    listedWithTts.join(", ")
+  );
+
+  // #150. Inline audio cut off after a 200 says the speech may have been billed, not just "terminated".
+  {
+    const cutOff = (headers: Record<string, string> = {}) =>
+      audioOk(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array(1000));
+            controller.error(new TypeError("terminated"));
+          },
+        }) as unknown as Uint8Array,
+        headers
+      );
+
+    await withClient(async (client) => {
+      resetMock([cutOff({ "X-TTS-Billed-Characters": "11" })]);
+      let res = await speak(client, { text: "hello world", delivery: "inline" });
+      assert(
+        "#150 inline audio cut off after a 200 says how many characters were billed and not to retry",
+        res.isError === true && calls.length === 1 && textOf(res).includes("11 characters were billed") &&
+          textOf(res).includes("Do not retry the same text") && textOf(res).includes('delivery "file"') &&
+          textOf(res) !== "terminated",
+        `${calls.length} calls | ${textOf(res)}`
+      );
+
+      const billedHeaderMissing = cutOff();
+      billedHeaderMissing.headers.delete("X-TTS-Billed-Characters");
+      resetMock([billedHeaderMissing]);
+      res = await speak(client, { text: "hello world", delivery: "inline" });
+      assert(
+        "#150 without a billed-characters header it says the speech may have been billed",
+        res.isError === true && textOf(res).includes("may have been billed") &&
+          textOf(res).includes("Do not retry the same text") && !textOf(res).includes("characters were billed"),
+        textOf(res)
+      );
+    });
+
+    const realFetch = globalThis.fetch;
+    const keepAlive = setInterval(() => {}, 1_000);
+    try {
+      globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const signal = init?.signal;
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array(1000));
+            signal?.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+          },
+        });
+        return new Response(body, { status: 200, headers: { "Content-Type": "audio/mpeg" } });
+      }) as typeof fetch;
+      let err: unknown;
+      try {
+        await createSpeech(KEY, { text: "Hello.", format: "mp3" }, { timeoutMs: 300, maxBytes: MAX_INLINE_AUDIO_BYTES });
+      } catch (e) {
+        err = e;
+      }
+      assert(
+        "#150 an audio body that stalls until the deadline is still a timeout, not a cut-off",
+        err instanceof Error && err.name === "TimeoutError",
+        String(err)
+      );
+    } finally {
+      globalThis.fetch = realFetch;
+      clearInterval(keepAlive);
+    }
+  }
+
+  await withClient(async (client) => {
+    const sample = "Café — naïve ‘quote’ 😀🎉";
+    resetMock([tokenOk()]);
+    const res = await speak(client, { text: sample });
+    const command = String(res.structuredContent?.command ?? "");
+    const ps = String(res.structuredContent?.command_powershell ?? "");
+    const isAscii = (s: string) => /^[\x20-\x7e]+$/.test(s);
+    const bashJson = JSON.parse(command.match(/-d '(\{.*\})' /)?.[1] ?? "{}") as { text?: string };
+    const psJson = JSON.parse(ps.match(/Join-Path \$PWD '[^']+'\), '(\{.*\})'\)/)?.[1] ?? "{}") as { text?: string };
+    assert(
+      "22. file commands escape non-ASCII JSON payloads as printable 7-bit ASCII and preserve text",
+      isAscii(command) && isAscii(ps) && bashJson.text === sample && psJson.text === sample,
+      `${command} | ${ps}`
+    );
+
+    const savedFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = (async () => {
+        throw new TypeError("fetch failed");
+      }) as typeof fetch;
+      let directErr: unknown;
+      try {
+        await createSpeech(KEY, { text: "Hello.", format: "mp3" });
+      } catch (err) {
+        directErr = err;
+      }
+      assert(
+        "23. createSpeech wraps pre-response network errors as 502 AssemblyAIError",
+        directErr instanceof AssemblyAIError &&
+          directErr.status === 502 &&
+          directErr.message.includes("could not be reached"),
+        String(directErr)
+      );
+
+      const inlineErr = await speak(client, { text: "Hello.", delivery: "inline" });
+      const inlineMsg = textOf(inlineErr);
+      assert(
+        "23. create_speech inline surfaces 502 and a warning against retries on pre-response network error",
+        inlineErr.isError === true &&
+          inlineMsg.includes("could not be reached") &&
+          inlineMsg.includes("may have been billed") && !inlineMsg.includes("Call again once"),
+        inlineMsg
+      );
+
+      globalThis.fetch = (async () => {
+        throw Object.assign(new Error("timed out"), { name: "TimeoutError" });
+      }) as typeof fetch;
+      const timeoutErr = await speak(client, { text: "Hello.", delivery: "inline" });
+      assert(
+        "23. pre-response TimeoutError stays speech_timeout instead of becoming 502",
+        timeoutErr.isError === true && textOf(timeoutErr).includes("did not finish within"),
+        textOf(timeoutErr)
+      );
+    } finally {
+      globalThis.fetch = savedFetch;
+    }
+  });
+
+  await withClient(async (client) => {
+    const sample = "Open C:\\Users\\x\\file.txt, read \\frac{a}{b}, match \\d+";
+    resetMock([tokenOk()]);
+    const res = await speak(client, { text: sample });
+    const command = String(res.structuredContent?.command ?? "");
+    const ps = String(res.structuredContent?.command_powershell ?? "");
+    assert(
+      "23. file commands carry no backslash pair, which the Windows argv boundary halves",
+      !command.includes("\\\\") && !ps.includes("\\\\"),
+      `${command} | ${ps}`
+    );
+    let printed = "";
+    try {
+      printed = execFileSync("sh", ["-c", command.replace(/^curl /, "printf '%s\\n' ")], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+    } catch {
+    }
+    const words = printed.split("\n");
+    let parsed: { text?: string } = {};
+    try {
+      parsed = JSON.parse(words[words.indexOf("-d") + 1] ?? "");
+    } catch {
+    }
+    assert(
+      "23. a backslash in the text reaches curl through sh -c as the exact text",
+      parsed.text === sample,
+      words[words.indexOf("-d") + 1]
+    );
+  });
+
+  {
+    const brokenStream = () =>
+      new ReadableStream<Uint8Array>({
+        pull() {
+          throw new TypeError("terminated");
+        },
+      });
+
+    await withClient(async (client) => {
+      resetMock([new Response(brokenStream(), { status: 401 })]);
+      const authDrop = await speak(client, { text: "Hello.", delivery: "inline" });
+      assert(
+        "23. 401 with dropped error body still returns the standard rejected-key message",
+        authDrop.isError === true &&
+          textOf(authDrop).includes("rejected the API key") &&
+          textOf(authDrop).includes("re-authenticate"),
+        textOf(authDrop)
+      );
+
+      resetMock([new Response(brokenStream(), { status: 429, headers: { "Retry-After": "7" } })]);
+      const limited = await speak(client, { text: "Hello.", delivery: "inline" });
+      assert(
+        "#233. dropped 429 body keeps the wait hint without retrying speech",
+        limited.isError === true && textOf(limited).includes("HTTP 429") &&
+          textOf(limited).includes("Wait 7 seconds") && calls.length === 1,
+        textOf(limited)
+      );
+
+      resetMock([new Response(brokenStream(), { status: 500 })]);
+      const err500Drop = await speak(client, { text: "Hello.", delivery: "inline" });
+      assert(
+        "23. 500 with dropped error body still returns a temporary TtsError, not raw stream error",
+        err500Drop.isError === true &&
+          textOf(err500Drop).includes("HTTP 500") &&
+          textOf(err500Drop).includes("temporary"),
+        textOf(err500Drop)
+      );
+    });
+
+    resetMock([
+      new Response(brokenStream(), { status: 401 }),
+      json(200, { token: "unexpected-retry" }),
+    ]);
+    let tokenErr: unknown;
+    try {
+      await createTtsToken(KEY, 300, 1000);
+    } catch (e) {
+      tokenErr = e;
+    }
+    assert(
+      "23. createTtsToken preserves 401 without retrying when error body drops",
+      tokenErr instanceof AssemblyAIError && tokenErr.status === 401 && calls.length === 1,
+      `status=${(tokenErr as { status?: unknown })?.status} calls=${calls.length} err=${String(tokenErr)}`
+    );
+
+    const realFetch = globalThis.fetch;
+    const keepAlive = setInterval(() => {}, 1_000);
+    try {
+      globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const signal = init?.signal;
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            signal?.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+          },
+        });
+        return new Response(body, { status: 500 });
+      }) as typeof fetch;
+      let errBodyTimeout: unknown;
+      try {
+        await createSpeech(KEY, { text: "Hello.", format: "mp3" }, { timeoutMs: 150 });
+      } catch (e) {
+        errBodyTimeout = e;
+      }
+      assert(
+        "23. stalled 500 error body returns TtsError(500), not billed TimeoutError",
+        errBodyTimeout instanceof AssemblyAIError &&
+          errBodyTimeout.status === 500 &&
+          errBodyTimeout.name !== "TimeoutError",
+        `${(errBodyTimeout as Error)?.name} status=${(errBodyTimeout as { status?: unknown })?.status} ${String(errBodyTimeout)}`
+      );
+
+      let stalledTokenError: unknown;
+      try {
+        await createTtsToken(KEY, SPEECH_TOKEN_TTL_SECONDS, 150);
+      } catch (e) {
+        stalledTokenError = e;
+      }
+      assert(
+        "#233. stalled token error body preserves HTTP 500 at the deadline",
+        stalledTokenError instanceof AssemblyAIError && stalledTokenError.status === 500,
+        String(stalledTokenError)
+      );
+
+      globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const signal = init?.signal;
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array(100));
+            signal?.addEventListener("abort", () => controller.error(new Error("aborted non-timeout")), { once: true });
+          },
+        });
+        return new Response(body, { status: 200, headers: { "Content-Type": "audio/mpeg" } });
+      }) as typeof fetch;
+      let audioTimeout: unknown;
+      try {
+        await createSpeech(KEY, { text: "Hello.", format: "mp3" }, { timeoutMs: 150, maxBytes: MAX_INLINE_AUDIO_BYTES });
+      } catch (e) {
+        audioTimeout = e;
+      }
+      assert(
+        "23. 200 audio stream abort normalizes to TimeoutError so create_speech warns about billing",
+        audioTimeout instanceof Error && audioTimeout.name === "TimeoutError",
+        `${(audioTimeout as Error)?.name}: ${String(audioTimeout)}`
+      );
+    } finally {
+      globalThis.fetch = realFetch;
+      clearInterval(keepAlive);
+    }
+  }
+
+  await withClient(async (client) => {
+    for (const type of ["text/html; charset=utf-8", "application/json"]) {
+      const body = type === "application/json" ? '{"error":"proxy error"}' : "<html>Proxy Error</html>";
+      resetMock([new Response(body, { headers: { "Content-Type": type } })]);
+      const res = await speak(client, { text: "Hello.", delivery: "inline" });
+      const text = textOf(res);
+      assert(
+        `#343 inline 200 ${type} is rejected without suggesting a retry`,
+        res.isError === true && calls.length === 1 && !res.content?.some((c) => c.type === "audio") &&
+          text.includes("may have been billed") && text.includes("Do not retry the same text") &&
+          !text.includes("Call again once"),
+        text
+      );
+    }
+    for (const type of ["application/octet-stream", "audio/mpeg", null]) {
+      const bytes = new Uint8Array([1, 2, 3]);
+      resetMock([new Response(bytes, { headers: type ? { "Content-Type": type } : {} })]);
+      const res = await speak(client, { text: "Hello.", delivery: "inline" });
+      const audio = res.content?.find((c) => c.type === "audio");
+      assert(
+        `#343 inline 200 with ${type ?? "no Content-Type"} returns the original bytes`,
+        !res.isError && calls.length === 1 && audio?.mimeType === (type ?? "audio/mpeg") &&
+          audio.data === Buffer.from(bytes).toString("base64"),
+        textOf(res)
+      );
+    }
+    resetMock([json(200, { token: "   " })]);
+    const wsToken = await speak(client, { text: "Hello.", delivery: "file" });
+    assert(
+      "24. whitespace-only token response is rejected with no curl command",
+      wsToken.isError === true && !textOf(wsToken).includes("curl"),
+      textOf(wsToken)
+    );
+  });
+
+  // A transport interruption while reading the token still permits a safe retry.
+  resetMock([
+    new Response(new ReadableStream({ start(controller) { controller.error(new TypeError("terminated")); } })),
+    tokenOk(),
+  ]);
+  const recovered = await createTtsToken(KEY, SPEECH_TOKEN_TTL_SECONDS, 5000);
+  assert("token body interruption retries once", recovered === "TMP-TOKEN-abc" && calls.length === 2);
+
+  // Malformed 200 OK token bodies fail with 502 without retrying.
+  for (const [label, body] of [
+    ["null", "null"],
+    ["HTML", "<html>ok</html>"],
+    ["empty", ""],
+    ["array", "[]"],
+  ] as const) {
+    resetMock([new Response(body, { status: 200, headers: { "Content-Type": "application/json" } })]);
+    let err: unknown;
+    try {
+      await createTtsToken(KEY, SPEECH_TOKEN_TTL_SECONDS, 5000);
+    } catch (e) {
+      err = e;
+    }
+    assert(
+      `createTtsToken rejects 200 ${label} body with 502 in a single attempt`,
+      err instanceof AssemblyAIError && err.status === 502 &&
+        !/SyntaxError|TypeError|could not be reached/i.test(err.message) && calls.length === 1,
+      `calls=${calls.length} err=${String(err)}`
+    );
+  }
+
+  // Outbound TTS fetch calls must pass redirect: "error" so 307/308 cannot replay billable speech POSTs.
+  {
+    const redirects: Array<RequestRedirect | undefined> = [];
+    globalThis.fetch = (async (_input, init) => {
+      redirects.push(init?.redirect);
+      return json(200, { token: "TMP-TOKEN-ok" });
+    }) as typeof fetch;
+    await createTtsToken(KEY, SPEECH_TOKEN_TTL_SECONDS, 5000);
+    assert("createTtsToken passes redirect: 'error' to fetch", redirects[0] === "error", `redirect=${String(redirects[0])}`);
+    redirects.length = 0;
+    globalThis.fetch = (async (_input, init) => {
+      redirects.push(init?.redirect);
+      return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { "Content-Type": "audio/mpeg" } });
+    }) as typeof fetch;
+    await createSpeech(KEY, { text: "Hello.", voice_id: "ash", format: "mp3" });
+    assert("createSpeech passes redirect: 'error' to fetch", redirects[0] === "error", `redirect=${String(redirects[0])}`);
+  }
 
   console.log(`\n${passed} passed, ${failed} failed`);
   finished = true;

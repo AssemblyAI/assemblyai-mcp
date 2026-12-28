@@ -1,16 +1,6 @@
 import { z } from "zod";
 
-/**
- * The speech_understanding object accepted by POST /v2/transcript (inline) and
- * POST /v1/understanding (post-hoc) — identical shape, per the 2026-08-11
- * design spec. Typed for the five known features but open to unknown keys
- * inside `request` (z.looseObject): the public API treats the request body
- * as a loose dict and the LLM Gateway is the validator of record, so new API
- * features flow through without a server change. The outer envelope, though,
- * is a fixed shape — exactly `{ request }` — so it's a z.strictObject: a
- * feature key placed at the top level by mistake (outside `request`) is a
- * caller bug worth catching, not silently ignoring.
- */
+/** Loose inside `request`: the API treats it as an open dict and the LLM Gateway validates it. */
 export const speechUnderstandingSchema = z.strictObject({
   request: z
     .looseObject({
@@ -84,3 +74,14 @@ export const speechUnderstandingSchema = z.strictObject({
     })
     .describe("Feature requests. This 'request' wrapper is required by the API."),
 });
+
+export function validateSpeakerMetadata(input?: z.infer<typeof speechUnderstandingSchema>): void {
+  const identification = input?.request.speaker_identification;
+  if (!identification?.speakers) return;
+  const field = identification.speaker_type;
+  identification.speakers.forEach((speaker, index) => {
+    if (!speaker[field]?.trim()) {
+      throw new Error(`speaker_identification.speakers[${index}].${field} must be nonempty for speaker_type "${field}".`);
+    }
+  });
+}
