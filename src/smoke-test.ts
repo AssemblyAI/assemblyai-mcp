@@ -2050,24 +2050,25 @@ async function run() {
       jsonResponse(200, {
         id: "txn-sent-null",
         status: "completed",
-        text: "hi",
-        audio_duration: 3,
+        text: "Hello. Great job. Thanks.",
+        audio_duration: 90,
         sentiment_analysis_results: [
-          {
-            text: "great job",
-            start: 0,
-            end: null as unknown as number,
-            sentiment: "POSITIVE",
-            confidence: null,
-          },
+          { text: "Hello.", start: 0, end: 1500, sentiment: "NEUTRAL", confidence: null },
+          { text: "Great job.", start: 65000, end: null, sentiment: "POSITIVE", confidence: null },
+          { text: "Thanks.", start: null, end: 70000, sentiment: "POSITIVE", confidence: null },
         ],
       }),
     ]);
     const result = await callTool(client, "get_transcript", { transcript_id: "txn-sent-null" }, "k");
     const text = result.content?.[0]?.text ?? "";
+    const rows = result.structuredContent?.sentiment as Array<{ start: number | null; end: number | null }> | undefined;
     assert(
-      "41b. sentiment renders without throwing when confidence or timestamps are null",
-      result.isError !== true && text.includes("--- sentiment") && text.includes("[POSITIVE] 0:00–0:00: great job"),
+      "41b. sentiment preserves zero and distinguishes missing timestamps from the start of the recording",
+      result.isError !== true &&
+        text.includes("[NEUTRAL] 0:00–0:01: Hello.") &&
+        text.includes("[POSITIVE] 1:05–unknown: Great job.") &&
+        text.includes("[POSITIVE] unknown–1:10: Thanks.") &&
+        rows?.[1]?.end === null && rows?.[2]?.start === null,
       text
     );
   });

@@ -325,10 +325,11 @@ function formatTranscript(
   if (s.sentiment && s.sentiment.length > 0) {
     lines.push("");
     lines.push("--- sentiment (per-sentence; start/end are mm:ss) ---");
+    const sentimentTime = (ms: number | null | undefined) => ms == null ? "unknown" : formatMs(ms);
     for (const r of s.sentiment) {
       const who = r.speaker ? ` (Speaker ${r.speaker})` : "";
       const conf = r.confidence !== undefined && r.confidence !== null ? ` ${formatScore(r.confidence)}` : "";
-      lines.push(`[${r.sentiment}${conf}] ${formatMs(r.start)}–${formatMs(r.end)}${who}: ${r.text}`);
+      lines.push(`[${r.sentiment}${conf}] ${sentimentTime(r.start)}–${sentimentTime(r.end)}${who}: ${r.text}`);
     }
   }
 
