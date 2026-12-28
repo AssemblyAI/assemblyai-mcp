@@ -176,6 +176,9 @@ interface ShapedTranscript {
   content_safety_labels?: ContentSafetyLabels;
   iab_categories_result?: IabCategoriesResult;
   auto_highlights_result?: AutoHighlightsResult;
+  audio_channels?: number;
+  unredacted_utterances?: ShapedTranscript["speakers"];
+  unredacted_words?: WordTiming[];
   unredacted_text?: string;
   redacted_audio_url?: string;
   redacted_audio_pending?: boolean;
@@ -237,6 +240,15 @@ function shape(record: TranscriptRecord, redactedAudioUrl?: string, includeWords
   if (record.content_safety_labels != null) out.content_safety_labels = record.content_safety_labels;
   if (record.iab_categories_result != null) out.iab_categories_result = record.iab_categories_result;
   if (record.auto_highlights_result != null) out.auto_highlights_result = record.auto_highlights_result;
+  if (typeof record.audio_channels === "number") out.audio_channels = record.audio_channels;
+  const mayReturnOriginal = record.redact_pii_return_unredacted !== false;
+  const original = mayReturnOriginal ? record.unredacted_utterances?.filter((u) => u != null) : undefined;
+  if (original?.length) {
+    out.unredacted_utterances = includeWords ? original : original.map(({ words: _words, ...u }) => u);
+  }
+  if (mayReturnOriginal && includeWords && record.unredacted_words?.length && !original?.some(u => u.words?.length)) {
+    out.unredacted_words = record.unredacted_words;
+  }
   if (record.unredacted_text != null) out.unredacted_text = record.unredacted_text;
   if (redactedAudioUrl !== undefined) out.redacted_audio_url = redactedAudioUrl;
   if (record.metadata != null) out.metadata = record.metadata;
@@ -275,6 +287,8 @@ function formatTranscript(
   const errorField = typeof s.error === "string" && s.error.length > 0 ? ` error="${s.error}"` : "";
   lines.push(`status=completed transcript_id=${s.transcript_id}${throttle}${s.speech_model_used ? ` speech_model_used=${s.speech_model_used}` : ""}${s.audio_duration !== undefined ? ` audio_duration=${s.audio_duration}s` : ""}${errorField}`);
 
+  if (s.audio_channels !== undefined) lines.push(`audio_channels=${s.audio_channels}`);
+  if (s.metadata?.domain_used) lines.push(`domain_used=${s.metadata.domain_used}`);
   if (s.confidence !== undefined) lines.push(`confidence=${s.confidence}`);
   if (s.language_code !== undefined) lines.push(`language_code=${s.language_code}`);
   if (s.language_confidence !== undefined) lines.push(`language_confidence=${s.language_confidence}`);
@@ -374,6 +388,22 @@ function formatTranscript(
   }
   if (s.unredacted_text) {
     lines.push(...renderUnredactedText(s.unredacted_text));
+  }
+  if (s.unredacted_utterances) {
+    lines.push("", "--- unredacted_utterances ---");
+    for (const u of s.unredacted_utterances) {
+      const speaker = u.speaker ? `[${u.speaker}] ` : "";
+      lines.push(`${speaker}${formatMs(u.start)}–${formatMs(u.end)}: ${u.text}`);
+    }
+  }
+  if (s.unredacted_words || s.unredacted_utterances?.some(u => u.words?.length)) {
+    lines.push("", "--- unredacted_words (milliseconds from audio start) ---");
+    const addWord = (w: WordTiming, speaker = w.speaker) =>
+      lines.push(`${speaker ? `[${speaker}] ` : ""}${w.start}–${w.end}: ${w.text}`);
+    for (const u of s.unredacted_utterances ?? []) {
+      for (const w of u.words ?? []) addWord(w, w.speaker ?? u.speaker);
+    }
+    for (const w of s.unredacted_words ?? []) addWord(w);
   }
   if (s.metadata?.warnings && s.metadata.warnings.length > 0) {
     lines.push(...renderWarnings(s.metadata.warnings));
