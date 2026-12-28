@@ -145,6 +145,11 @@ export function renderTranslations(translatedTexts: Record<string, string>): str
   return lines;
 }
 
+/** Format an optional speaker tag prefix without emitting "[undefined]" or "[null]". */
+export function speakerPrefix(speaker: unknown): string {
+  return typeof speaker === "string" && speaker.length > 0 ? `[${speaker}] ` : "";
+}
+
 export function renderTranslatedUtterances(utterances: TranslatedUtterance[]): string[] {
   const withTranslations = utterances.filter(
     (u) => u.translated_texts && Object.keys(u.translated_texts).length > 0
@@ -153,7 +158,7 @@ export function renderTranslatedUtterances(utterances: TranslatedUtterance[]): s
   const lines = ["", "--- translated_utterances (per-speaker; start/end ms from audio start) ---"];
   for (const u of withTranslations) {
     for (const [lang, text] of Object.entries(u.translated_texts!)) {
-      lines.push(`[${u.speaker}] ${formatMs(u.start)}–${formatMs(u.end)} ${lang}: ${text}`);
+      lines.push(`${speakerPrefix(u.speaker)}${formatMs(u.start)}–${formatMs(u.end)} ${lang}: ${text}`);
     }
   }
   return lines;
@@ -239,18 +244,18 @@ export function renderSpeechUnderstanding(response: SpeechUnderstandingResponse)
       }
       case "custom_formatting": {
         const cf = response.custom_formatting;
+        const formattedUtterances = Array.isArray(cf?.formatted_utterances) ? cf.formatted_utterances.filter((u) => u != null) : [];
+        const mapping = Object.entries(cf?.mapping ?? {});
         if (cf?.formatted_text) {
           lines.push(...renderCustomFormatting(cf.formatted_text));
-          if (cf.formatted_utterances && cf.formatted_utterances.length > 0) {
-            for (const u of cf.formatted_utterances) {
-              lines.push(`[${u.speaker}] ${formatMs(u.start)}–${formatMs(u.end)}: ${u.text}`);
-            }
-          }
-        } else if (cf?.mapping && Object.keys(cf.mapping).length > 0) {
+        } else if (formattedUtterances.length > 0 || mapping.length > 0) {
           lines.push("", CUSTOM_FORMATTING_HEADER);
-          for (const [original, formatted] of Object.entries(cf.mapping)) {
-            lines.push(`${original} → ${formatted}`);
-          }
+        }
+        for (const u of formattedUtterances) {
+          lines.push(`${speakerPrefix(u.speaker)}${formatMs(u.start)}–${formatMs(u.end)}: ${u.text}`);
+        }
+        if (!cf?.formatted_text) {
+          for (const [original, formatted] of mapping) lines.push(`${original} → ${formatted}`);
         }
         break;
       }
