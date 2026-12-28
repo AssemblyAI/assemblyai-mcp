@@ -5,20 +5,12 @@ import type { SpeechUnderstandingResponse } from "./transcript-sections";
 const DEFAULT_LLM_GATEWAY_BASE_URL =
   process.env.ASSEMBLYAI_LLM_GATEWAY_BASE_URL ?? "https://llm-gateway.assemblyai.com";
 
-export const LLM_GATEWAY_MODEL = "claude-sonnet-4-6";
-
-/** Tool inputs are additive only: a model can be added here later, but not removed. */
-export const SUMMARY_MODELS = [
-  LLM_GATEWAY_MODEL,
-  "claude-sonnet-5-5",
-  "claude-haiku-5-5",
-  "gemini-3.8-flash",
-  "gpt-5.6-luna",
-  "qwen3.5-4b-32k-fast",
-] as const;
+export const LLM_GATEWAY_MODELS_URL = `${DEFAULT_LLM_GATEWAY_BASE_URL}/v1/models`;
+export const LLM_GATEWAY_MODEL = "claude-haiku-5-5";
 
 export const DEFAULT_SUMMARY_TOKENS = 1000;
-/** Fits the output limit of every model above. */
+/** Leaves room for the default model's reasoning, which counts toward max_tokens. */
+export const DEFAULT_MODEL_SUMMARY_TOKENS = 4000;
 export const MAX_SUMMARY_TOKENS = 8000;
 
 /**
@@ -35,7 +27,7 @@ interface ChatCompletionResponse {
 interface SummarizeOptions {
   transcript_id: string;
   prompt: string;
-  model?: (typeof SUMMARY_MODELS)[number];
+  model?: string;
   maxTokens?: number;
 }
 
@@ -47,11 +39,14 @@ export async function summarizeViaLlmGateway(
   const promptContent = normalizedPrompt.includes("{{ transcript }}")
     ? normalizedPrompt
     : `${normalizedPrompt}\n\n{{ transcript }}`;
+  const model = options.model ?? LLM_GATEWAY_MODEL;
+  const isDefaultModel = model === LLM_GATEWAY_MODEL;
   const body = {
-    model: options.model ?? LLM_GATEWAY_MODEL,
+    model,
     messages: [{ role: "user", content: promptContent }],
     transcript_id: options.transcript_id,
-    max_tokens: options.maxTokens ?? DEFAULT_SUMMARY_TOKENS,
+    max_tokens: options.maxTokens ?? (isDefaultModel ? DEFAULT_MODEL_SUMMARY_TOKENS : DEFAULT_SUMMARY_TOKENS),
+    ...(isDefaultModel ? { reasoning_effort: "low" } : {}),
   };
   // retries=1: POST /v1/chat/completions is billable and non-idempotent; a retry on 5xx could double-charge.
   const data = await requestWithRetry<ChatCompletionResponse>(
@@ -76,7 +71,7 @@ export async function summarizeViaLlmGateway(
   const truncated = choice?.finish_reason === "length" || choice?.finish_reason === "max_tokens";
   if (typeof content !== "string" || content.trim().length === 0) {
     if (truncated) {
-      throw new Error("LLM Gateway reached the output token limit before writing any summary text.");
+      throw new Error("LLM Gateway reached the output token limit before writing any summary text. Raise max_tokens, or choose another model.");
     }
     throw new Error("LLM Gateway returned no summary content.");
   }
