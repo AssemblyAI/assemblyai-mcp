@@ -676,13 +676,13 @@ async function run() {
   }
 
   for (const [options, model, maxTokens] of [
-    [{}, "qwen3.5-4b-32k-fast", 1000],
-    [{ model: "" }, "qwen3.5-4b-32k-fast", 1000],
-    [{ model: "  " }, "qwen3.5-4b-32k-fast", 1000],
-    [{ model: " claude-haiku-5-5 " }, "claude-haiku-5-5", 1000],
+    [{}, "claude-haiku-5-5", 1000],
+    [{ model: "" }, "claude-haiku-5-5", 1000],
+    [{ model: "  " }, "claude-haiku-5-5", 1000],
+    [{ model: " qwen3.5-4b-32k-fast " }, "qwen3.5-4b-32k-fast", 1000],
     [{ model: "a-model-added-later" }, "a-model-added-later", 1000],
     [{ model: "gemini-3.8-flash" }, "gemini-3.8-flash", 1000],
-    [{ max_tokens: 8000 }, "qwen3.5-4b-32k-fast", 8000],
+    [{ max_tokens: 8000 }, "claude-haiku-5-5", 8000],
     [{ model: "claude-sonnet-4-6", max_tokens: 1 }, "claude-sonnet-4-6", 1],
   ] as const) {
     await withClientServer(async (client) => {
@@ -725,6 +725,50 @@ async function run() {
       result.isError === true && text.includes(reason) && calls.length === 1,
       `calls=${calls.length} text=${text}`
     );
+  });
+
+  for (const [status, body] of [
+    [400, JSON.stringify({ error: "unknown model MODEL_SENTINEL" })],
+    [400, JSON.stringify({ message: "unknown model MODEL_SENTINEL" })],
+    [400, "unknown model MODEL_SENTINEL"],
+  ] as const) {
+    await withClientServer(async (client) => {
+      resetMock([new Response(body, { status })]);
+      const lines: string[] = [];
+      const originalLog = console.log;
+      console.log = (line: string) => lines.push(line);
+      let result: Awaited<ReturnType<typeof callTool>>;
+      try {
+        result = await callTool(client, "summarize_transcript", { transcript_id: "txn-ai", model: "MODEL_SENTINEL" }, "k");
+      } finally {
+        console.log = originalLog;
+      }
+      const logs = lines.join("\n");
+      const text = result.content?.[0]?.text ?? "";
+      assert(
+        `summarize_transcript tells the caller, not the log, why the gateway refused the model: ${body}`,
+        result.isError === true && calls.length === 1 && text.includes("unknown model MODEL_SENTINEL") &&
+          logs.includes("llm_gateway_error") && !logs.includes("MODEL_SENTINEL"),
+        `text=${text} logs=${logs}`
+      );
+    });
+  }
+
+  await withClientServer(async (client) => {
+    resetMock([jsonResponse(404, { message: "Invalid endpoint or model" })]);
+    const result = await callTool(client, "summarize_transcript", { transcript_id: "txn-ai", model: "no-such-model" }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "summarize_transcript 404 names both the transcript and the model as possible causes",
+      result.isError === true && text.includes("txn-ai") && text.includes("no-such-model") && calls.length === 1,
+      `calls=${calls.length} text=${text}`
+    );
+  });
+
+  await withClientServer(async (client) => {
+    const { tools } = await client.listTools();
+    const model = tools.find((t) => t.name === "summarize_transcript")?.inputSchema.properties?.model as Record<string, unknown>;
+    assert("summarize_transcript advertises model as an open string", model?.type === "string" && !("enum" in model), JSON.stringify(model));
   });
 
   // 15. summarize_transcript with style=custom but no custom_prompt → error, no gateway call

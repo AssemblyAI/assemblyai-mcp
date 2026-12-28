@@ -70,9 +70,8 @@ export function registerSummarizeTranscript(server: McpServer): void {
           .optional()
           .describe(
             `Id of any LLM Gateway model (default ${LLM_GATEWAY_MODEL}); ids are listed at ${LLM_GATEWAY_MODELS_URL}. ` +
-              "Price varies by model. The default has a 32k-token context: for recordings over about 90 minutes, " +
-              "pass a model with a larger one, such as claude-haiku-5-5. Otherwise omit unless the user asks for a model " +
-              "or their account has no access to the default."
+              "Price, context size and region vary by model. " +
+              "Omit unless the user asks for a model or their account has no access to the default."
           ),
         max_tokens: z
           .number()
@@ -136,7 +135,9 @@ export function registerSummarizeTranscript(server: McpServer): void {
           apiKey,
           start,
           transcriptId: args.transcript_id,
-          notFoundMessage: `LLM Gateway could not find transcript ${args.transcript_id} (404). Make sure it has completed and belongs to this API key.`,
+          notFoundMessage: 
+            `LLM Gateway could not find transcript ${args.transcript_id} or model ${model} (404). Make sure the transcript has ` +
+            `completed and belongs to this API key, and that the model is listed at ${LLM_GATEWAY_MODELS_URL}.`,
           rateLimitMessage: llmGatewayRateLimitMessage,
           errorEvent: "llm_gateway_error",
         });

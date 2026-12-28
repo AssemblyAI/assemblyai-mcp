@@ -5,10 +5,9 @@ import type { SpeechUnderstandingResponse } from "./transcript-sections";
 const DEFAULT_LLM_GATEWAY_BASE_URL =
   process.env.ASSEMBLYAI_LLM_GATEWAY_BASE_URL ?? "https://llm-gateway.assemblyai.com";
 
-export const LLM_GATEWAY_MODEL = "qwen3.5-4b-32k-fast";
+export const LLM_GATEWAY_MODEL = "claude-haiku-5-5";
 
 export const DEFAULT_SUMMARY_TOKENS = 1000;
-/** Fits the default model's 8,192-token output limit. */
 export const MAX_SUMMARY_TOKENS = 8000;
 
 /**
@@ -27,6 +26,22 @@ interface SummarizeOptions {
   prompt: string;
   model?: string;
   maxTokens?: number;
+}
+
+/** Gateway errors can echo the caller's model string, so keep their text out of the logged message. */
+function withCallerOnlyReason(error: unknown): unknown {
+  if (!(error instanceof AssemblyAIError)) return error;
+  const prefix = `HTTP ${error.status}: `;
+  if (!error.message.startsWith(prefix)) return error;
+  const reason = error.message.slice(prefix.length);
+  if (reason === "API error") return error;
+  return new AssemblyAIError(
+    `${prefix}API error`,
+    error.status,
+    error.transcriptId,
+    [reason, error.detail].filter(Boolean).join("; "),
+    error.retryAfterSeconds
+  );
 }
 
 export async function summarizeViaLlmGateway(
@@ -52,7 +67,9 @@ export async function summarizeViaLlmGateway(
     1,
     DEFAULT_LLM_GATEWAY_BASE_URL,
     LLM_GATEWAY_TIMEOUT_MS
-  );
+  ).catch((error: unknown) => {
+    throw withCallerOnlyReason(error);
+  });
   if (!data || typeof data !== "object" || !Array.isArray(data.choices)) {
     throw new AssemblyAIError("LLM Gateway returned an invalid response.", 502);
   }
