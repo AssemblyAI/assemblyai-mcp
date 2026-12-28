@@ -31,22 +31,6 @@ interface SummarizeOptions {
   maxTokens?: number;
 }
 
-/** Gateway errors can echo the caller's model string, so keep their text out of the logged message. */
-function withCallerOnlyReason(error: unknown): unknown {
-  if (!(error instanceof AssemblyAIError)) return error;
-  const prefix = `HTTP ${error.status}: `;
-  if (!error.message.startsWith(prefix)) return error;
-  const reason = error.message.slice(prefix.length);
-  if (reason === "API error") return error;
-  return new AssemblyAIError(
-    `${prefix}API error`,
-    error.status,
-    error.transcriptId,
-    [reason, error.detail].filter(Boolean).join("; "),
-    error.retryAfterSeconds
-  );
-}
-
 export async function summarizeViaLlmGateway(
   apiKey: string,
   options: SummarizeOptions
@@ -73,9 +57,7 @@ export async function summarizeViaLlmGateway(
     1,
     DEFAULT_LLM_GATEWAY_BASE_URL,
     LLM_GATEWAY_TIMEOUT_MS
-  ).catch((error: unknown) => {
-    throw withCallerOnlyReason(error);
-  });
+  );
   if (!data || typeof data !== "object" || !Array.isArray(data.choices)) {
     throw new AssemblyAIError(
       "LLM Gateway accepted the request, but returned an invalid response. " +
