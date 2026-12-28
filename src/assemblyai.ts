@@ -145,8 +145,8 @@ export interface TranscriptRecord {
     text: string;
     sentiment: string;
     confidence?: number | null;
-    start: number;
-    end: number;
+    start: number | null;
+    end: number | null;
     speaker: string | null;
   }>;
   entities?: Array<{ text: string; entity_type: string; start: number; end: number }>;
