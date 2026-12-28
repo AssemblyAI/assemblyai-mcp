@@ -129,20 +129,20 @@ function parseTtsError(text: string, status: number, retryAfter?: number): TtsEr
   let code: string | undefined;
   try {
     const raw = JSON.parse(text);
-    const nested = raw?.error && typeof raw.error === "object" && !Array.isArray(raw.error);
-    const body = nested ? { ...raw, ...raw.error } : raw;
-    if (typeof body?.code === "string") code = body.code;
-    const delay = body?.retry_after_seconds;
-    if (Number.isFinite(delay) && delay >= 0) retryAfter = delay;
-    const summary = [body?.message, body?.error, body?.detail].find((v) => typeof v === "string" && v.trim())?.trim();
+    // A nested envelope fills in whatever the outer body does not usably give.
+    const bodies = [raw, raw?.error].filter((v) => v && typeof v === "object" && !Array.isArray(v));
+    const firstText = (...keys: string[]): string | undefined =>
+      keys.flatMap((key) => bodies.map((body) => body[key])).find((v) => typeof v === "string" && v.trim())?.trim();
+    code = firstText("code");
+    const delay = bodies.map((body) => body.retry_after_seconds).find((v) => Number.isFinite(v) && v >= 0);
+    if (delay !== undefined) retryAfter = delay;
+    const summary = firstText("message", "error", "detail");
     const details: string[] = [];
-    if (Array.isArray(body?.errors)) {
-      for (const item of body.errors.slice(0, 10)) {
-        const detail = [item?.param, item?.message].filter((v) => typeof v === "string" && v.trim()).join(": ");
-        if (detail) details.push(detail);
-      }
+    for (const item of bodies.map((body) => body.errors).find((v) => Array.isArray(v) && v.length > 0)?.slice(0, 10) ?? []) {
+      const detail = [item?.param, item?.message].filter((v) => typeof v === "string" && v.trim()).join(": ");
+      if (detail) details.push(detail);
     }
-    const param = typeof body?.param === "string" ? body.param.trim() : "";
+    const param = firstText("param") ?? "";
     const described = [summary, ...details].filter(Boolean).join("; ");
     if (described) message = param && !described.includes(param) ? `${param}: ${described}` : described;
   } catch {
@@ -348,7 +348,9 @@ export async function createTtsToken(
 async function tokenError(response: Response): Promise<{ message: string; invalidKey: boolean }> {
   const { text, readFailed } = await safeErrorText(response);
   const summary = readFailed ? "failed to read error response" : tokenErrorSummary(text);
-  return { message: `HTTP ${response.status}: ${summary.slice(0, 500)}`, invalidKey: /invalid api key/i.test(text) };
+  // The raw body covers fields the summary skips; the parsed summary covers escaped text.
+  const invalidKey = [text, summary].some((v) => /invalid api key/i.test(v));
+  return { message: `HTTP ${response.status}: ${summary.slice(0, 500)}`, invalidKey };
 }
 
 function tokenErrorSummary(text: string): string {

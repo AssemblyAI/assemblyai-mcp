@@ -1066,6 +1066,8 @@ async function run() {
     );
     const both = await inlineError(400, { error: "bad_request", message: "Useful detail" });
     assert("22. message wins over a bare error label", both.includes("HTTP 400: Useful detail"), both);
+    const label = await inlineError(400, { message: "Useful detail", error: { error: "bad_request" } });
+    assert("22. an outer message wins over a nested error label", label.includes("HTTP 400: Useful detail"), label);
     const outerCode = await inlineError(422, { code: "voice_not_paired", error: { message: "Still preparing" } });
     assert("22. a code outside the nested error keeps its hint", outerCode.includes("Still preparing") && outerCode.includes("not ready"), outerCode);
 
@@ -1073,8 +1075,9 @@ async function run() {
       { message: "Invalid API key", error: { message: "Not found" } },
       { error: { error: "not_found", message: "Invalid API key" } },
       { error: "Not Found", message: "Invalid API key" },
+      '{"error":"Invalid\\u0020API key"}',
     ]) {
-      resetMock([json(404, body)]);
+      resetMock([typeof body === "string" ? new Response(body, { status: 404 }) : json(404, body)]);
       const rejected = textOf(await speak(client, { text: "Hi." }));
       assert("22. a token 404 naming an invalid API key in any field is a rejected key", rejected.includes("rejected the API key"), rejected);
     }
@@ -1090,6 +1093,14 @@ async function run() {
       const seconds = Number(/Wait (\d+) seconds/.exec(limited)?.[1] ?? 0);
       assert("22. a 429 with an unfamiliar code keeps the wait guidance", seconds >= 30 && seconds <= 38, limited);
     }
+
+    const nullDelay = await inlineError(429, {
+      retry_after_seconds: 65,
+      error: { code: "rate_limit_exceeded", message: "Slow down", retry_after_seconds: null },
+    });
+    assert("22. a null nested delay keeps the outer one", nullDelay.includes("Wait 65 seconds"), nullDelay);
+    const nullCode = await inlineError(503, { code: "at_capacity", message: "Busy", error: { code: null, message: null } });
+    assert("22. null nested fields keep the outer code and message", nullCode.includes("HTTP 503: Busy Wait 5 seconds"), nullCode);
 
     const paramOnly = await inlineError(422, { param: "voice_id", errors: [{ message: "must be lowercase" }] });
     assert("22. param is named when errors[] entries omit it", paramOnly.includes("voice_id: must be lowercase"), paramOnly);
