@@ -89,7 +89,7 @@ export async function understandTranscript(
   options: UnderstandOptions
 ): Promise<UnderstandingResponse> {
   // retries=1: POST /v1/understanding is billable and non-idempotent; a retry on 5xx could double-charge.
-  return requestWithRetry<UnderstandingResponse>(
+  const data = await requestWithRetry<UnderstandingResponse>(
     apiKey,
     "POST",
     "/v1/understanding",
@@ -98,4 +98,12 @@ export async function understandTranscript(
     DEFAULT_LLM_GATEWAY_BASE_URL,
     LLM_GATEWAY_TIMEOUT_MS
   );
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new AssemblyAIError(
+      "LLM Gateway accepted the request, but returned an invalid response. " +
+        "The request may still have gone through, so repeating it could run it twice.",
+      502
+    );
+  }
+  return data;
 }
