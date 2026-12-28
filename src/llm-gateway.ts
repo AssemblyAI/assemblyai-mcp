@@ -5,20 +5,10 @@ import type { SpeechUnderstandingResponse } from "./transcript-sections";
 const DEFAULT_LLM_GATEWAY_BASE_URL =
   process.env.ASSEMBLYAI_LLM_GATEWAY_BASE_URL ?? "https://llm-gateway.assemblyai.com";
 
-export const LLM_GATEWAY_MODEL = "claude-sonnet-4-6";
-
-/** Tool inputs are additive only: a model can be added here later, but not removed. */
-export const SUMMARY_MODELS = [
-  LLM_GATEWAY_MODEL,
-  "claude-sonnet-5-5",
-  "claude-haiku-5-5",
-  "gemini-3.8-flash",
-  "gpt-5.6-luna",
-  "qwen3.5-4b-32k-fast",
-] as const;
+export const LLM_GATEWAY_MODEL = "qwen3.5-4b-32k-fast";
 
 export const DEFAULT_SUMMARY_TOKENS = 1000;
-/** Fits the output limit of every model above. */
+/** Fits the default model's 8,192-token output limit. */
 export const MAX_SUMMARY_TOKENS = 8000;
 
 /**
@@ -35,7 +25,7 @@ interface ChatCompletionResponse {
 interface SummarizeOptions {
   transcript_id: string;
   prompt: string;
-  model?: (typeof SUMMARY_MODELS)[number];
+  model?: string;
   maxTokens?: number;
 }
 

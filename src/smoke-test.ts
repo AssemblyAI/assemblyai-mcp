@@ -676,10 +676,14 @@ async function run() {
   }
 
   for (const [options, model, maxTokens] of [
-    [{}, "claude-sonnet-4-6", 1000],
+    [{}, "qwen3.5-4b-32k-fast", 1000],
+    [{ model: "" }, "qwen3.5-4b-32k-fast", 1000],
+    [{ model: "  " }, "qwen3.5-4b-32k-fast", 1000],
+    [{ model: " claude-haiku-5-5 " }, "claude-haiku-5-5", 1000],
+    [{ model: "a-model-added-later" }, "a-model-added-later", 1000],
     [{ model: "gemini-3.8-flash" }, "gemini-3.8-flash", 1000],
-    [{ max_tokens: 8000 }, "claude-sonnet-4-6", 8000],
-    [{ model: "qwen3.5-4b-32k-fast", max_tokens: 1 }, "qwen3.5-4b-32k-fast", 1],
+    [{ max_tokens: 8000 }, "qwen3.5-4b-32k-fast", 8000],
+    [{ model: "claude-sonnet-4-6", max_tokens: 1 }, "claude-sonnet-4-6", 1],
   ] as const) {
     await withClientServer(async (client) => {
       resetMock([jsonResponse(200, { choices: [{ message: { content: "ok" } }] })]);
@@ -693,7 +697,7 @@ async function run() {
     });
   }
 
-  for (const options of [{ model: "not-a-model" }, { max_tokens: 0 }, { max_tokens: 1.5 }, { max_tokens: 8001 }]) {
+  for (const options of [{ max_tokens: 0 }, { max_tokens: 1.5 }, { max_tokens: 8001 }]) {
     await withClientServer(async (client) => {
       resetMock([]);
       let rejected = false;

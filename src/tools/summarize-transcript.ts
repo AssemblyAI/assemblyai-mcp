@@ -6,7 +6,6 @@ import {
   DEFAULT_SUMMARY_TOKENS,
   LLM_GATEWAY_MODEL,
   MAX_SUMMARY_TOKENS,
-  SUMMARY_MODELS,
 } from "../llm-gateway";
 import { log, keyHash } from "../log";
 import { withProgress } from "../progress";
@@ -23,6 +22,7 @@ const STYLE_PROMPTS = {
     "List the action items mentioned in the transcript as bullet points. If there are none, say so.",
 };
 
+const LLM_GATEWAY_MODELS_URL = "https://llm-gateway.assemblyai.com/v1/models";
 const LLM_GATEWAY_RATE_LIMITS_URL = "https://www.assemblyai.com/docs/llm-gateway/rate-limits";
 
 function llmGatewayRateLimitMessage(retryAfterSeconds: number | undefined): string {
@@ -66,12 +66,13 @@ export function registerSummarizeTranscript(server: McpServer): void {
           .optional()
           .describe("Instruction used when style='custom' (or to override the canned style prompt)."),
         model: z
-          .enum(SUMMARY_MODELS)
+          .string()
           .optional()
           .describe(
-            `LLM Gateway model that writes the summary (default ${LLM_GATEWAY_MODEL}). Price varies by model. ` +
-              "Omit unless the user asks for a model or their account has no access to the default. " +
-              "qwen3.5-4b-32k-fast has a 32k-token context, too small for long transcripts."
+            `Id of any LLM Gateway model (default ${LLM_GATEWAY_MODEL}); ids are listed at ${LLM_GATEWAY_MODELS_URL}. ` +
+              "Price varies by model. The default has a 32k-token context: for recordings over about 90 minutes, " +
+              "pass a model with a larger one, such as claude-haiku-5-5. Otherwise omit unless the user asks for a model " +
+              "or their account has no access to the default."
           ),
         max_tokens: z
           .number()
@@ -93,6 +94,8 @@ export function registerSummarizeTranscript(server: McpServer): void {
       // blank custom_prompt would reach the gateway as a prompt with no instruction.
       const customPrompt = args.custom_prompt?.trim() ? args.custom_prompt : undefined;
 
+      const model = args.model?.trim() || LLM_GATEWAY_MODEL;
+
       if (args.style === "custom" && !customPrompt) {
         throw new Error(
           "style='custom' requires a custom_prompt. Either provide custom_prompt or choose a built-in style (bullets, paragraph, headline, action_items)."
@@ -106,7 +109,7 @@ export function registerSummarizeTranscript(server: McpServer): void {
           summarizeViaLlmGateway(apiKey, {
             transcript_id: args.transcript_id,
             prompt,
-            model: args.model,
+            model,
             maxTokens: args.max_tokens,
           })
         );
@@ -124,7 +127,7 @@ export function registerSummarizeTranscript(server: McpServer): void {
             transcript_id: args.transcript_id,
             summary,
             style: customPrompt ? "custom" : args.style,
-            model: args.model ?? LLM_GATEWAY_MODEL,
+            model,
           },
         };
       } catch (err) {
