@@ -996,6 +996,139 @@ async function run() {
     }
   });
 
+  await withClient(async (client) => {
+    resetMock([
+      json(422, {
+        code: "invalid_parameter",
+        message: "Invalid parameter",
+        param: "voice_id",
+        errors: [{ param: "voice_id", message: "must be lowercase slug or UUID" }],
+      }),
+    ]);
+    const paramErr = await speak(client, { text: "Hi.", delivery: "inline" });
+    assert(
+      "22. 422 errors[] details are surfaced instead of generic Invalid parameter",
+      paramErr.isError === true && textOf(paramErr).includes("voice_id: must be lowercase slug or UUID"),
+      textOf(paramErr)
+    );
+
+    const futureDate = new Date(Date.now() + 42_000).toUTCString();
+    resetMock([
+      new Response(JSON.stringify({ code: "rate_limited", message: "Too many requests", retry_after_seconds: null }), {
+        status: 429,
+        headers: { "Content-Type": "application/json", "Retry-After": futureDate },
+      }),
+    ]);
+    const dateLimited = await speak(client, { text: "Hi.", delivery: "inline" });
+    const match = /Wait (\d+) seconds/.exec(textOf(dateLimited));
+    const waited = Number(match?.[1] ?? 0);
+    assert(
+      "22. HTTP-date Retry-After parses wait seconds instead of falling back to 5",
+      dateLimited.isError === true && waited >= 35 && waited <= 45,
+      textOf(dateLimited)
+    );
+
+    resetMock([
+      json(422, {
+        code: "voice_not_paired",
+        message: "Voice is still preparing for this model.",
+      }),
+    ]);
+    const unpaired = await speak(client, { text: "Hi.", delivery: "inline", voice_id: "my-clone" });
+    assert(
+      "22. voice_not_paired includes actionable cloned-voice guidance",
+      unpaired.isError === true && textOf(unpaired).includes("not ready"),
+      textOf(unpaired)
+    );
+
+    resetMock([json(400, { error: { message: "Nested OpenAI-style token error" } })]);
+    const nestedTokenErr = await speak(client, { text: "Hi." });
+    assert(
+      "22. createTtsToken surfaces nested error.message instead of raw JSON",
+      nestedTokenErr.isError === true &&
+        textOf(nestedTokenErr).includes("HTTP 400: Nested OpenAI-style token error") &&
+        !textOf(nestedTokenErr).includes('{"error"'),
+      textOf(nestedTokenErr)
+    );
+  });
+
+  await withClient(async (client) => {
+    const inlineError = async (status: number, body: unknown): Promise<string> => {
+      resetMock([json(status, body)]);
+      return textOf(await speak(client, { text: "Hi.", delivery: "inline" }));
+    };
+    const flat = await inlineError(422, { code: "invalid_parameter", message: "Invalid parameter", param: "voice_id" });
+    const nested = await inlineError(422, { error: { code: "invalid_parameter", message: "Invalid parameter", param: "voice_id" } });
+    assert(
+      "22. #196 param is named without errors[], flat or nested",
+      [flat, nested].every((text) => text.includes("voice_id: Invalid parameter")),
+      `${flat} | ${nested}`
+    );
+    const both = await inlineError(400, { error: "bad_request", message: "Useful detail" });
+    assert("22. message wins over a bare error label", both.includes("HTTP 400: Useful detail"), both);
+    const label = await inlineError(400, { message: "Useful detail", error: { error: "bad_request" } });
+    assert("22. an outer message wins over a nested error label", label.includes("HTTP 400: Useful detail"), label);
+    const outerCode = await inlineError(422, { code: "voice_not_paired", error: { message: "Still preparing" } });
+    assert("22. a code outside the nested error keeps its hint", outerCode.includes("Still preparing") && outerCode.includes("not ready"), outerCode);
+
+    for (const body of [
+      { message: "Invalid API key", error: { message: "Not found" } },
+      { error: { error: "not_found", message: "Invalid API key" } },
+      { error: "Not Found", message: "Invalid API key" },
+      '{"error":"Invalid\\u0020API key"}',
+    ]) {
+      resetMock([typeof body === "string" ? new Response(body, { status: 404 }) : json(404, body)]);
+      const rejected = textOf(await speak(client, { text: "Hi." }));
+      assert("22. a token 404 naming an invalid API key in any field is a rejected key", rejected.includes("rejected the API key"), rejected);
+    }
+
+    for (const retryAfter of ["37", new Date(Date.now() + 37_000).toUTCString()]) {
+      resetMock([
+        new Response(JSON.stringify({ error: { code: "rate_limit_exceeded", message: "Slow down" } }), {
+          status: 429,
+          headers: { "Content-Type": "application/json", "Retry-After": retryAfter },
+        }),
+      ]);
+      const limited = textOf(await speak(client, { text: "Hi.", delivery: "inline" }));
+      const seconds = Number(/Wait (\d+) seconds/.exec(limited)?.[1] ?? 0);
+      assert("22. a 429 with an unfamiliar code keeps the wait guidance", seconds >= 30 && seconds <= 38, limited);
+    }
+
+    const nullDelay = await inlineError(429, {
+      retry_after_seconds: 65,
+      error: { code: "rate_limit_exceeded", message: "Slow down", retry_after_seconds: null },
+    });
+    assert("22. a null nested delay keeps the outer one", nullDelay.includes("Wait 65 seconds"), nullDelay);
+    const nullCode = await inlineError(503, { code: "at_capacity", message: "Busy", error: { code: null, message: null } });
+    assert("22. null nested fields keep the outer code and message", nullCode.includes("HTTP 503: Busy Wait 5 seconds"), nullCode);
+
+    const paramOnly = await inlineError(422, { param: "voice_id", errors: [{ message: "must be lowercase" }] });
+    assert("22. param is named when errors[] entries omit it", paramOnly.includes("voice_id: must be lowercase"), paramOnly);
+
+    const logs: string[] = [];
+    const savedLog = console.log;
+    console.log = (...args) => { logs.push(args.map(String).join(" ")); };
+    try {
+      for (const code of ["private speech canary", "canary123."]) await inlineError(400, { error: { code, message: "oops" } });
+      const errors = [{ param: "Authorization", message: "key-canary" }];
+      for (const body of [
+        { message: "Bad request", errors },
+        { message: "Bad request", error: { code: "invalid", errors } },
+        { error: { code: "invalid", errors } },
+      ]) {
+        resetMock([json(400, body)]);
+        await speak(client, { text: "Hi." });
+      }
+    } finally {
+      console.log = savedLog;
+    }
+    assert(
+      "22. free-text codes and token errors[] stay out of the logs",
+      logs.filter((line) => line.includes("create_speech_error")).length === 5 && !/canary/.test(logs.join("")),
+      logs.join("\n")
+    );
+  });
+
   // Issue #189: the homepage lists create_speech exactly when tools/list offers it.
   // next/headers needs a request scope, so the page renders in a child process with it mocked.
   const homepageTools = (ttsEnabled: string | undefined): string[] => {

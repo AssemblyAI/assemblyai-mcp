@@ -1,4 +1,4 @@
-import { AssemblyAIError, readErrorText } from "./assemblyai";
+import { AssemblyAIError, parseRetryAfter, readErrorText } from "./assemblyai";
 
 import { runWithBatchKeyProbe } from "./assemblyai";
 
@@ -120,25 +120,46 @@ async function safeErrorText(response: Response): Promise<{ text: string; readFa
   }
 }
 
+/** Codes safe to log. Any other value came from the response and could echo the speech or the key. */
+export const LOGGABLE_TTS_CODES: ReadonlySet<string> = new Set([
+  "at_capacity", "biometric_terms_not_accepted", "delivery_uncertain", "insufficient_funds", "invalid_parameter",
+  "rate_limited", "unauthorized", "voice_blocked", "voice_expired", "voice_not_found", "voice_not_paired",
+]);
+
+function parseTtsError(text: string, status: number, retryAfter?: number): TtsError {
+  let message = text;
+  let code: string | undefined;
+  try {
+    const raw = JSON.parse(text);
+    // A nested envelope fills in whatever the outer body does not usably give.
+    const bodies = [raw, raw?.error].filter((v) => v && typeof v === "object" && !Array.isArray(v));
+    const firstText = (...keys: string[]): string | undefined =>
+      keys.flatMap((key) => bodies.map((body) => body[key])).find((v) => typeof v === "string" && v.trim())?.trim();
+    code = firstText("code");
+    const delay = bodies.map((body) => body.retry_after_seconds).find((v) => Number.isFinite(v) && v >= 0);
+    if (delay !== undefined) retryAfter = delay;
+    const summary = firstText("message", "error", "detail");
+    const details: string[] = [];
+    for (const item of bodies.map((body) => body.errors).find((v) => Array.isArray(v) && v.length > 0)?.slice(0, 10) ?? []) {
+      const detail = [item?.param, item?.message].filter((v) => typeof v === "string" && v.trim()).join(": ");
+      if (detail) details.push(detail);
+    }
+    const param = firstText("param") ?? "";
+    const described = [summary, ...details].filter(Boolean).join("; ");
+    if (described) message = param && !described.includes(param) ? `${param}: ${described}` : described;
+  } catch {
+    // Plain-text proxy errors use the same output limit.
+  }
+  return new TtsError(`HTTP ${status}: ${message.slice(0, 500)}`, status, code, retryAfter);
+}
+
 async function ttsError(response: Response): Promise<TtsError> {
-  const retryAfter = numberHeader(response, "retry-after");
+  const retryAfter = parseRetryAfter(response.headers.get("retry-after"));
   const { text, readFailed } = await safeErrorText(response);
   if (readFailed) {
     return new TtsError(`HTTP ${response.status}: failed to read error response`, response.status, undefined, retryAfter);
   }
-  let code: string | undefined;
-  let message = text.slice(0, 500);
-  let effectiveRetryAfter = retryAfter;
-  try {
-    const body = JSON.parse(text);
-    if (body && typeof body === "object") {
-      if (typeof body.code === "string") code = body.code;
-      if (typeof body.message === "string") message = body.message;
-      if (typeof body.retry_after_seconds === "number") effectiveRetryAfter = body.retry_after_seconds;
-    }
-  } catch {
-  }
-  return new TtsError(`HTTP ${response.status}: ${message}`, response.status, code, effectiveRetryAfter);
+  return parseTtsError(text, response.status, retryAfter);
 }
 
 /** The speech was already synthesized, so it was billed. */
@@ -303,14 +324,14 @@ async function mintToken(
       // The token service can encode invalid keys as a 404. Wait for its error body.
       if (response.status !== 404) onStatus?.(response.status);
       if (response.status >= 500) {
-        lastError = new AssemblyAIError(await errorMessage(response), response.status);
+        lastError = new AssemblyAIError((await tokenError(response)).message, response.status);
         if (signal.aborted) throw lastError;
         continue;
       }
       if (!response.ok) {
-        const message = await errorMessage(response);
+        const { message, invalidKey } = await tokenError(response);
         // The token host answers a bad key with 404 "Invalid API key"; report it as the 401 it is.
-        const status = response.status === 404 && /invalid api key/i.test(message) ? 401 : response.status;
+        const status = response.status === 404 && invalidKey ? 401 : response.status;
         throw new AssemblyAIError(message, status);
       }
       let body: unknown;
@@ -344,19 +365,29 @@ async function mintToken(
   throw new AssemblyAIError(`The token service could not be reached: ${String(lastError)}`, 502);
 }
 
-async function errorMessage(response: Response): Promise<string> {
+/** Token errors are logged, so report only the summary, never `errors[]` details that could echo the key. */
+async function tokenError(response: Response): Promise<{ message: string; invalidKey: boolean }> {
   const { text, readFailed } = await safeErrorText(response);
-  if (readFailed) return `HTTP ${response.status}: failed to read error response`;
+  const summary = readFailed ? "failed to read error response" : tokenErrorSummary(text);
+  // The raw body covers fields the summary skips; the parsed summary covers escaped text.
+  const invalidKey = [text, summary].some((v) => /invalid api key/i.test(v));
+  return { message: `HTTP ${response.status}: ${summary.slice(0, 500)}`, invalidKey };
+}
+
+function tokenErrorSummary(text: string): string {
   try {
-    const body = JSON.parse(text);
-    for (const key of ["error", "message", "detail"] as const) {
-      if (body && typeof body === "object" && typeof body[key] === "string" && body[key].trim().length > 0) {
-        return `HTTP ${response.status}: ${body[key].trim().slice(0, 500)}`;
+    const raw = JSON.parse(text);
+    for (const body of [raw, raw?.error]) {
+      for (const key of ["error", "message", "detail"] as const) {
+        if (body && typeof body === "object" && typeof body[key] === "string" && body[key].trim().length > 0) {
+          return body[key].trim();
+        }
       }
     }
+    if (raw?.error && typeof raw.error === "object") return "no error message was given";
   } catch {
   }
-  return `HTTP ${response.status}: ${text.slice(0, 500)}`;
+  return text;
 }
 
 function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {

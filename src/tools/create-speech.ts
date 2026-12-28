@@ -24,6 +24,7 @@ import {
   speechRequestBody,
   TOKEN_DEADLINE_MS,
   ttsBaseUrl,
+  LOGGABLE_TTS_CODES,
   TtsError,
 } from "../tts";
 
@@ -100,8 +101,14 @@ function countChars(text: string): number {
   return n;
 }
 
+function loggableCode(code: string | undefined): string | null {
+  if (code === undefined) return null;
+  return LOGGABLE_TTS_CODES.has(code) ? code : "unrecognized";
+}
+
 function hintFor(err: TtsError): string {
-  switch (err.code ?? (err.status === 429 ? "rate_limited" : undefined)) {
+  const wait = ` Wait ${err.retryAfterSeconds ?? 5} seconds, then call again once.`;
+  switch (err.code) {
     case "delivery_uncertain":
       return "";
     case "voice_not_found":
@@ -112,10 +119,13 @@ function hintFor(err: TtsError): string {
     case "voice_expired":
     case "voice_blocked":
       return " This is about the user's cloned voice and needs the user, in the AssemblyAI dashboard. Do not retry; offer a library voice instead.";
+    case "voice_not_paired":
+      return " That cloned voice is not ready to speak with this model yet. Wait a moment or leave voice_id out for a library voice.";
     case "rate_limited":
     case "at_capacity":
-      return ` Wait ${err.retryAfterSeconds ?? 5} seconds, then call again once.`;
+      return wait;
     default:
+      if (err.status === 429) return wait;
       return err.status >= 500 ? " This is temporary. Call again once; if it fails again, tell the user." : "";
   }
 }
@@ -414,7 +424,7 @@ export function registerCreateSpeech(server: McpServer): void {
         // Only the speech API sees the text, so log its errors' status and code, never their message.
         const logFailure = (event: string) =>
           err instanceof TtsError
-            ? log({ ...payload, event, level: "error", http_status: err.status, code: err.code ?? null })
+            ? log({ ...payload, event, level: "error", http_status: err.status, code: loggableCode(err.code) })
             : logError({ ...payload, event, http_status: err.status }, err);
         if (err.status === 401) {
           logFailure("assemblyai_rejected_key");
