@@ -675,6 +675,54 @@ async function run() {
     });
   }
 
+  for (const [options, model, maxTokens] of [
+    [{}, "claude-sonnet-4-6", 1000],
+    [{ model: "gemini-3.8-flash" }, "gemini-3.8-flash", 1000],
+    [{ max_tokens: 8000 }, "claude-sonnet-4-6", 8000],
+    [{ model: "qwen3.5-4b-32k-fast", max_tokens: 1 }, "qwen3.5-4b-32k-fast", 1],
+  ] as const) {
+    await withClientServer(async (client) => {
+      resetMock([jsonResponse(200, { choices: [{ message: { content: "ok" } }] })]);
+      const result = await callTool(client, "summarize_transcript", { transcript_id: "txn-ai", ...options }, "k");
+      const body = JSON.parse(calls[0]?.body ?? "{}");
+      assert(
+        `#68 summarize_transcript with ${JSON.stringify(options)} sends ${model} and ${maxTokens} tokens`,
+        !result.isError && body.model === model && body.max_tokens === maxTokens && result.structuredContent?.model === model,
+        `body=${calls[0]?.body} structured=${JSON.stringify(result.structuredContent)}`
+      );
+    });
+  }
+
+  for (const options of [{ model: "not-a-model" }, { max_tokens: 0 }, { max_tokens: 1.5 }, { max_tokens: 8001 }]) {
+    await withClientServer(async (client) => {
+      resetMock([]);
+      let rejected = false;
+      try {
+        const result = await callTool(client, "summarize_transcript", { transcript_id: "txn-ai", ...options }, "k");
+        rejected = result.isError === true;
+      } catch {
+        rejected = true;
+      }
+      assert(
+        `#68 summarize_transcript refuses ${JSON.stringify(options)} before calling the gateway`,
+        rejected && calls.length === 0,
+        `rejected=${rejected} calls=${calls.length}`
+      );
+    });
+  }
+
+  await withClientServer(async (client) => {
+    const reason = "Your account does not have access to this LLM Gateway model";
+    resetMock([jsonResponse(400, { code: 400, message: "invalid request body", metadata: { errors: [reason] } })]);
+    const result = await callTool(client, "summarize_transcript", { transcript_id: "txn-ai", model: "gpt-5.6-luna" }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "#68 a model the account cannot use returns the gateway's reason without a retry",
+      result.isError === true && text.includes(reason) && calls.length === 1,
+      `calls=${calls.length} text=${text}`
+    );
+  });
+
   // 15. summarize_transcript with style=custom but no custom_prompt → error, no gateway call
   await withClientServer(async (client) => {
     resetMock([]);

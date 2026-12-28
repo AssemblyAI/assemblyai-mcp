@@ -1,7 +1,13 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
-import { summarizeViaLlmGateway, LLM_GATEWAY_MODEL } from "../llm-gateway";
+import {
+  summarizeViaLlmGateway,
+  DEFAULT_SUMMARY_TOKENS,
+  LLM_GATEWAY_MODEL,
+  MAX_SUMMARY_TOKENS,
+  SUMMARY_MODELS,
+} from "../llm-gateway";
 import { log, keyHash } from "../log";
 import { withProgress } from "../progress";
 import { handleToolError, requireApiKey } from "../tool-errors";
@@ -59,6 +65,24 @@ export function registerSummarizeTranscript(server: McpServer): void {
           .string()
           .optional()
           .describe("Instruction used when style='custom' (or to override the canned style prompt)."),
+        model: z
+          .enum(SUMMARY_MODELS)
+          .optional()
+          .describe(
+            `LLM Gateway model that writes the summary (default ${LLM_GATEWAY_MODEL}). Price varies by model. ` +
+              "Omit unless the user asks for a model or their account has no access to the default. " +
+              "qwen3.5-4b-32k-fast has a 32k-token context, too small for long transcripts."
+          ),
+        max_tokens: z
+          .number()
+          .int()
+          .min(1)
+          .max(MAX_SUMMARY_TOKENS)
+          .optional()
+          .describe(
+            `Output token limit (default ${DEFAULT_SUMMARY_TOKENS}, max ${MAX_SUMMARY_TOKENS}). ` +
+              "Raise it when a summary comes back truncated; a model's reasoning tokens count toward it."
+          ),
       },
     },
     async (args, extra) => {
@@ -82,6 +106,8 @@ export function registerSummarizeTranscript(server: McpServer): void {
           summarizeViaLlmGateway(apiKey, {
             transcript_id: args.transcript_id,
             prompt,
+            model: args.model,
+            maxTokens: args.max_tokens,
           })
         );
         log({
@@ -98,7 +124,7 @@ export function registerSummarizeTranscript(server: McpServer): void {
             transcript_id: args.transcript_id,
             summary,
             style: customPrompt ? "custom" : args.style,
-            model: LLM_GATEWAY_MODEL,
+            model: args.model ?? LLM_GATEWAY_MODEL,
           },
         };
       } catch (err) {
