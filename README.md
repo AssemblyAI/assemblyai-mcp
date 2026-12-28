@@ -78,6 +78,10 @@ https://assembly.ai/wildfires.mp3"*.
 up front, request Speech Understanding features inline at submit time
 instead of post-hoc.
 
+The server also sends this flow to the client as MCP `instructions`
+(`src/instructions.ts`), so clients that load tools on demand know when to look
+for them. When a tool is added, mention it there.
+
 ### `submit_transcript` parameter surface
 
 Accepts the full public async transcription param surface with API-native
@@ -120,6 +124,13 @@ highlights, unredacted text, the redacted-audio URL, and processing
 warnings when requested/present. Raw fields are mirrored in
 `structuredContent`.
 
+When reported by the API, `webhook_status_code` (the receiver's HTTP status)
+and `webhook_auth` (whether an authentication header was used) appear in a
+labeled webhook-delivery section and in `structuredContent`. The section is left
+out when the API reports that no webhook URL was set. These diagnostics
+do not change the transcription status or establish the outcome of every
+delivery retry. Webhook authentication header values are not included.
+
 ## Auth
 
 Every request carries a Bearer token, which is one of two things.
@@ -140,6 +151,12 @@ uses API keys instead. Keys are cached per access token for at most five
 minutes, so a connection revoked from the dashboard stops working within
 minutes. A refused token answers 401 (403 for a missing scope) and sends the
 client back to sign-in; an outage answers 503, which doesn't.
+
+For a self-hosted domain, set `PUBLIC_HOSTS` to the public hostname without
+a scheme or port. For example, `PUBLIC_HOSTS=mcp.example.org` lets the
+protected-resource metadata advertise `https://mcp.example.org/mcp`.
+If the hostname is outside the allowlist, the metadata falls back to
+`https://mcp.assemblyai.com/mcp`. Self-hosted clients still need API keys.
 
 **An AssemblyAI API key (pass-through).** MCP clients send the API key as
 `Authorization: Bearer <key>` (most client configs prepend `Bearer `
@@ -162,6 +179,7 @@ keys only work against its own API.
 | `ASSEMBLYAI_BASE_URL` | `https://api.assemblyai.com` | The AssemblyAI API |
 | `ASSEMBLYAI_LLM_GATEWAY_BASE_URL` | `https://llm-gateway.assemblyai.com` | The LLM Gateway |
 | `UPLOAD_TOKEN_SECRET` | unset | 32+ random characters. Encrypts the API key inside upload links; without it, `create_upload_url` is not offered. Rotating it invalidates open links. |
+| `PUBLIC_HOSTS` | unset | Comma-separated hostnames (no scheme) this deployment may put in the links it hands out, for a self-hosted domain. `mcp.assemblyai.com`, local hosts and the deployment's own Vercel hostnames are always allowed. A request for any other host gets `https://mcp.assemblyai.com` in its links. |
 | `TTS_ENABLED` | unset | `1` offers the `create_speech` tool (text to speech). Any other value, or unset: the tool is not listed. |
 | `ASSEMBLYAI_TTS_BASE_URL` | `https://tts.us.assemblyai.com` | The Streaming TTS API (`https://tts.eu.assemblyai.com` for the EU data zone) |
 | `ASSEMBLYAI_TOKEN_BASE_URL` | `https://token.us.assemblyai.com` | Where `create_speech` mints its short-lived TTS tokens |
@@ -233,7 +251,7 @@ curl -i -X POST http://localhost:3000/mcp \
   -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}'
 
-# With your AssemblyAI key as the Bearer token — expect 200 + Mcp-Session-Id
+# With your AssemblyAI key as the Bearer token — expect 200 and an SSE initialize result (stateless, no session ID)
 curl -i -X POST http://localhost:3000/mcp \
   -H "Authorization: Bearer $ASSEMBLYAI_API_KEY" \
   -H "Accept: application/json, text/event-stream" \
@@ -280,44 +298,41 @@ redirect, so this test can't sign in as one. It also requires the redirect
 to carry an `iss` naming the advertised authorization server (RFC 9207), as
 stricter clients do.
 
-## Project layout
+## Feature map
 
-```
-assemblyai-mcp/
-├── app/
-│   ├── mcp/[[...path]]/route.ts             # mcp-handler entry, wrapped with withOAuthExchange + withMcpAuth
-│   └── .well-known/oauth-protected-resource/route.ts
-├── src/
-│   ├── server.ts                            # registerTools factory
-│   ├── oauth.ts                             # Sign in with AssemblyAI: access token → API key exchange
-│   ├── log.ts                               # JSON logging helpers + key hashing
-│   ├── tool-errors.ts                       # shared 401/404/429 error mapper
-│   ├── assemblyai.ts                        # fetch wrapper (submit, get, delete, retry)
-│   ├── llm-gateway.ts                       # LLM Gateway client (summarize, understand)
-│   ├── transcript-sections.ts               # section renderers for tool text output
-│   ├── speech-understanding-schema.ts       # shared speech_understanding zod schema
-│   ├── tools/
-│   │   ├── submit-transcript.ts
-│   │   ├── get-transcript.ts
-│   │   ├── summarize-transcript.ts
-│   │   ├── understand-transcript.ts
-│   │   └── delete-transcript.ts
-│   ├── smoke-test.ts                        # InMemoryTransport, mocked fetch
-│   ├── oauth-test.ts                        # token exchange, stubbed (npm test)
-│   ├── oauth-preview-test.ts                # sign-in against a deployment (npm run test:oauth)
-│   └── live-test.ts                         # real API, Streamable HTTP client
-├── package.json
-├── tsconfig.json
-├── next.config.js
-├── vercel.json
-└── README.md
-```
+One row per feature. A PR names the rows it changes (see `.github/pull_request_template.md`). Update this table in the same PR when a row's files, tests or flag change.
+
+| Feature | Entry point | Code | Tests | Flag |
+|---|---|---|---|---|
+| Submit a transcript | `submit_transcript` | `src/tools/submit-transcript.ts`, `src/assemblyai.ts` | `smoke-test.ts` | |
+| Read a transcript | `get_transcript` | `src/tools/get-transcript.ts`, `src/assemblyai.ts`, `src/transcript-sections.ts` | `smoke-test.ts` | |
+| Summarize | `summarize_transcript` | `src/tools/summarize-transcript.ts`, `src/llm-gateway.ts`, `src/progress.ts` | `smoke-test.ts`, `progress-test.ts` | |
+| Speech Understanding | `understand_transcript` | `src/tools/understand-transcript.ts`, `src/llm-gateway.ts`, `src/speech-understanding-schema.ts`, `src/progress.ts` | `smoke-test.ts`, `progress-test.ts` | |
+| Delete a transcript | `delete_transcript` | `src/tools/delete-transcript.ts` | `smoke-test.ts` | |
+| Local file upload | `create_upload_url`, `POST /upload/<token>` | `src/tools/create-upload-url.ts`, `src/upload-token.ts`, `app/upload/[token]/route.ts`, `src/assemblyai.ts` | `smoke-test.ts`, `request-timeout-test.ts` | `UPLOAD_TOKEN_SECRET` |
+| Text to speech | `create_speech` | `src/tools/create-speech.ts`, `src/tts.ts` | `tts-test.ts` | `TTS_ENABLED=1` |
+| MCP endpoint | `/mcp` | `app/mcp/[[...path]]/route.ts`, `src/server.ts`, `src/instructions.ts`, `src/json-body.ts`, `src/deadline.ts` | `smoke-test.ts`, `mcp-route-test.ts`, `oauth-test.ts` (CORS and browser retry guidance) | |
+| Claude plugin bundle | `plugins/assemblyai/` | `.claude-plugin/plugin.json`, `.claude-plugin/icon.png`, `.mcp.json`, `skills/assemblyai-workflows/SKILL.md` within the plugin folder | `claude plugin validate --strict --profile directory plugins/assemblyai` | |
+| OpenAI domain verification | `GET /.well-known/openai-apps-challenge` | `public/.well-known/openai-apps-challenge` | Unauthenticated HTTP check: 200 and exact portal token | |
+| Square submission logo | `GET /assemblyai-logo-square.png` | `public/assemblyai-logo-square.png` | Unauthenticated HTTP check: 200, PNG, 2048 × 2048, exact source bytes | |
+| Upstream error body limits | AssemblyAI, OAuth and TTS response bodies | `src/assemblyai.ts`, `src/oauth.ts`, `src/tts.ts` | `error-cap-test.ts` | |
+| Auth: API key and OAuth sign-in | `Authorization` header, `/.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp` | `src/oauth.ts`, `src/origin.ts`, `src/tool-errors.ts`, `app/.well-known/oauth-protected-resource/route.ts`, `app/.well-known/oauth-protected-resource/mcp/route.ts` | `oauth-test.ts`, `npm run test:oauth` | |
+| Input safety | all transcript tools | `src/transcript-id.ts`, `src/origin.ts` | `smoke-test.ts` | `PUBLIC_HOSTS` |
+| Logging | all tools | `src/log.ts` | `smoke-test.ts` | |
+| Tool behavior annotations | `tools/list` | `src/tools/*.ts` | `smoke-test.ts` (explicit boolean hints and deletion classification) | |
+| API request deadline and retry | every AssemblyAI and LLM Gateway call | `src/assemblyai.ts`, `src/deadline.ts` | `request-timeout-test.ts`, `retry-test.ts`, `error-cap-test.ts` | |
+| Batch amplification guard | every tool call in one `/mcp` request | `src/assemblyai.ts`, `src/tts.ts`, `app/mcp/[[...path]]/route.ts` | `batch-key-test.ts` | |
+| End-to-end | real API | | `npm run test:live` | `ASSEMBLYAI_API_KEY` |
+
+Within a JSON-RPC batch, sibling calls share the first upstream status for their API key on the same service: the batch API, LLM Gateway, speech service and token service each keep their own. A known 401 is reused immediately. A pending probe delays siblings for at most 250 ms, and less when their request budget is nearly spent. If authentication takes longer, siblings proceed independently, so slow 401 responses can still produce multiple outbound calls. A token-service 404 needs a body check to distinguish an invalid key from other errors.
+
+Use `https://mcp.assemblyai.com/assemblyai-logo-square.png` for directory submission icon fields. This is the approved 2048 × 2048 square PNG, served without authentication.
 
 ## Logging
 
 JSON to stdout, same pattern as AssemblyAI's docs MCP server. Every tool
 emits one event with `event`, `tool`, `keyHash`, `latencyMs`, `status`.
-High-signal events worth alerting on: `bad_audio_url`,
+High-signal events worth alerting on: `bad_audio_url`, `bad_webhook_url`,
 `assemblyai_rejected_key`, `tool_error`, `understanding_error`,
 `delete_error`. Never logs the raw API key — only `sha256(key).slice(0,12)`
 — and never logs transcript content.
@@ -326,7 +341,9 @@ High-signal events worth alerting on: `bad_audio_url`,
 
 Deploys to Vercel (`vercel deploy` once the project is linked). Vercel
 Firewall provides rate limiting and DDoS protection. The MCP endpoint lives
-at `https://<host>/mcp` with `maxDuration: 60` per the handler config.
+at `https://<host>/mcp` and uses streamable HTTP only. The legacy HTTP+SSE
+transport (`/mcp/sse`, `/mcp/message`) is turned off, so the server needs no
+Redis.
 
 ## Reference: prior Python implementation
 

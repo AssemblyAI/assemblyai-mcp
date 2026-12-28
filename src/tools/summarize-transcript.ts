@@ -3,10 +3,11 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { summarizeViaLlmGateway, LLM_GATEWAY_MODEL } from "../llm-gateway";
 import { log, keyHash } from "../log";
-import { handleToolError } from "../tool-errors";
+import { withProgress } from "../progress";
+import { handleToolError, requireApiKey } from "../tool-errors";
 import { transcriptIdSchema } from "../transcript-id";
 
-const STYLE_PROMPTS: Record<string, string> = {
+const STYLE_PROMPTS = {
   bullets:
     "Provide a brief summary of the transcript in bullet-point format. Focus on the key points and main takeaways.",
   paragraph:
@@ -15,6 +16,19 @@ const STYLE_PROMPTS: Record<string, string> = {
   action_items:
     "List the action items mentioned in the transcript as bullet points. If there are none, say so.",
 };
+
+const LLM_GATEWAY_RATE_LIMITS_URL = "https://www.assemblyai.com/docs/llm-gateway/rate-limits";
+
+function llmGatewayRateLimitMessage(retryAfterSeconds: number | undefined): string {
+  const wait =
+    retryAfterSeconds !== undefined
+      ? `Wait ${retryAfterSeconds} second${retryAfterSeconds === 1 ? "" : "s"}, then retry once.`
+      : "Wait a moment, then retry once.";
+  return (
+    "LLM Gateway rate limit reached. It limits requests and tokens per minute, by account tier " +
+    `(${LLM_GATEWAY_RATE_LIMITS_URL}). ${wait}`
+  );
+}
 
 export function registerSummarizeTranscript(server: McpServer): void {
   server.registerTool(
@@ -28,9 +42,10 @@ export function registerSummarizeTranscript(server: McpServer): void {
         " For a CHAPTERED summary with timestamps/headlines, or decision-aware action items, use the " +
         "`understand_transcript` tool (summarization / action_items features) instead — this tool is " +
         "the freeform/custom-prompt option.",
-      // Reads a completed transcript and returns an LLM summary; changes nothing.
       annotations: {
-        readOnlyHint: true,
+        // Not read-only: every call is a billable LLM Gateway run, so clients should ask first (issue #100).
+        readOnlyHint: false,
+        destructiveHint: false,
         openWorldHint: false,
       },
       inputSchema: {
@@ -48,31 +63,27 @@ export function registerSummarizeTranscript(server: McpServer): void {
     },
     async (args, extra) => {
       const start = Date.now();
-      const apiKey = extra.authInfo?.token;
-      if (!apiKey) {
-        throw new Error(
-          "No AssemblyAI API key in request context. Configure your AssemblyAI API key " +
-            "as the Bearer token in your MCP client connection (or re-authenticate if using Claude.ai)."
-        );
-      }
+      const apiKey = requireApiKey(extra);
 
-      if (args.style === "custom" && !args.custom_prompt) {
+      // ||-style check: models often fill an unused optional param with "", and a
+      // blank custom_prompt would reach the gateway as a prompt with no instruction.
+      const customPrompt = args.custom_prompt?.trim() ? args.custom_prompt : undefined;
+
+      if (args.style === "custom" && !customPrompt) {
         throw new Error(
           "style='custom' requires a custom_prompt. Either provide custom_prompt or choose a built-in style (bullets, paragraph, headline, action_items)."
         );
       }
 
-      const prompt: string =
-        args.custom_prompt ??
-        (args.style != null ? STYLE_PROMPTS[args.style] : undefined) ??
-        // STYLE_PROMPTS.bullets is always defined — the key is a literal in STYLE_PROMPTS.
-        (STYLE_PROMPTS.bullets as string);
+      const prompt = customPrompt ?? STYLE_PROMPTS[args.style === "custom" ? "bullets" : args.style];
 
       try {
-        const summary = await summarizeViaLlmGateway(apiKey, {
-          transcript_id: args.transcript_id,
-          prompt,
-        });
+        const summary = await withProgress(extra, "Waiting for the LLM Gateway summary", () =>
+          summarizeViaLlmGateway(apiKey, {
+            transcript_id: args.transcript_id,
+            prompt,
+          })
+        );
         log({
           event: "tool_call",
           tool: "summarize_transcript",
@@ -86,7 +97,7 @@ export function registerSummarizeTranscript(server: McpServer): void {
           structuredContent: {
             transcript_id: args.transcript_id,
             summary,
-            style: args.style,
+            style: customPrompt ? "custom" : args.style,
             model: LLM_GATEWAY_MODEL,
           },
         };
@@ -97,9 +108,7 @@ export function registerSummarizeTranscript(server: McpServer): void {
           start,
           transcriptId: args.transcript_id,
           notFoundMessage: `LLM Gateway could not find transcript ${args.transcript_id} (404). Make sure it has completed and belongs to this API key.`,
-          // Same wording as understand_transcript — both hit the same rate-limited Gateway.
-          rateLimitMessage:
-            "Speech Understanding rate limit reached (30 requests/min on paid accounts, 2/min free). Retry shortly.",
+          rateLimitMessage: llmGatewayRateLimitMessage,
           errorEvent: "llm_gateway_error",
         });
       }

@@ -2,9 +2,8 @@ import { headers } from "next/headers";
 
 import { publicOrigin } from "../src/origin";
 import { uploadsConfigured } from "../src/upload-token";
+import { ttsEnabled } from "../src/tts";
 
-// A short page for people who open the server's address in a browser. AI apps
-// never see it: they talk to /mcp. Keep the tool list in sync with src/server.ts.
 const TOOLS = [
   { name: "submit_transcript", what: "Start transcribing a public audio or video URL" },
   { name: "get_transcript", what: "Get status and results: text, speakers, timestamps" },
@@ -13,6 +12,7 @@ const TOOLS = [
   { name: "delete_transcript", what: "Permanently delete a transcript" },
 ];
 const UPLOAD_TOOL = { name: "create_upload_url", what: "Upload a local file (up to 4.5 MB) to transcribe" };
+const SPEECH_TOOL = { name: "create_speech", what: "Turn text into spoken audio (billed per character)" };
 
 const css = `
   :root { --bg:#f6f7fb; --fg:#16192b; --muted:#5b6078; --card:#fff; --line:#d9dcea; --accent:#2f5bea; color-scheme: light; }
@@ -62,7 +62,7 @@ export default async function Home() {
       <section>
         <h2>Tools</h2>
         <ul>
-          {(uploadsConfigured() ? [UPLOAD_TOOL, ...TOOLS] : TOOLS).map((t) => (
+          {[...(uploadsConfigured() ? [UPLOAD_TOOL] : []), ...TOOLS, ...(ttsEnabled() ? [SPEECH_TOOL] : [])].map((t) => (
             <li key={t.name}>
               <code>{t.name}</code>
               <span>{t.what}</span>

@@ -3,20 +3,14 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { submitTranscript } from "../assemblyai";
 import { log, keyHash } from "../log";
-import { publicOrigin } from "../origin";
-import { speechUnderstandingSchema } from "../speech-understanding-schema";
-import { handleToolError } from "../tool-errors";
+import { allowedHostnames, LOCAL_HOSTNAMES, publicOrigin } from "../origin";
+import { speechUnderstandingSchema, validateSpeakerMetadata } from "../speech-understanding-schema";
+import { handleToolError, requireApiKey } from "../tool-errors";
 import { uploadsConfigured } from "../upload-token";
 
 const ALLOWED_SCHEMES = new Set(["http:", "https:"]);
 
-/**
- * A file the user attached in ChatGPT. ChatGPT fills in every top-level param
- * named in `_meta["openai/fileParams"]` with this object. Its schema must
- * declare all four properties and require exactly download_url and file_id,
- * or OpenAI's tool scan rejects the plugin. download_url is a temporary link
- * AssemblyAI can fetch directly, so it goes in as the audio_url.
- */
+/** ChatGPT fills `_meta["openai/fileParams"]` params with this object; OpenAI's tool scan requires all four properties, with exactly download_url and file_id required. */
 const chatgptFileSchema = z
   .looseObject({
     download_url: z.string(),
@@ -29,13 +23,7 @@ const chatgptFileSchema = z
       "Other clients: do not set this; pass a public URL in `audio_url`.",
   );
 
-/**
- * ChatGPT may send `null` or `{}` (no download_url) when nothing is attached.
- * Treat both as "no file" so a public audio_url still works, but mark them
- * (`_empty`) so the logs show how often it happens. This is a preprocess step,
- * not `.nullish()`: the published schema must stay a plain object, or OpenAI's
- * tool scan rejects the file param.
- */
+/** ChatGPT may send null or {} when nothing is attached. A preprocess, not `.nullish()`: OpenAI's tool scan needs a plain object schema. */
 const chatgptFileParam = z.preprocess((value) => {
   if (value === null) return { download_url: "", file_id: "", _empty: "null" };
   if (typeof value === "object" && !Array.isArray(value)) {
@@ -52,7 +40,6 @@ const chatgptFileParam = z.preprocess((value) => {
   return value;
 }, chatgptFileSchema.optional());
 
-/** A bad source: `reason` goes into the log so we can see how clients fail. */
 class AudioSourceError extends Error {
   constructor(
     message: string,
@@ -81,28 +68,56 @@ function validateAudioUrl(audioUrl: string): void {
 }
 
 const UPLOAD_LINK_PATH = /^\/upload\/[^/]+\/?$/i;
+const TRAILING_DOTS = /(?<!\.)\.+$/;
+/** Division slash, fraction slash, big solidus and big reverse solidus. */
+const SLASH_LOOKALIKES = /[\u2044\u2215\u29F8\u29F9]/g;
 
 /**
- * The link `create_upload_url` hands out receives files (POST/PUT); it is not
- * where the file ends up. A model that skips the curl step, or passes that link
- * instead of the printed `upload_url`, would make AssemblyAI GET it: a slow,
- * vague download failure, and the token (it holds the encrypted API key) saved
- * in the transcript record. Refuse it on our own hosts.
+ * Fold look-alike characters into ASCII so they can't hide the link (issue #107).
+ * NFKC turns fullwidth "／", "＼", "％" and letters into ASCII; the rest have no NFKC form.
  */
+function fold(path: string): string {
+  return path.normalize("NFKC").replace(SLASH_LOOKALIKES, "/");
+}
+
+/** The path our router would see, or undefined if it won't decode to a fixed point. */
+function routedPath(rawPath: string): string | undefined {
+  let path = fold(rawPath);
+  for (let i = 0; ; i++) {
+    let decoded: string;
+    try {
+      // Fold before checking, so "％2F" becomes an escape we decode next round.
+      decoded = fold(decodeURIComponent(path));
+    } catch {
+      return undefined;
+    }
+    if (decoded === path) break;
+    if (i === 5) return undefined;
+    path = decoded;
+  }
+  const out: string[] = [];
+  for (const segment of path.replace(/\\/g, "/").split("/")) {
+    if (segment === "" || segment === ".") continue;
+    if (segment === "..") out.pop();
+    else out.push(segment);
+  }
+  return `/${out.join("/")}${path.endsWith("/") && out.length > 0 ? "/" : ""}`;
+}
+
 function isOwnUploadLink(audioUrl: string, ownHosts: ReadonlySet<string>): boolean {
   try {
     const parsed = new URL(audioUrl);
-    // Canonicalize before comparing: the harm is the link reaching a
-    // transcript record, not whether the route would answer it — so a
-    // trailing-dot FQDN, an explicit port, doubled slashes or a differently
-    // cased path must all still match (issue #29).
-    const hostname = parsed.hostname.replace(/\.+$/, "").toLowerCase();
-    const path = parsed.pathname.replace(/\/{2,}/g, "/");
-    if (!UPLOAD_LINK_PATH.test(path)) return false;
+    const hostname = parsed.hostname.replace(TRAILING_DOTS, "").toLowerCase();
+    let ours = false;
     for (const own of ownHosts) {
-      if (hostname === own.replace(/:\d+$/, "").replace(/\.+$/, "")) return true;
+      if (hostname === own.replace(/:\d+$/, "").replace(TRAILING_DOTS, "")) ours = true;
     }
-    return false;
+    if (!ours) return false;
+    const path = routedPath(parsed.pathname);
+    // A path on our host that won't decode cleanly: refuse it. Our hosts
+    // serve no audio, so this costs nothing real.
+    if (path === undefined) return true;
+    return UPLOAD_LINK_PATH.test(path);
   } catch {
     return false;
   }
@@ -117,14 +132,9 @@ function header(headers: Headers, name: string): string | undefined {
 
 function ownHostsOf(headers: Headers): Set<string> {
   const requestHost = new URL(publicOrigin(header(headers, "x-forwarded-host"), header(headers, "host"))).host;
-  return new Set(["mcp.assemblyai.com", requestHost.toLowerCase()]);
+  return new Set([...allowedHostnames(), ...LOCAL_HOSTNAMES, "0.0.0.0", "[::]", requestHost.toLowerCase()]);
 }
 
-/**
- * One source: a URL, or (in ChatGPT only) an attached file. When a file is
- * attached, a model may also echo its name or link into audio_url; that is not
- * a second source, so the file wins. Only two different http(s) URLs conflict.
- */
 function pickAudioUrl(
   audioUrl: string | undefined,
   fileUrl: string | undefined,
@@ -170,7 +180,6 @@ export function registerSubmitTranscript(server: McpServer): void {
         "transcript text. These features cannot be retro-fitted to a finished transcript — re-submit " +
         "with the flag set. For SUMMARIES do not set a flag here: after the transcript completes, " +
         "call the `summarize_transcript` tool.",
-      // Starts an async transcription job; AssemblyAI fetches the audio URL (external).
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -470,21 +479,12 @@ export function registerSubmitTranscript(server: McpServer): void {
     },
     async (args, extra) => {
       const start = Date.now();
-      const apiKey = extra.authInfo?.token;
-      if (!apiKey) {
-        throw new Error(
-          "No AssemblyAI API key in request context. Configure your AssemblyAI API key " +
-            "as the Bearer token in your MCP client connection (or re-authenticate if using Claude.ai)."
-        );
-      }
+      const apiKey = requireApiKey(extra);
 
       let audioUrl: string;
       const fileUrl = args.file?.download_url || undefined;
-      // What the client sent, for the logs: which sources, and whether ChatGPT
-      // sent an empty file param (absent / set / null / no_download_url).
       const sent = fileUrl ? (args.audio_url ? "both" : "file") : args.audio_url ? "audio_url" : "none";
-      // Fixed categories only: `file` is a loose object, so a caller can put any
-      // value in `_empty`. Never log it; a file with a download_url is "set".
+      // `file` is a loose object: log fixed categories only, never a caller-set `_empty`.
       const fileParam = !args.file
         ? "absent"
         : fileUrl
@@ -496,9 +496,7 @@ export function registerSubmitTranscript(server: McpServer): void {
       try {
         ({ url: audioUrl, source } = pickAudioUrl(args.audio_url, fileUrl));
         validateAudioUrl(audioUrl);
-        // Whichever param carried it — `file.download_url` is a loose object any
-        // client can fill, not only ChatGPT — the resolved URL must not be our
-        // upload link. Do not echo it: its token can upload into the user's account.
+        // Do not echo our upload link: its token can upload into the user's account.
         if (isOwnUploadLink(audioUrl, ownHostsOf(extra.requestInfo?.headers))) {
           throw new AudioSourceError(
             "That is the upload link from create_upload_url, not the uploaded file. " +
@@ -521,9 +519,56 @@ export function registerSubmitTranscript(server: McpServer): void {
         throw err;
       }
 
+      if (args.webhook_url) {
+        const reason = !isHttpUrl(args.webhook_url)
+          ? "bad_url"
+          : isOwnUploadLink(args.webhook_url, ownHostsOf(extra.requestInfo?.headers))
+            ? "upload_link"
+            : undefined;
+        if (reason) {
+          log({
+            event: "bad_webhook_url",
+            tool: "submit_transcript",
+            keyHash: keyHash(apiKey),
+            latencyMs: Date.now() - start,
+            status: "error",
+            reason,
+          });
+          throw new Error(
+            reason === "bad_url"
+              ? "webhook_url must be an http:// or https:// URL."
+              : "webhook_url is the upload link from create_upload_url, not a webhook receiver: it uploads " +
+                  "into the user's account. Leave webhook_url out and poll get_transcript, or pass the " +
+                  "user's own webhook URL."
+          );
+        }
+      }
+
       try {
-        // Every redact_pii_* option needs the master flag: a model that sets
-        // one without it gets the same refusal, not an option sent silently.
+        validateSpeakerMetadata(args.speech_understanding);
+        if (args.speech_understanding && Object.keys(args.speech_understanding.request).length === 0) {
+          throw new Error("speech_understanding.request must name at least one feature. Add a feature or omit speech_understanding.");
+        }
+        if (
+          args.audio_start_from !== undefined &&
+          args.audio_end_at !== undefined &&
+          args.audio_end_at < args.audio_start_from
+        ) {
+          throw new Error(
+            "audio_end_at must not be earlier than audio_start_from. Adjust or omit one of the audio offsets."
+          );
+        }
+        if (args.speaker_options && !args.speaker_labels) {
+          throw new Error("Set speaker_labels: true or remove speaker_options.");
+        }
+        const minSpeakers = args.speaker_options?.min_speakers_expected;
+        const maxSpeakers = args.speaker_options?.max_speakers_expected;
+        if (minSpeakers !== undefined && maxSpeakers !== undefined && minSpeakers > maxSpeakers) {
+          throw new Error(
+            `speaker_options.min_speakers_expected (${minSpeakers}) cannot be greater than ` +
+              `speaker_options.max_speakers_expected (${maxSpeakers}). Adjust the bounds or remove one.`
+          );
+        }
         const needsRedactPii = (
           [
             "redact_pii_policies",
@@ -540,6 +585,33 @@ export function registerSubmitTranscript(server: McpServer): void {
             `${needsRedactPii.join(", ")} require redact_pii: true. Set redact_pii to enable redaction.`
           );
         }
+        if (args.redact_pii_audio_options && !args.redact_pii_audio) {
+          throw new Error("Set redact_pii_audio: true or remove redact_pii_audio_options.");
+        }
+        if (args.redact_pii_audio_quality !== undefined && !args.redact_pii_audio) {
+          throw new Error("Set redact_pii_audio: true or remove redact_pii_audio_quality.");
+        }
+        if (args.content_safety_confidence !== undefined && !args.content_safety) {
+          throw new Error("Set content_safety: true or remove content_safety_confidence.");
+        }
+        if (args.language_detection_options && !args.language_detection) {
+          throw new Error("Set language_detection: true or remove language_detection_options.");
+        }
+        if (args.language_confidence_threshold !== undefined && !args.language_detection) {
+          throw new Error("Set language_detection: true or remove language_confidence_threshold.");
+        }
+        const hasWebhookName = args.webhook_auth_header_name !== undefined;
+        const hasWebhookValue = args.webhook_auth_header_value !== undefined;
+        if ((hasWebhookName || hasWebhookValue) && !args.webhook_url) {
+          throw new Error("Set webhook_url or remove webhook_auth_header_name/webhook_auth_header_value.");
+        }
+        if (hasWebhookName !== hasWebhookValue) {
+          throw new Error("Provide both webhook_auth_header_name and webhook_auth_header_value together, or omit both.");
+        }
+        const locales = args.language_detection_options?.localization;
+        if (locales && (locales.length > 1 || locales.some((code) => code !== "en_au" && code !== "en_uk"))) {
+          throw new Error("language_detection_options.localization supports one English spelling locale. Choose en_au or en_uk.");
+        }
         const { audio_url: _url, file: _file, summarization: _ignored, ...rest } = args;
         const record = await submitTranscript(apiKey, { audio_url: audioUrl, ...rest });
         log({
@@ -553,19 +625,22 @@ export function registerSubmitTranscript(server: McpServer): void {
           file_param: fileParam,
           source,
         });
+        const throttled = typeof record.throttled === "boolean" ? record.throttled : undefined;
+        const nextStep = (throttled ? "AssemblyAI reports this transcript is throttled. " : "") +
+          "Call get_transcript with this transcript_id every ~3s until status is completed or error.";
         return {
           content: [
             {
               type: "text" as const,
               text:
-                `Submitted. transcript_id=${record.id} status=${record.status}. ` +
-                `Call get_transcript with this id every ~3s until status is completed or error.`,
+                `Submitted. transcript_id=${record.id} status=${record.status}${throttled === undefined ? "" : ` throttled=${throttled}`}. ` + nextStep,
             },
           ],
           structuredContent: {
             transcript_id: record.id,
             status: record.status,
-            next_step: "Call get_transcript with this transcript_id every ~3s until status is completed or error.",
+            ...(throttled === undefined ? {} : { throttled }),
+            next_step: nextStep,
           },
         };
       } catch (err) {
@@ -573,6 +648,10 @@ export function registerSubmitTranscript(server: McpServer): void {
           tool: "submit_transcript",
           apiKey,
           start,
+          rateLimitMessage: (seconds) =>
+            seconds !== undefined
+              ? `Rate limited by AssemblyAI. Wait ${seconds} second${seconds === 1 ? "" : "s"} before calling submit_transcript again.`
+              : "Rate limited by AssemblyAI. Wait before calling submit_transcript again.",
           errorEvent: "tool_error",
         });
       }

@@ -1,10 +1,9 @@
-import { AssemblyAIError, uploadFile } from "../../../src/assemblyai";
+import { AssemblyAIError, UPLOAD_TIMEOUT_MS, uploadFile } from "../../../src/assemblyai";
 import { log, logError, keyHash } from "../../../src/log";
 import { MAX_UPLOAD_BYTES, readUploadToken, uploadsConfigured } from "../../../src/upload-token";
 
-// Receives a local file from an agent (via the link from create_upload_url)
-// and forwards it to AssemblyAI's private /v2/upload. Nothing is stored here.
 export const maxDuration = 60;
+const UPLOAD_RETURN_RESERVE_MS = 5_000;
 
 function json(status: number, body: unknown): Response {
   return Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
@@ -21,8 +20,7 @@ async function handle(req: Request, { params }: { params: Promise<{ token: strin
     });
   }
 
-  // Vercel caps bodies at 4.5 MB, but other hosts don't: check the declared
-  // size first, then stop reading once the body passes the limit.
+  // Vercel caps bodies at 4.5 MB, but other hosts don't.
   if (Number(req.headers.get("content-length")) > MAX_UPLOAD_BYTES) return tooLarge();
   let data: ArrayBuffer | undefined;
   try {
@@ -33,11 +31,17 @@ async function handle(req: Request, { params }: { params: Promise<{ token: strin
   }
   if (!data) return tooLarge();
   if (data.byteLength === 0) {
-    return json(400, { error: 'The request body is empty. Send the file with curl --data-binary @"/path/to/file".' });
+    return json(400, {
+      error:
+        'The request body is empty: check the file path. Send the file with curl --data-binary @\'/path/to/file\' ' +
+        '(on Windows: curl.exe --data-binary "@C:\\path\\to\\file"; ' +
+        'in PowerShell: curl.exe --data-binary \'@C:\\path\\to\\file\').',
+    });
   }
 
   try {
-    const { upload_url } = await uploadFile(apiKey, data);
+    const budgetMs = Math.min(UPLOAD_TIMEOUT_MS, maxDuration * 1000 - (Date.now() - start) - UPLOAD_RETURN_RESERVE_MS);
+    const { upload_url } = await uploadFile(apiKey, data, budgetMs);
     log({
       event: "upload",
       keyHash: keyHash(apiKey),
@@ -60,7 +64,6 @@ function tooLarge(): Response {
   });
 }
 
-/** The request body, or undefined once it passes `max` bytes. */
 async function readCapped(req: Request, max: number): Promise<ArrayBuffer | undefined> {
   if (!req.body) return new ArrayBuffer(0);
   const reader = req.body.getReader();
@@ -71,7 +74,7 @@ async function readCapped(req: Request, max: number): Promise<ArrayBuffer | unde
     if (done) break;
     total += value.byteLength;
     if (total > max) {
-      await reader.cancel();
+      await reader.cancel().catch(() => {});
       return undefined;
     }
     chunks.push(value);
@@ -85,12 +88,17 @@ async function readCapped(req: Request, max: number): Promise<ArrayBuffer | unde
   return out.buffer;
 }
 
-// AssemblyAI's 4xx passes through; network failures and its 5xx become 502.
 function uploadError(err: unknown): Response {
   const status = err instanceof AssemblyAIError ? err.status : 502;
   if (status === 401) return json(401, { error: "AssemblyAI rejected the API key (401)." });
   if (status >= 500) return json(502, { error: "AssemblyAI upload failed. Try again shortly." });
-  return json(status, { error: (err as Error).message });
+  const headers: Record<string, string> = { "Cache-Control": "no-store" };
+  if (status === 429 && err instanceof AssemblyAIError && err.retryAfterSeconds !== undefined) {
+    headers["Retry-After"] = String(err.retryAfterSeconds);
+  }
+  const { message } = err as Error;
+  const error = err instanceof AssemblyAIError && err.detail ? `${message} (${err.detail})` : message;
+  return Response.json({ error }, { status, headers });
 }
 
 export { handle as POST, handle as PUT };

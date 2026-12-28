@@ -1,17 +1,48 @@
 const HOST = /^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(:\d{1,5})?$/;
 
-/**
- * The public origin (`https://host`) for links we show or hand out, from the
- * request's x-forwarded-host / host headers. Behind more than one proxy,
- * x-forwarded-host is a comma-separated list; the first entry is the host the
- * client used. Only an exact local host gets http; "localhost.example.com"
- * must not match. A host that isn't a plain hostname[:port] falls back to
- * production: the origin ends up in links and in a shell command we hand out.
- */
+const PRODUCTION_HOST = "mcp.assemblyai.com";
+const PRODUCTION_ORIGIN = `https://${PRODUCTION_HOST}`;
+export const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+export function allowedHostnames(): Set<string> {
+  const hosts = new Set([PRODUCTION_HOST]);
+  const listed = [
+    process.env.VERCEL_URL,
+    process.env.VERCEL_BRANCH_URL,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL,
+    ...(process.env.PUBLIC_HOSTS ?? "").split(","),
+  ];
+  for (const entry of listed) {
+    const hostname = entry?.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/[:/].*$/, "");
+    if (hostname) hosts.add(hostname);
+  }
+  return hosts;
+}
+
+function parseHost(value: string | undefined): URL | undefined {
+  if (!value || !HOST.test(value)) return undefined;
+  try {
+    return new URL(`https://${value}`);
+  } catch {
+    return undefined;
+  }
+}
+
 export function publicOrigin(forwardedHost: string | null | undefined, host: string | null | undefined): string {
-  const candidate = forwardedHost?.split(",")[0]?.trim() || host?.trim() || "";
-  const h = HOST.test(candidate) ? candidate : "mcp.assemblyai.com";
-  const hostname = h.split(":")[0];
-  const proto = hostname === "localhost" || hostname === "127.0.0.1" ? "http" : "https";
-  return `${proto}://${h}`;
+  const direct = parseHost(host?.trim());
+  const forwarded = parseHost(forwardedHost?.split(",")[0]?.trim());
+  const allowed = allowedHostnames();
+  if (forwarded && allowed.has(forwarded.hostname) && !LOCAL_HOSTNAMES.has(forwarded.hostname)) {
+    return forwarded.origin;
+  }
+  if (direct && allowed.has(direct.hostname) && !LOCAL_HOSTNAMES.has(direct.hostname)) {
+    return direct.origin;
+  }
+  // A local reverse proxy can use a single-label backend such as app:3000.
+  const localBackend = direct
+    ? LOCAL_HOSTNAMES.has(direct.hostname) || /^[a-z0-9-]+$/i.test(direct.hostname)
+    : !host;
+  const candidate = forwarded ?? direct;
+  if (localBackend && candidate && LOCAL_HOSTNAMES.has(candidate.hostname)) return `http://${candidate.host}`;
+  return PRODUCTION_ORIGIN;
 }
