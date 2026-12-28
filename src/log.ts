@@ -46,7 +46,10 @@ export function scrubForLog(text: string | undefined): string | undefined {
 }
 
 export function logError(event: Record<string, unknown>, error: unknown) {
-  const err = error instanceof Error ? error : new Error(String(error));
+  const err: Error & { logMessage?: string } = error instanceof Error ? error : new Error(String(error));
+  const message = err.logMessage ?? err.message;
+  // The stack starts with the original message.
+  const stack = err.stack?.replace(err.message, () => message);
   console.log(
     JSON.stringify({
       timestamp: new Date().toISOString(),
@@ -54,8 +57,8 @@ export function logError(event: Record<string, unknown>, error: unknown) {
       ...capFields(event),
       error: {
         name: capText(err.name, MAX_LOG_FIELD_CHARS),
-        message: capText(scrubForLog(err.message), MAX_LOG_FIELD_CHARS),
-        stack: capText(scrubForLog(err.stack), MAX_LOG_STACK_CHARS),
+        message: capText(scrubForLog(message), MAX_LOG_FIELD_CHARS),
+        stack: capText(scrubForLog(stack), MAX_LOG_STACK_CHARS),
       },
     })
   );

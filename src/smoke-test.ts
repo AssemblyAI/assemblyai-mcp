@@ -3399,8 +3399,8 @@ async function run() {
     }
     const text = res.content?.[0]?.text ?? "";
     assert(
-      "62. the error is logged, but without the metadata.errors reason (it can echo caller input)",
-      logged.some((l) => l.includes("invalid request body")) && !logged.some((l) => l.includes("klingon")),
+      "62. the error is logged with its status, but without any upstream text (it can echo caller input)",
+      logged.some((l) => l.includes("HTTP 400: API error")) && !logged.some((l) => /invalid request body|klingon/.test(l)),
       logged.join("\n").slice(0, 500)
     );
     assert(
@@ -4581,7 +4581,8 @@ async function run() {
         const text = result.content?.[0]?.text ?? "";
         assert(
           `summarize_transcript rejects ${label} 200 response as invalid gateway response`,
-          result.isError === true && /invalid response/i.test(text) && !/TypeError/i.test(text) && calls.length === 1,
+          result.isError === true && /invalid response/i.test(text) && /may still have gone through/i.test(text) &&
+            /could run it twice/i.test(text) && !/TypeError/i.test(text) && calls.length === 1,
           text
         );
       }
@@ -4607,7 +4608,7 @@ async function run() {
         assert(
           `understand_transcript rejects ${label} 200 response as invalid gateway response`,
           result.isError === true && /invalid response/i.test(text) && /may still have gone through/i.test(text) &&
-            !/TypeError/i.test(text) && calls.length === 1,
+            /could run it twice/i.test(text) && !/TypeError/i.test(text) && calls.length === 1,
           text
         );
       }
