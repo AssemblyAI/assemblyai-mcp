@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import {
   summarizeViaLlmGateway,
+  DEFAULT_MODEL_SUMMARY_TOKENS,
   DEFAULT_SUMMARY_TOKENS,
   LLM_GATEWAY_MODEL,
   LLM_GATEWAY_MODELS_URL,
@@ -80,7 +81,7 @@ export function registerSummarizeTranscript(server: McpServer): void {
           .max(MAX_SUMMARY_TOKENS)
           .optional()
           .describe(
-            `Output token limit (default ${DEFAULT_SUMMARY_TOKENS}, max ${MAX_SUMMARY_TOKENS}). ` +
+            `Output token limit (default ${DEFAULT_MODEL_SUMMARY_TOKENS} for ${LLM_GATEWAY_MODEL}, ${DEFAULT_SUMMARY_TOKENS} for other models; max ${MAX_SUMMARY_TOKENS}). ` +
               "Raise it when a summary comes back truncated; a model's reasoning tokens count toward it."
           ),
       },

@@ -8,7 +8,9 @@ const DEFAULT_LLM_GATEWAY_BASE_URL =
 export const LLM_GATEWAY_MODELS_URL = `${DEFAULT_LLM_GATEWAY_BASE_URL}/v1/models`;
 export const LLM_GATEWAY_MODEL = "claude-haiku-5-5";
 
-export const DEFAULT_SUMMARY_TOKENS = 4000;
+export const DEFAULT_SUMMARY_TOKENS = 1000;
+/** Leaves room for the default model's reasoning, which counts toward max_tokens. */
+export const DEFAULT_MODEL_SUMMARY_TOKENS = 4000;
 export const MAX_SUMMARY_TOKENS = 8000;
 
 /**
@@ -54,13 +56,13 @@ export async function summarizeViaLlmGateway(
     ? normalizedPrompt
     : `${normalizedPrompt}\n\n{{ transcript }}`;
   const model = options.model ?? LLM_GATEWAY_MODEL;
+  const isDefaultModel = model === LLM_GATEWAY_MODEL;
   const body = {
     model,
     messages: [{ role: "user", content: promptContent }],
     transcript_id: options.transcript_id,
-    max_tokens: options.maxTokens ?? DEFAULT_SUMMARY_TOKENS,
-    // Reasoning counts toward max_tokens. Haiku 5.5 reasons by default and can use up a small limit before writing.
-    ...(model === LLM_GATEWAY_MODEL ? { reasoning_effort: "low" } : {}),
+    max_tokens: options.maxTokens ?? (isDefaultModel ? DEFAULT_MODEL_SUMMARY_TOKENS : DEFAULT_SUMMARY_TOKENS),
+    ...(isDefaultModel ? { reasoning_effort: "low" } : {}),
   };
   // retries=1: POST /v1/chat/completions is billable and non-idempotent; a retry on 5xx could double-charge.
   const data = await requestWithRetry<ChatCompletionResponse>(
