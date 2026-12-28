@@ -99,7 +99,11 @@ export async function understandTranscript(
     LLM_GATEWAY_TIMEOUT_MS
   );
   if (!data || typeof data !== "object" || Array.isArray(data)) {
-    throw new AssemblyAIError("LLM Gateway returned an invalid response.", 502);
+    throw new AssemblyAIError(
+      "LLM Gateway accepted the request, but returned an invalid response. " +
+        "The request may still have gone through, so repeating it could run it twice.",
+      502
+    );
   }
   return data;
 }

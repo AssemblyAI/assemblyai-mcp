@@ -4204,7 +4204,8 @@ async function run() {
         const text = result.content?.[0]?.text ?? "";
         assert(
           `understand_transcript rejects ${label} 200 response as invalid gateway response`,
-          result.isError === true && /invalid response/i.test(text) && !/TypeError/i.test(text) && calls.length === 1,
+          result.isError === true && /invalid response/i.test(text) && /may still have gone through/i.test(text) &&
+            !/TypeError/i.test(text) && calls.length === 1,
           text
         );
       }
