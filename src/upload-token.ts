@@ -4,6 +4,10 @@ export const UPLOAD_TTL_MS = 10 * 60 * 1000;
 
 // Vercel Functions reject bodies over 4.5 MB (decimal) with a plain-text 413 before our code runs.
 export const MAX_UPLOAD_BYTES = 4_500_000;
+export const UPLOAD_SIZE_GUIDANCE =
+  "For mono or stereo audio, compress without changing the channel count (e.g. ffmpeg -i in.wav -b:a 64k out.mp3). " +
+  "Convert to mono only if merging channels is acceptable. " +
+  "For more than two channels or files still over the limit, ask the user for a public URL to pass to submit_transcript.";
 
 const AAD = Buffer.from("assemblyai-mcp-upload-v1");
 

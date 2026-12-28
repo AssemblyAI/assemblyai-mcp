@@ -463,6 +463,11 @@ async function run() {
           `status=${(stalled401Err as { status?: unknown })?.status} err=${String(stalled401Err)}`
         );
 
+        let uploadCalls = 0;
+        globalThis.fetch = (async () => {
+          uploadCalls++;
+          return new Response(null, { status: 200 });
+        }) as typeof fetch;
         const cancelRejectStream = new ReadableStream<Uint8Array>({
           start(controller) {
             controller.enqueue(new Uint8Array(5 * 1024 * 1024));
@@ -480,10 +485,18 @@ async function run() {
           } as RequestInit),
           { params: Promise.resolve({ token }) }
         );
+        const { error } = await badCancelRes.json();
         assert(
-          "14. oversized upload whose stream.cancel() rejects still returns 413, not 400",
-          badCancelRes.status === 413,
-          `status=${badCancelRes.status} body=${await badCancelRes.text()}`
+          "14. oversized upload whose stream.cancel() rejects still returns 413 without forwarding",
+          badCancelRes.status === 413 && uploadCalls === 0,
+          `status=${badCancelRes.status} calls=${uploadCalls} error=${error}`
+        );
+        assert(
+          "14. upload 413 explains how to preserve separate audio channels (#515)",
+          typeof error === "string" && error.includes("ffmpeg -i in.wav -b:a 64k out.mp3") && !error.includes("-ac 1") &&
+            error.includes("mono only if merging channels is acceptable") &&
+            error.includes("more than two channels") && error.includes("public URL"),
+          error
         );
 
         globalThis.fetch = (async () =>

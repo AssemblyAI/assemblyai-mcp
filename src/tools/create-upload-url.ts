@@ -2,7 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { log, keyHash } from "../log";
 import { publicOrigin } from "../origin";
-import { createUploadToken, MAX_UPLOAD_BYTES, UPLOAD_TTL_MS } from "../upload-token";
+import { createUploadToken, MAX_UPLOAD_BYTES, UPLOAD_SIZE_GUIDANCE, UPLOAD_TTL_MS } from "../upload-token";
 import { requireApiKey } from "../tool-errors";
 
 type Headers = Record<string, string | string[] | undefined> | undefined;
@@ -65,8 +65,7 @@ export function registerCreateUploadUrl(server: McpServer): void {
         `make sure the command still has its Content-Type: application/octet-stream header ` +
         `(single quotes in command, double quotes in windows_command) and run it again. ` +
         `If it prints "Request Entity Too Large" ` +
-        `or the error says the file is too large, the file is over 4.5 MB: compress it ` +
-        `(e.g. ffmpeg -i in -ac 1 -b:a 32k out.mp3) or ask the user for a public URL. ` +
+        `or the error says the file is too large, the file is over 4.5 MB. ${UPLOAD_SIZE_GUIDANCE} ` +
         `If curl cannot connect at all (e.g. "Could not resolve host", "Connection refused", ` +
         `or a 403 from a proxy saying the host is not allowed), your environment blocks ${host}: ` +
         `do not retry or work around it. Tell the user to allow ${host} in their client's network ` +
