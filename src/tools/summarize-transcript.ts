@@ -5,6 +5,7 @@ import {
   summarizeViaLlmGateway,
   DEFAULT_SUMMARY_TOKENS,
   LLM_GATEWAY_MODEL,
+  LLM_GATEWAY_MODELS_URL,
   MAX_SUMMARY_TOKENS,
 } from "../llm-gateway";
 import { log, keyHash } from "../log";
@@ -22,7 +23,6 @@ const STYLE_PROMPTS = {
     "List the action items mentioned in the transcript as bullet points. If there are none, say so.",
 };
 
-const LLM_GATEWAY_MODELS_URL = "https://llm-gateway.assemblyai.com/v1/models";
 const LLM_GATEWAY_RATE_LIMITS_URL = "https://www.assemblyai.com/docs/llm-gateway/rate-limits";
 
 function llmGatewayRateLimitMessage(retryAfterSeconds: number | undefined): string {

@@ -676,13 +676,14 @@ async function run() {
   }
 
   for (const [options, model, maxTokens] of [
-    [{}, "claude-haiku-5-5", 1000],
-    [{ model: "" }, "claude-haiku-5-5", 1000],
-    [{ model: "  " }, "claude-haiku-5-5", 1000],
-    [{ model: " qwen3.5-4b-32k-fast " }, "qwen3.5-4b-32k-fast", 1000],
-    [{ model: "a-model-added-later" }, "a-model-added-later", 1000],
-    [{ model: "gemini-3.8-flash" }, "gemini-3.8-flash", 1000],
+    [{}, "claude-haiku-5-5", 4000],
+    [{ model: "" }, "claude-haiku-5-5", 4000],
+    [{ model: "  " }, "claude-haiku-5-5", 4000],
+    [{ model: " qwen3.5-4b-32k-fast " }, "qwen3.5-4b-32k-fast", 4000],
+    [{ model: "a-model-added-later" }, "a-model-added-later", 4000],
+    [{ model: "gemini-3.8-flash" }, "gemini-3.8-flash", 4000],
     [{ max_tokens: 8000 }, "claude-haiku-5-5", 8000],
+    [{ model: "claude-haiku-5-5", max_tokens: 100 }, "claude-haiku-5-5", 100],
     [{ model: "claude-sonnet-4-6", max_tokens: 1 }, "claude-sonnet-4-6", 1],
   ] as const) {
     await withClientServer(async (client) => {
@@ -691,7 +692,8 @@ async function run() {
       const body = JSON.parse(calls[0]?.body ?? "{}");
       assert(
         `#68 summarize_transcript with ${JSON.stringify(options)} sends ${model} and ${maxTokens} tokens`,
-        !result.isError && body.model === model && body.max_tokens === maxTokens && result.structuredContent?.model === model,
+        !result.isError && body.model === model && body.max_tokens === maxTokens && result.structuredContent?.model === model &&
+          body.reasoning_effort === (model === "claude-haiku-5-5" ? "low" : undefined),
         `body=${calls[0]?.body} structured=${JSON.stringify(result.structuredContent)}`
       );
     });

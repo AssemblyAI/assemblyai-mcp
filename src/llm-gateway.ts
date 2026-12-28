@@ -5,9 +5,10 @@ import type { SpeechUnderstandingResponse } from "./transcript-sections";
 const DEFAULT_LLM_GATEWAY_BASE_URL =
   process.env.ASSEMBLYAI_LLM_GATEWAY_BASE_URL ?? "https://llm-gateway.assemblyai.com";
 
+export const LLM_GATEWAY_MODELS_URL = `${DEFAULT_LLM_GATEWAY_BASE_URL}/v1/models`;
 export const LLM_GATEWAY_MODEL = "claude-haiku-5-5";
 
-export const DEFAULT_SUMMARY_TOKENS = 1000;
+export const DEFAULT_SUMMARY_TOKENS = 4000;
 export const MAX_SUMMARY_TOKENS = 8000;
 
 /**
@@ -52,11 +53,14 @@ export async function summarizeViaLlmGateway(
   const promptContent = normalizedPrompt.includes("{{ transcript }}")
     ? normalizedPrompt
     : `${normalizedPrompt}\n\n{{ transcript }}`;
+  const model = options.model ?? LLM_GATEWAY_MODEL;
   const body = {
-    model: options.model ?? LLM_GATEWAY_MODEL,
+    model,
     messages: [{ role: "user", content: promptContent }],
     transcript_id: options.transcript_id,
     max_tokens: options.maxTokens ?? DEFAULT_SUMMARY_TOKENS,
+    // Reasoning counts toward max_tokens. Haiku 5.5 reasons by default and can use up a small limit before writing.
+    ...(model === LLM_GATEWAY_MODEL ? { reasoning_effort: "low" } : {}),
   };
   // retries=1: POST /v1/chat/completions is billable and non-idempotent; a retry on 5xx could double-charge.
   const data = await requestWithRetry<ChatCompletionResponse>(
@@ -79,7 +83,7 @@ export async function summarizeViaLlmGateway(
   const truncated = choice?.finish_reason === "length" || choice?.finish_reason === "max_tokens";
   if (typeof content !== "string" || content.trim().length === 0) {
     if (truncated) {
-      throw new Error("LLM Gateway reached the output token limit before writing any summary text.");
+      throw new Error("LLM Gateway reached the output token limit before writing any summary text. Raise max_tokens, or choose another model.");
     }
     throw new Error("LLM Gateway returned no summary content.");
   }
