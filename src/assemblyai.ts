@@ -30,6 +30,8 @@ export class AssemblyAIError extends Error {
   retryAfterSeconds: number | undefined;
   /** Set when the upstream error body has no recognized field. It can echo caller input, so never log it. */
   unrecognizedBody: string | undefined;
+  /** Set when `message` quotes the upstream error body, which can echo caller input. logError logs this instead. */
+  logMessage: string | undefined;
 
   constructor(message: string, status: number, transcriptId?: string, detail?: string, retryAfterSeconds?: number) {
     super(message);
@@ -617,9 +619,7 @@ function errorFromText(status: number, text: string, retryAfterSeconds?: number)
     if (details.length) reasons.unshift(details.join("; ").slice(0, 500));
     if (value || reasons.length) {
       const message = typeof value === "string" ? value : "API error";
-      return new AssemblyAIError(
-        `HTTP ${status}: ${message}`, status, undefined, reasons.join("; ") || undefined, retryAfterSeconds
-      );
+      return upstreamTextError(status, message, reasons.join("; ") || undefined, retryAfterSeconds);
     }
     const detail = body !== null && typeof body === "object" ? fallbackDetail(body) : text.slice(0, 500);
     return unrecognizedBodyError(status, text, detail, retryAfterSeconds);
@@ -630,7 +630,15 @@ function errorFromText(status: number, text: string, retryAfterSeconds?: number)
   if ((cutOff ? /^\s*["{[\d-]/ : /^\s*(?:"|\{\s*"|\[\s*["{[])/).test(text)) {
     return unrecognizedBodyError(status, text, text.slice(0, 500), retryAfterSeconds);
   }
-  return new AssemblyAIError(`HTTP ${status}: ${text.slice(0, 500)}`, status, undefined, undefined, retryAfterSeconds);
+  return upstreamTextError(status, text.slice(0, 500), undefined, retryAfterSeconds);
+}
+
+function upstreamTextError(
+  status: number, message: string, detail: string | undefined, retryAfterSeconds?: number
+): AssemblyAIError {
+  const error = new AssemblyAIError(`HTTP ${status}: ${message}`, status, undefined, detail, retryAfterSeconds);
+  error.logMessage = `HTTP ${status}: API error`;
+  return error;
 }
 
 function unrecognizedBodyError(
