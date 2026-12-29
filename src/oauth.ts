@@ -178,6 +178,7 @@ async function exchangeAccessToken(
   const window = exchangesByIp.get(clientIp);
   const count = window && now - window.windowStart < RATE_WINDOW_MS ? window.count : 0;
   if (count >= MAX_EXCHANGES_PER_IP_PER_MINUTE) {
+    setBounded(exchangesByIp, clientIp, window!, MAX_TRACKED_IPS);
     const retryAfterSeconds = Math.max(1, Math.ceil((window!.windowStart + RATE_WINDOW_MS - now) / 1000));
     log({ event: "oauth_exchange_rate_limited", level: "warn", reason: "per_ip", retryAfterSeconds });
     return { kind: "rate_limited", detail: "Too many sign-in exchanges from this client", retryAfterSeconds };
