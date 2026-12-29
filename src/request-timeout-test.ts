@@ -523,6 +523,32 @@ async function run() {
             String(urlErr)
           );
         }
+
+        const stalledCancel = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            controller.enqueue(new Uint8Array(5_000_000));
+          },
+          cancel() {
+            return new Promise<void>(() => {});
+          },
+        });
+        const cancelRes = await Promise.race([
+          uploadPost(
+            new realReq(`https://mcp.example.com/upload/${token}`, {
+              method: "POST",
+              headers: { "content-type": "application/octet-stream" },
+              body: stalledCancel,
+              duplex: "half",
+            } as RequestInit),
+            { params: Promise.resolve({ token }) }
+          ),
+          new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 500)),
+        ]);
+        assert(
+          "17. oversized upload returns 413 immediately even when stream.cancel() stalls",
+          cancelRes?.status === 413,
+          `status=${cancelRes ? cancelRes.status : "HUNG"}`
+        );
       } finally {
         globalThis.fetch = oldFetch;
       }
