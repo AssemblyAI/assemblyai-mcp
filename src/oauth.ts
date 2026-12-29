@@ -41,6 +41,7 @@ const KEYLESS_BODY_WAIT_MS = 100;
 /** Stands in for the API key on those requests. AssemblyAI would refuse it. */
 const NO_KEY = "oauth-key-not-exchanged";
 const MAX_AUDIENCES = 100;
+const AUDIENCE_MS = 15 * 60 * 1000;
 
 /** A JWT: three base64url segments. API keys are opaque hex with no dots. */
 export function looksLikeAccessToken(token: string): boolean {
@@ -80,8 +81,8 @@ const refused = new Map<string, { outcome: Refusal; until: number }>();
 const exchangesByIp = new Map<string, { windowStart: number; count: number }>();
 const inProgress = new Map<string, Promise<ExchangeOutcome>>();
 let inFlight = 0;
-/** The `aud` of tokens AssemblyAI has exchanged for a key: the issuer's metadata doesn't publish the value to expect. */
-const acceptedAudiences = new Map<string, true>();
+/** The `aud` of tokens AssemblyAI has lately exchanged for a key, and until when it counts: the issuer's metadata doesn't publish the value to expect. */
+const acceptedAudiences = new Map<string, number>();
 
 function cacheKey(accessToken: string): string {
   return createHash("sha256").update(accessToken).digest("hex");
@@ -206,6 +207,8 @@ async function exchangeAccessToken(
   const exchange = (async () => {
     try {
       const outcome = await exchangeUpstream(accessToken, entry, now, deps);
+      const audience = outcome.kind === "key" ? audienceOf(accessToken) : undefined;
+      if (audience) setBounded(acceptedAudiences, audience, now + AUDIENCE_MS, MAX_AUDIENCES);
       if (outcome.kind === "rejected" || outcome.kind === "insufficient_scope") {
         setBounded(refused, entry, { outcome, until: now + REFUSED_CACHE_MS }, MAX_CACHE_ENTRIES);
       }
@@ -460,7 +463,7 @@ function provenLocally(accessToken: string, deps: ExchangeDeps): boolean {
   if (typeof scope !== "string" || !scope.split(" ").includes("aai:api")) return false;
   if (!signedByIssuer(accessToken, headerOf(accessToken), OAUTH_ISSUER, now, deps.fetch)) return false;
   const audience = audienceOf(accessToken);
-  return audience !== undefined && acceptedAudiences.has(audience);
+  return audience !== undefined && (acceptedAudiences.get(audience) ?? 0) > now;
 }
 
 async function onlyKeylessMethods(body: ReadableStream<Uint8Array>): Promise<boolean> {
@@ -516,19 +519,19 @@ export function withOAuthExchange(
     if (req.method === "POST" && body && provenLocally(bearer, deps)) {
       const [peeked, rest] = body.tee();
       body = rest;
-      if (await onlyKeylessMethods(peeked)) {
+      // Proven again: the token can expire or be refused while its body arrives.
+      if ((await onlyKeylessMethods(peeked)) && provenLocally(bearer, deps)) {
         log({ event: "oauth_exchange_skipped", tokenHash: keyHash(bearer) });
         return handler(withBearer(req, NO_KEY, body));
       }
     }
 
     const outcome = await exchangeAccessToken(bearer, deps, clientIpOf(req));
+    // The tee locked req.body, so nothing else can release a body that no handler will read.
+    if (outcome.kind !== "key" && body !== req.body) void body?.cancel().catch(() => {});
     switch (outcome.kind) {
-      case "key": {
-        const audience = audienceOf(bearer);
-        if (audience) setBounded(acceptedAudiences, audience, true, MAX_AUDIENCES);
+      case "key":
         return handler(withBearer(req, outcome.apiKey, body));
-      }
       case "rejected":
         return challenge(req, 401, "invalid_token", outcome.detail);
       case "insufficient_scope":

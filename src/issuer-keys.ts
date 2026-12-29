@@ -30,6 +30,17 @@ async function getJson(fetcher: typeof fetch, url: string, signal: AbortSignal):
   return body as Record<string, unknown>;
 }
 
+function usableKey(jwk: JsonWebKey | null): KeyObject | undefined {
+  if (jwk?.kty !== "RSA" || jwk.alg !== "RS256" || jwk.use !== "sig") return undefined;
+  try {
+    const key = createPublicKey({ key: { kty: "RSA", n: jwk.n, e: jwk.e }, format: "jwk" });
+    return (key.asymmetricKeyDetails?.modulusLength ?? 0) >= MIN_RSA_BITS ? key : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Throws only when there is no answer to trust. A published set with no usable key is an answer: every key was withdrawn. */
 async function fetchKeys(issuer: string, fetcher: typeof fetch): Promise<Map<string, KeyObject>> {
   const signal = AbortSignal.timeout(LOAD_TIMEOUT_MS);
   const metadata = await getJson(fetcher, `${issuer}/.well-known/oauth-authorization-server`, signal);
@@ -39,13 +50,12 @@ async function fetchKeys(issuer: string, fetcher: typeof fetch): Promise<Map<str
     throw new Error("jwks_uri is not on the issuer's origin");
   }
   const { keys: published } = await getJson(fetcher, jwks_uri, signal);
+  if (!Array.isArray(published)) throw new Error("the key set has no list of keys");
   const usable = new Map<string, KeyObject>();
-  for (const jwk of Array.isArray(published) ? (published as Array<JsonWebKey | null>) : []) {
-    if (jwk?.kty !== "RSA" || jwk.alg !== "RS256" || jwk.use !== "sig" || typeof jwk.kid !== "string") continue;
-    const key = createPublicKey({ key: { kty: "RSA", n: jwk.n, e: jwk.e }, format: "jwk" });
-    if ((key.asymmetricKeyDetails?.modulusLength ?? 0) >= MIN_RSA_BITS) usable.set(jwk.kid, key);
+  for (const jwk of published as Array<JsonWebKey | null>) {
+    const key = usableKey(jwk);
+    if (key && typeof jwk?.kid === "string") usable.set(jwk.kid, key);
   }
-  if (usable.size === 0) throw new Error("no usable RS256 key");
   return usable;
 }
 

@@ -156,8 +156,8 @@ Connecting (`initialize`, `notifications/initialized`, `ping`, `tools/list`)
 needs no key, so those requests skip the exchange when this server can prove
 the token good by itself: signed by a key the authorization server publishes
 (`src/issuer-keys.ts`, cached for at most an hour), current, with the scope
-`aai:api` and an audience AssemblyAI has already accepted. Anything else is
-exchanged first. A token revoked before it expires can therefore still
+`aai:api` and an audience AssemblyAI has accepted in the last 15 minutes.
+Anything else is exchanged first. A token revoked before it expires can therefore still
 connect and list tools, and is refused at its first tool call.
 
 For a self-hosted domain, set `PUBLIC_HOSTS` to the public hostname without

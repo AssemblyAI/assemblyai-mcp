@@ -254,6 +254,8 @@ test("keys refresh in the background after 10 minutes and are never used after a
 
   s.state.issuer = () => new Response("{}", { status: 503 });
   s.state.now = NOW + 70 * MINUTE;
+  await s.handle(request(token({}, {}, undefined, s.state.now), CALL));
+  s.state.exchanges = 0;
   await s.handle(request(token({}, {}, undefined, s.state.now)));
   await s.settle();
   assert.equal(s.state.exchanges, 0, "59 minutes old");
@@ -270,6 +272,110 @@ test("a withdrawn signing key stops counting at the next refresh", async () => {
   await s.settle();
   s.state.exchanges = 0;
   await s.handle(request(token({}, {}, undefined, s.state.now)));
+  assert.equal(s.state.exchanges, 1);
+});
+
+test("a published key set is authoritative even when it holds no usable key; a malformed one is ignored", async () => {
+  const publish = (keys: unknown): IssuerAnswer => (url) => Response.json(url.endsWith("jwks.json") ? { keys } : METADATA);
+  const sets: Array<[string, unknown, number]> = [
+    ["an empty set", [], 1],
+    ["only an unsupported key type", [{ kty: "EC", crv: "P-256", kid: "k1", alg: "ES256", use: "sig" }], 1],
+    ["only a broken key", [{ ...JWKS.keys[0], n: 5 }], 1],
+    ["keys that are not a list", "k1", 0],
+  ];
+  for (const [name, keys, expected] of sets) {
+    clearExchangeCache();
+    const s = await warm();
+    s.state.issuer = publish(keys);
+    s.state.now = NOW + 11 * MINUTE;
+    await s.handle(request(token({}, {}, undefined, s.state.now)));
+    await s.settle();
+    s.state.exchanges = 0;
+    await s.handle(request(token({}, {}, undefined, s.state.now)));
+    assert.equal(s.state.exchanges, expected, name);
+  }
+});
+
+test("an accepted audience lapses unless another exchange succeeds, and a cached key does not renew it", async () => {
+  const s = await warm();
+  const at = async (minutes: number, bearer?: string, message: unknown = LIST) => {
+    s.state.now = NOW + minutes * MINUTE;
+    s.state.exchanges = 0;
+    const res = await s.handle(request(bearer ?? token({}, {}, undefined, s.state.now), message));
+    await s.settle();
+    return [res.status, s.state.exchanges];
+  };
+  const caller = token();
+  assert.deepEqual(await at(10, caller, CALL), [200, 1], "a successful exchange renews it");
+  assert.deepEqual(await at(14, caller, CALL), [200, 0], "a cached key");
+  assert.deepEqual(await at(24), [200, 0], "14 minutes after the last exchange");
+  assert.deepEqual(await at(26), [200, 1], "16 minutes after the last exchange");
+});
+
+function streamedRequest(bearer: string, source: UnderlyingDefaultSource<Uint8Array>, ip = "192.0.2.1"): Request {
+  return new Request("https://mcp.assemblyai.com/mcp", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${bearer}`, "x-forwarded-for": ip },
+    body: new ReadableStream<Uint8Array>(source, { highWaterMark: 0 }),
+    duplex: "half",
+  } as RequestInit);
+}
+
+test("a request refused while its body is still arriving lets go of the body", async (t) => {
+  const unhandled = t.mock.fn();
+  process.on("unhandledRejection", unhandled);
+  t.after(() => process.off("unhandledRejection", unhandled));
+  let answer = () => Response.json({ api_key: API_KEY });
+  const s = await warm({ exchange: () => answer() });
+  const refusals: Array<[number, () => Response]> = [
+    [401, () => Response.json({ detail: "Invalid access token" }, { status: 401 })],
+    [403, () => Response.json({ detail: "Missing required scope: aai:api" }, { status: 403 })],
+    [503, () => new Response("{}", { status: 500 })],
+    [429, () => Response.json({ detail: "Invalid access token" }, { status: 401 })],
+  ];
+  for (const [status, refuse] of refusals) {
+    answer = refuse;
+    const ip = `refused-${status}`;
+    if (status === 429) for (let i = 0; i < 30; i++) await s.handle(request(token(), CALL, ip));
+    for (const oversized of [false, true]) {
+      let cancelled = false;
+      let sent = false;
+      const res = await s.handle(streamedRequest(token(), {
+        pull(controller) {
+          if (sent) return new Promise(() => {});
+          sent = true;
+          controller.enqueue(Buffer.from(oversized ? " ".repeat(17 * 1024) : "{"));
+        },
+        cancel: () => void (cancelled = true),
+      }, ip));
+      await s.settle();
+      assert.equal(res.status, status);
+      assert.equal(cancelled, true, `${status}, ${oversized ? "oversized" : "stalled"}`);
+    }
+    const broken = await s.handle(streamedRequest(token(), { pull: (controller) => controller.error(new Error("aborted")) }, ip));
+    assert.equal(broken.status, status);
+  }
+  await s.settle();
+  assert.equal(unhandled.mock.callCount(), 0);
+});
+
+test("a token that expires or is refused while its body is read is not waved through", async () => {
+  let answer = () => Response.json({ api_key: API_KEY });
+  const s = await warm({ exchange: () => answer() });
+  answer = () => Response.json({ detail: "Invalid access token" }, { status: 401 });
+  const during = (event: () => unknown): UnderlyingDefaultSource<Uint8Array> => ({
+    async pull(controller) {
+      await event();
+      controller.enqueue(Buffer.from(JSON.stringify(LIST)));
+      controller.close();
+    },
+  });
+  const revoked = token();
+  assert.equal((await s.handle(streamedRequest(revoked, during(() => s.handle(request(revoked, CALL)))))).status, 401);
+
+  const expiring = token({ exp: Math.floor(NOW / 1000) + 10 });
+  s.state.exchanges = 0;
+  assert.equal((await s.handle(streamedRequest(expiring, during(() => (s.state.now += 11_000))))).status, 401);
   assert.equal(s.state.exchanges, 1);
 });
 
