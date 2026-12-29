@@ -4615,6 +4615,27 @@ async function run() {
     });
   }
 
+  // validateAudioUrl redacts upload tokens on mistyped, non-HTTP, or missing schemes
+  {
+    const token = "SECRET_UPLOAD_TOKEN_1234567890";
+    await withClientServer(async (client) => {
+      for (const [label, badUrl] of [
+        ["mistyped scheme", `htps://mcp.assemblyai.com/upload/${token}`],
+        ["ftp scheme", `ftp://mcp.assemblyai.com/upload/${token}`],
+        ["missing scheme", `mcp.assemblyai.com/upload/${token}`],
+      ] as const) {
+        resetMock([]);
+        const result = await callTool(client, "submit_transcript", { audio_url: badUrl }, "k");
+        const text = result.content?.[0]?.text ?? "";
+        assert(
+          `submit_transcript redacts upload token on ${label}`,
+          result.isError === true && !text.includes(token) && text.includes("[redacted]") && calls.length === 0,
+          text
+        );
+      }
+    });
+  }
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);

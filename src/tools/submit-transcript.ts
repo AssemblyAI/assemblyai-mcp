@@ -60,8 +60,9 @@ function isHttpUrl(value: string): boolean {
 
 function validateAudioUrl(audioUrl: string): void {
   if (!isHttpUrl(audioUrl)) {
+    const safe = audioUrl.replace(/((?:\/|%2f)upload(?:\/|%2f))[^/?#]+/gi, "$1[redacted]");
     throw new AudioSourceError(
-      `audio_url must be an http:// or https:// URL, got ${JSON.stringify(audioUrl)}`,
+      `audio_url must be an http:// or https:// URL, got ${JSON.stringify(safe)}`,
       "bad_url",
     );
   }
