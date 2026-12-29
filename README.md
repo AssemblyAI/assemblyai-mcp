@@ -69,7 +69,7 @@ https://assembly.ai/wildfires.mp3"*.
 | `understand_transcript(transcript_id, speech_understanding)` | Run Speech Understanding on an already-completed transcript — translation, speaker identification, custom formatting, chaptered summarization, action items — without re-submitting the audio (LLM Gateway `/v1/understanding`). |
 | `summarize_transcript(transcript_id, style?, custom_prompt?, model?, max_tokens?)` | Freeform or custom-prompt summary of a completed transcript via the LLM Gateway. `style`: `bullets` (default), `paragraph`, `headline`, `action_items`, or `custom`. `model` takes any [LLM Gateway model id](https://llm-gateway.assemblyai.com/v1/models) (default `claude-haiku-5-5`); `max_tokens` caps the output (default 4000 for `claude-haiku-5-5`, 1000 for other models; max 8000). |
 | `delete_transcript(transcript_id)` | Permanently delete a transcript and its data. Irreversible — only on explicit user request. |
-| `create_upload_url()` | For a local file: returns a 10-minute link and a `curl` command. The agent uploads the file (up to 4.5 MB) and gets an `upload_url` to pass to `submit_transcript`. Only offered when `UPLOAD_TOKEN_SECRET` is set. |
+| `create_upload_url()` | For a local file: returns a `curl` command that works for 10 minutes. The agent uploads the file (up to 4.5 MB) and gets an `upload_url` to pass to `submit_transcript`. Only offered when `UPLOAD_TOKEN_SECRET` is set. |
 | `create_speech(text, voice_id?, language?, format?, delivery?)` | Text to speech (Streaming TTS). `delivery: "file"` (default) returns a `curl` command with a 5-minute TTS-only token; the agent runs it and the audio is saved on the user's computer (up to 5,000 characters, billed when it runs). `delivery: "inline"` returns MP3 audio in the tool result (up to 1,000 characters). Billed per character. Only offered when `TTS_ENABLED=1`. |
 
 **Typical agent flow:** `submit_transcript` → poll `get_transcript` until
@@ -178,7 +178,7 @@ keys only work against its own API.
 | `ASSEMBLYAI_OAUTH_EXCHANGE_ORIGIN` | `https://www.assemblyai.com` | Where access tokens are exchanged for API keys |
 | `ASSEMBLYAI_BASE_URL` | `https://api.assemblyai.com` | The AssemblyAI API |
 | `ASSEMBLYAI_LLM_GATEWAY_BASE_URL` | `https://llm-gateway.assemblyai.com` | The LLM Gateway |
-| `UPLOAD_TOKEN_SECRET` | unset | 32+ random characters. Encrypts the API key inside upload links; without it, `create_upload_url` is not offered. Rotating it invalidates open links. |
+| `UPLOAD_TOKEN_SECRET` | unset | 32+ random characters. Encrypts the API key inside upload tokens; without it, `create_upload_url` is not offered. Rotating it invalidates every token issued before. |
 | `PUBLIC_HOSTS` | unset | Comma-separated hostnames (no scheme) this deployment may put in the links it hands out, for a self-hosted domain. `mcp.assemblyai.com`, local hosts and the deployment's own Vercel hostnames are always allowed. A request for any other host gets `https://mcp.assemblyai.com` in its links. |
 | `TTS_ENABLED` | unset | `1` offers the `create_speech` tool (text to speech). Any other value, or unset: the tool is not listed. |
 | `ASSEMBLYAI_TTS_BASE_URL` | `https://tts.us.assemblyai.com` | The Streaming TTS API (`https://tts.eu.assemblyai.com` for the EU data zone) |
@@ -309,7 +309,7 @@ One row per feature. A PR names the rows it changes (see `.github/pull_request_t
 | Summarize | `summarize_transcript` | `src/tools/summarize-transcript.ts`, `src/llm-gateway.ts`, `src/progress.ts` | `smoke-test.ts`, `progress-test.ts` | |
 | Speech Understanding | `understand_transcript` | `src/tools/understand-transcript.ts`, `src/llm-gateway.ts`, `src/speech-understanding-schema.ts`, `src/progress.ts` | `smoke-test.ts`, `progress-test.ts` | |
 | Delete a transcript | `delete_transcript` | `src/tools/delete-transcript.ts` | `smoke-test.ts` | |
-| Local file upload | `create_upload_url`, `POST /upload/<token>` | `src/tools/create-upload-url.ts`, `src/upload-token.ts`, `app/upload/[token]/route.ts`, `src/assemblyai.ts` | `smoke-test.ts`, `request-timeout-test.ts` | `UPLOAD_TOKEN_SECRET` |
+| Local file upload | `create_upload_url`, `POST /upload` | `src/tools/create-upload-url.ts`, `src/upload-token.ts`, `app/upload/[[...token]]/route.ts`, `src/assemblyai.ts` | `smoke-test.ts`, `request-timeout-test.ts` | `UPLOAD_TOKEN_SECRET` |
 | Text to speech | `create_speech` | `src/tools/create-speech.ts`, `src/tts.ts` | `tts-test.ts` | `TTS_ENABLED=1` |
 | MCP endpoint | `/mcp` | `app/mcp/[[...path]]/route.ts`, `src/server.ts`, `src/instructions.ts`, `src/json-body.ts`, `src/deadline.ts` | `smoke-test.ts`, `mcp-route-test.ts`, `oauth-test.ts` (CORS and browser retry guidance) | |
 | Claude plugin bundle | `plugins/assemblyai/` | `.claude-plugin/plugin.json`, `.claude-plugin/icon.png`, `.mcp.json`, `skills/assemblyai-workflows/SKILL.md` within the plugin folder | `claude plugin validate --strict --profile directory plugins/assemblyai` | |

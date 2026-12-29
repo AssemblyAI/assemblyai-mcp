@@ -9,14 +9,28 @@ function json(status: number, body: unknown): Response {
   return Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 }
 
-async function handle(req: Request, { params }: { params: Promise<{ token: string }> }) {
+async function handle(req: Request, { params }: { params: Promise<{ token?: string[] }> }) {
   const start = Date.now();
   if (!uploadsConfigured()) return json(404, { error: "Local file uploads are not enabled on this server." });
-  const { token } = await params;
+  // Vercel logs request paths, so a token in the path is refused, not read.
+  if ((await params).token) {
+    return json(410, {
+      error:
+        "Upload tokens are no longer accepted in the URL. Call create_upload_url again and run the new command as it is given.",
+    });
+  }
+  const token = /^Bearer +([\w-]+)$/i.exec(req.headers.get("authorization") ?? "")?.[1];
+  if (!token) {
+    return json(401, {
+      error:
+        "Send the upload token in an `Authorization: Bearer` header, as in the command from create_upload_url. " +
+        "Never put it in the URL.",
+    });
+  }
   const apiKey = readUploadToken(token);
   if (!apiKey) {
     return json(401, {
-      error: "This upload link is invalid or has expired. Call create_upload_url again for a new one.",
+      error: "This upload token is invalid or has expired. Call create_upload_url again and use the new command or headers.",
     });
   }
 

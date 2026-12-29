@@ -122,7 +122,7 @@ async function run() {
     process.env.ASSEMBLYAI_BASE_URL = base;
     process.env.ASSEMBLYAI_LLM_GATEWAY_BASE_URL = base;
     const { AssemblyAIError, getTranscript, requestWithRetry, uploadFile } = await import("./assemblyai");
-    const { POST: uploadPost } = await import("../app/upload/[token]/route");
+    const { POST: uploadPost } = await import("../app/upload/[[...token]]/route");
     const { createUploadToken } = await import("./upload-token");
     const { LLM_GATEWAY_TIMEOUT_MS, summarizeViaLlmGateway, understandTranscript } = await import("./llm-gateway");
     const { registerTools } = await import("./server");
@@ -337,12 +337,12 @@ async function run() {
           String(emptyErr)
         );
         const resEmpty = await uploadPost(
-          new realReq(`https://mcp.example.com/upload/${token}`, {
+          new realReq("https://mcp.example.com/upload", {
             method: "POST",
-            headers: { "content-type": "application/octet-stream" },
+            headers: { "content-type": "application/octet-stream", authorization: `Bearer ${token}` },
             body: new Uint8Array([1, 2, 3]),
           }),
-          { params: Promise.resolve({ token }) }
+          { params: Promise.resolve({}) }
         );
         const emptyJson = (await resEmpty.json()) as { error?: string };
         assert(
@@ -366,12 +366,12 @@ async function run() {
           String(timeoutErr)
         );
         const resTimeout = await uploadPost(
-          new realReq(`https://mcp.example.com/upload/${token}`, {
+          new realReq("https://mcp.example.com/upload", {
             method: "POST",
-            headers: { "content-type": "application/octet-stream" },
+            headers: { "content-type": "application/octet-stream", authorization: `Bearer ${token}` },
             body: new Uint8Array([1, 2, 3]),
           }),
-          { params: Promise.resolve({ token }) }
+          { params: Promise.resolve({}) }
         );
         assert(
           "13. upload route preserves 502 gateway status on upstream timeout",
@@ -402,12 +402,12 @@ async function run() {
         Date.now = () => (nowCalls++ === 0 ? baseNow : baseNow + 56_000);
         try {
           const exhausted = await uploadPost(
-            new realReq(`https://mcp.example.com/upload/${token}`, {
+            new realReq("https://mcp.example.com/upload", {
               method: "POST",
-              headers: { "content-type": "application/octet-stream" },
+              headers: { "content-type": "application/octet-stream", authorization: `Bearer ${token}` },
               body: new Uint8Array([1, 2, 3]),
             }),
-            { params: Promise.resolve({ token }) }
+            { params: Promise.resolve({}) }
           );
           assert(
             "13. upload route bounds timeout by elapsed read time and skips fetch when budget exhausted",
@@ -429,12 +429,12 @@ async function run() {
             { status: 401 }
           )) as typeof fetch;
         const drop401 = await uploadPost(
-          new realReq(`https://mcp.example.com/upload/${token}`, {
+          new realReq("https://mcp.example.com/upload", {
             method: "POST",
-            headers: { "content-type": "application/octet-stream" },
+            headers: { "content-type": "application/octet-stream", authorization: `Bearer ${token}` },
             body: new Uint8Array([1, 2, 3]),
           }),
-          { params: Promise.resolve({ token }) }
+          { params: Promise.resolve({}) }
         );
         assert(
           "14. upload route preserves 401 when AssemblyAI error body drops",
@@ -472,13 +472,13 @@ async function run() {
           },
         });
         const badCancelRes = await uploadPost(
-          new realReq(`https://mcp.example.com/upload/${token}`, {
+          new realReq("https://mcp.example.com/upload", {
             method: "POST",
-            headers: { "content-type": "application/octet-stream" },
+            headers: { "content-type": "application/octet-stream", authorization: `Bearer ${token}` },
             body: cancelRejectStream,
             duplex: "half",
           } as RequestInit),
-          { params: Promise.resolve({ token }) }
+          { params: Promise.resolve({}) }
         );
         assert(
           "14. oversized upload whose stream.cancel() rejects still returns 413, not 400",
@@ -492,12 +492,12 @@ async function run() {
             headers: { "Content-Type": "application/json", "Retry-After": "30" },
           })) as typeof fetch;
         const limitedRes = await uploadPost(
-          new realReq(`https://mcp.example.com/upload/${token}`, {
+          new realReq("https://mcp.example.com/upload", {
             method: "POST",
-            headers: { "content-type": "application/octet-stream" },
+            headers: { "content-type": "application/octet-stream", authorization: `Bearer ${token}` },
             body: new Uint8Array([1, 2, 3]),
           }),
-          { params: Promise.resolve({ token }) }
+          { params: Promise.resolve({}) }
         );
         assert(
           "15. upload route forwards Retry-After header on HTTP 429",

@@ -67,7 +67,7 @@ function validateAudioUrl(audioUrl: string): void {
   }
 }
 
-const UPLOAD_LINK_PATH = /^\/upload\/[^/]+\/?$/i;
+const UPLOAD_LINK_PATH = /^\/upload(?:\/|$)/i;
 const TRAILING_DOTS = /(?<!\.)\.+$/;
 /** Division slash, fraction slash, big solidus and big reverse solidus. */
 const SLASH_LOOKALIKES = /[\u2044\u2215\u29F8\u29F9]/g;
