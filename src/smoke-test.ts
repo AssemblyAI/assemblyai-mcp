@@ -4753,6 +4753,45 @@ async function run() {
     );
   });
 
+  await withClientServer(async (client) => {
+    const count = 150_000;
+    const last = count - 1;
+    const range = `(start=${last}ms end=${count}ms from audio start)`;
+    const list = <T>(item: (i: number) => T) => Array.from({ length: count }, (_, i) => item(i));
+    const span = (i: number) => ({ start: i, end: i + 1 });
+    const translated = () => ({
+      utterances: list((i) => ({ speaker: "A", text: "hi", ...span(i), translated_texts: { es: `hola ${i}` } })),
+    });
+    const highlights = () => ({
+      auto_highlights_result: { status: "success", results: [{ count, rank: 1, text: "hi", timestamps: list(span) }] },
+    });
+    const entities = () => ({ entities: list((i) => ({ entity_type: "person_name", text: `P${i}`, ...span(i) })) });
+
+    const cases: Array<[string, () => object, string]> = [
+      ["translated utterances", translated, `es: hola ${last}`],
+      ["entities", entities, `person_name: P${last} @ 2:29–2:30 ${range}`],
+      ["highlights", highlights, `"hi" @ 2:29–2:30 ${range}`],
+    ];
+    for (const [name, build, expected] of cases) {
+      resetMock([() => jsonResponse(200, { id: "txn-big", status: "completed", text: "hi", ...build() })]);
+      const res = await callTool(client, "get_transcript", { transcript_id: "txn-big" }, "k");
+      const text = res.content?.[0]?.text ?? "";
+      assert(`get_transcript returns ${count} ${name}`, !res.isError && text.endsWith(expected), text.slice(-200));
+    }
+
+    resetMock([() => jsonResponse(200, { ...translated(), speech_understanding: { response: { translation: { status: "success" } } } })]);
+    const understood = await callTool(client, "understand_transcript", {
+      transcript_id: "txn-big",
+      speech_understanding: { request: { translation: { target_languages: ["es"] } } },
+    }, "k");
+    const understoodText = understood.content?.[0]?.text ?? "";
+    assert(
+      `understand_transcript returns ${count} translated utterances`,
+      !understood.isError && understoodText.includes(`es: hola ${last}`),
+      understoodText.slice(0, 200)
+    );
+  });
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);

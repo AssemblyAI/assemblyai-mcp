@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { understandTranscript } from "../llm-gateway";
 import { speechUnderstandingSchema, validateSpeakerMetadata } from "../speech-understanding-schema";
 import {
+  appendLines,
   normalizeTranslatedTexts,
   normalizeTranslatedUtterances,
   renderTranslations,
@@ -79,13 +80,13 @@ export function registerUnderstandTranscript(server: McpServer): void {
         const utterances = normalizeTranslatedUtterances(response.utterances);
 
         if (translatedTexts) {
-          lines.push(...renderTranslations(translatedTexts));
+          appendLines(lines, renderTranslations(translatedTexts));
         }
         if (utterances?.some(u => u.translated_texts)) {
-          lines.push(...renderTranslatedUtterances(utterances));
+          appendLines(lines, renderTranslatedUtterances(utterances));
         }
         if (response.speech_understanding?.response) {
-          lines.push(...renderSpeechUnderstanding(response.speech_understanding.response));
+          appendLines(lines, renderSpeechUnderstanding(response.speech_understanding.response));
         }
         if (lines.length === 1) {
           lines.push("", "(no feature results returned — check the requested features and transcript)");
