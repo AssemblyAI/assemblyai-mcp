@@ -523,6 +523,22 @@ async function run() {
             String(urlErr)
           );
         }
+
+        globalThis.fetch = (async () =>
+          new Response(null, { status: 304 })) as typeof fetch;
+        const status304 = await uploadPost(
+          new realReq(`https://mcp.example.com/upload/${token}`, {
+            method: "POST",
+            headers: { "content-type": "application/octet-stream" },
+            body: new Uint8Array([1, 2, 3]),
+          }),
+          { params: Promise.resolve({ token }) }
+        );
+        assert(
+          "17. upload route clamps non-4xx/5xx upstream status (304) to 502 instead of throwing TypeError",
+          status304.status === 502,
+          `status=${status304.status}`
+        );
       } finally {
         globalThis.fetch = oldFetch;
       }
