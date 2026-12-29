@@ -37,11 +37,15 @@ export function log(event: LogEvent) {
   );
 }
 
+const BASE64_SECRET_RE =
+  /(?<![A-Za-z0-9+/._\\-])(?=[A-Za-z0-9+/=]{24,})(?:(?=[A-Za-z0-9+/]*[+=])[A-Za-z0-9+/]{22,}={0,2}|(?=[A-Za-z0-9/]*\/)(?=[A-Za-z0-9/]*[A-Z])(?=[A-Za-z0-9/]*[a-z])(?=[A-Za-z0-9/]*\d)[A-Za-z0-9/]{24,})(?![A-Za-z0-9+/=._-])/g;
+
 /** Some API errors echo request values: strip URLs and long opaque tokens before they reach logs. */
 export function scrubForLog(text: string | undefined): string | undefined {
   if (!text) return text;
   return text
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>)]+/gi, "[url]")
+    .replace(BASE64_SECRET_RE, "[redacted]")
     .replace(/\b[A-Za-z0-9_\-]{24,}\b/g, "[redacted]");
 }
 
