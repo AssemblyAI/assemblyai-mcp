@@ -11,7 +11,7 @@ Use the connected AssemblyAI MCP tools and their current schemas. Authenticate t
 
 Determine the source and requested result before submitting a job. Reuse a completed transcript when its existing features support the request. Ask for a missing transcript ID; do not imply that listing or searching the account is available unless a connected tool supports it.
 
-For an accessible audio/video URL, pass it as `audio_url` to `submit_transcript`. A web page containing a player is not necessarily a downloadable media URL. If a link is inaccessible, ask for an accessible direct media link rather than repeatedly submitting it.
+For an accessible audio/video URL, pass it as `audio_url` to `submit_transcript`. Google Drive share links and GitHub file pages work too: pass them unchanged, and the server submits the download link behind them. Any other web page containing a player is not necessarily a downloadable media URL. If a link is inaccessible, ask for an accessible direct media link rather than repeatedly submitting it.
 
 For a local file, use `create_upload_url` only when the tool is available and the Claude app can upload the file. Follow the returned instructions and limits. If the app cannot make the upload request, explain the limitation and offer an accessible media URL or an upload from the user's own computer. Never move media to a public host without the user's authorization. Use a host-provided attachment input only when the current tool schema and host support it.
 
