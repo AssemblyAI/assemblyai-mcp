@@ -1238,6 +1238,62 @@ async function run() {
     }
   }
 
+  // Tokens expired inside EXP_SKEW_MS (or expiring during exchange) must not enter cache and evict live entries.
+  {
+    clearExchangeCache();
+    let clock = NOW;
+    const origLog = console.log;
+    console.log = () => {};
+    try {
+      let exchanges = 0;
+      const deps: ExchangeDeps = {
+        fetch: async () => {
+          exchanges++;
+          return keyResponse(`k-${exchanges}`);
+        },
+        serviceToken: async () => "vercel-oidc-token",
+        now: () => clock,
+        timeoutMs: 10_000,
+      };
+      const handler = withOAuthExchange(async () => new Response("ok"), deps);
+      const oldestLive = accessToken(undefined, "live-0");
+      for (let i = 0; i < 1000; i++) {
+        await handler(mcpRequest(i === 0 ? oldestLive : accessToken(undefined, `live-${i}`)));
+      }
+      const skewExpired = accessToken(clock - 30_000, "skew-expired");
+      const skewRes = await handler(mcpRequest(skewExpired));
+      const beforeRecheck = exchanges;
+      await handler(mcpRequest(oldestLive));
+      assert(
+        "EXP_SKEW_MS expired token does not evict a live entry from a full cache",
+        skewRes.status === 200 && exchanges === beforeRecheck,
+        `skewStatus=${skewRes.status} before=${beforeRecheck} after=${exchanges}`
+      );
+      const almostExpired = accessToken(clock + 1_000, "mid-flight-expired");
+      const raceDeps: ExchangeDeps = {
+        fetch: async () => {
+          exchanges++;
+          clock += 2000;
+          return keyResponse("k-mid-flight");
+        },
+        serviceToken: async () => "vercel-oidc-token",
+        now: () => clock,
+        timeoutMs: 10_000,
+      };
+      const raceHandler = withOAuthExchange(async () => new Response("ok"), raceDeps);
+      await raceHandler(mcpRequest(almostExpired));
+      const beforeLive = exchanges;
+      await handler(mcpRequest(oldestLive));
+      assert(
+        "token expiring during exchange does not evict a live entry from a full cache",
+        exchanges === beforeLive,
+        `before=${beforeLive} after=${exchanges}`
+      );
+    } finally {
+      console.log = origLog;
+    }
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 }
