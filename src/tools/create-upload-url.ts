@@ -46,6 +46,7 @@ export function registerCreateUploadUrl(server: McpServer): void {
       const command = `curl -sS -X POST -H 'Content-Type: application/octet-stream' --data-binary @'/path/to/file' '${uploadLink.replaceAll("'", "'\\''")}'`;
       // PowerShell aliases curl to Invoke-WebRequest and reads @" as a here-string; cmd.exe keeps single quotes literally.
       const windowsCommand = `curl.exe -sS -X POST -H "Content-Type: application/octet-stream" --data-binary "@C:\\path\\to\\file" "${uploadLink.replaceAll('"', '\\"')}"`;
+      const powershellCommand = `curl.exe -sS -X POST -H 'Content-Type: application/octet-stream' --data-binary '@C:\\path\\to\\file' '${uploadLink.replace(/['\u2018\u2019\u201A\u201B]/g, "$&$&")}'`;
       log({
         event: "tool_call",
         tool: "create_upload_url",
@@ -80,7 +81,8 @@ export function registerCreateUploadUrl(server: McpServer): void {
             text:
               `Upload link created (expires in ${UPLOAD_TTL_MS / 60000} minutes, files up to 4.5 MB).\n\n` +
               `On macOS/Linux, replace /path/to/file and run:\n${command}\n\n` +
-              `On Windows (PowerShell or Command Prompt), replace C:\\path\\to\\file and run:\n${windowsCommand}\n\n` +
+              `On Windows Command Prompt (cmd.exe), replace C:\\path\\to\\file and run:\n${windowsCommand}\n\n` +
+              `On Windows PowerShell, replace C:\\path\\to\\file and run:\n${powershellCommand}\n\n` +
               `${quoting}\n\n` +
               guidance,
           },
@@ -92,7 +94,8 @@ export function registerCreateUploadUrl(server: McpServer): void {
           max_bytes: MAX_UPLOAD_BYTES,
           command,
           windows_command: windowsCommand,
-          next_step: `Replace /path/to/file in command (or C:\\path\\to\\file in windows_command on Windows) with the file path and run it. ${quoting} ${guidance}`,
+          powershell_command: powershellCommand,
+          next_step: `Replace /path/to/file in command (C:\\path\\to\\file in windows_command on Command Prompt, or C:\\path\\to\\file in powershell_command on PowerShell) with the file path and run it. ${quoting} ${guidance}`,
         },
       };
     }

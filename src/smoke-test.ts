@@ -4615,6 +4615,32 @@ async function run() {
     });
   }
 
+  // create_upload_url gives PowerShell its own single-quoted command instead of directing it to double-quoted windows_command
+  {
+    const prevSecret = process.env.UPLOAD_TOKEN_SECRET;
+    process.env.UPLOAD_TOKEN_SECRET = "s".repeat(40);
+    try {
+      await withClientServer(async (client) => {
+        const res = await callTool(client, "create_upload_url", {}, "k");
+        const text = res.content?.[0]?.text ?? "";
+        const ps = String(res.structuredContent?.powershell_command ?? "");
+        const url = String(res.structuredContent?.upload_link ?? "");
+        assert(
+          "create_upload_url separates Command Prompt and single-quoted PowerShell commands",
+          !text.includes("On Windows (PowerShell or Command Prompt)") &&
+            text.includes("On Windows Command Prompt (cmd.exe)") &&
+            text.includes("On Windows PowerShell") &&
+            ps.startsWith("curl.exe -sS -X POST -H 'Content-Type: application/octet-stream' --data-binary '@C:\\path\\to\\file' '") &&
+            ps.endsWith(`'${url}'`),
+          JSON.stringify({ text: text.slice(0, 400), ps })
+        );
+      });
+    } finally {
+      if (prevSecret === undefined) delete process.env.UPLOAD_TOKEN_SECRET;
+      else process.env.UPLOAD_TOKEN_SECRET = prevSecret;
+    }
+  }
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);
