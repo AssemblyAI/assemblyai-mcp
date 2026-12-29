@@ -226,7 +226,7 @@ export async function getTranscript(
     "GET",
     transcriptPath(transcriptId)
   );
-  if (!isRecord(record) || typeof record.status !== "string") {
+  if (!isRecord(record) || typeof record.id !== "string" || record.id.length === 0 || typeof record.status !== "string") {
     throw new AssemblyAIError("AssemblyAI returned an invalid transcript record.", 502);
   }
   return record;

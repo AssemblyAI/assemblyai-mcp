@@ -273,6 +273,13 @@ try {
     mock([() => new Response("deleted", { status: 200 })]);
     await deleteTranscript("test-key", "txn-retry");
   });
+  for (const body of ['{"status":"completed"}', '{"id":"","status":"completed"}', '{"id":"txn-retry"}']) {
+    await test(`#239 getTranscript rejects an incomplete record: ${body}`, async () => {
+      const count = mock([() => new Response(body, { status: 200 })]);
+      await assert.rejects(get, claimsNothing);
+      assert.equal(count(), 1);
+    });
+  }
   await test("#239 a 304 is not reported as a successful delete", async () => {
     const count = mock([() => new Response(null, { status: 304 })]);
     await assert.rejects(() => deleteTranscript("test-key", "txn-retry"), claimsNothing);
