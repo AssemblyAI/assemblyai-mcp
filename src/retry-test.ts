@@ -273,6 +273,20 @@ try {
     mock([() => new Response("deleted", { status: 200 })]);
     await deleteTranscript("test-key", "txn-retry");
   });
+  await test("#239 a 304 is not reported as a successful delete", async () => {
+    const count = mock([() => new Response(null, { status: 304 })]);
+    await assert.rejects(() => deleteTranscript("test-key", "txn-retry"), claimsNothing);
+    assert.equal(count(), 1);
+  });
+  for (const [name, call] of singleAttemptCalls) {
+    if (name === "delete" || name === "redacted audio") continue;
+    await test(`#239 non-JSON 200: ${name} warns once and is not retried`, async () => {
+      const count = mock([() => new Response("<html>proxy</html>", { status: 200 })]);
+      await assert.rejects(call, (err: unknown) =>
+        mayHaveGoneThrough(err) && !/No response arrived/.test((err as Error).message));
+      assert.equal(count(), 1);
+    });
+  }
   await test("real HTTP 404 socket drop: no replay and preserves 404 status", async () => {
     realHttp([{ status: 404, body: '{"error":', drop: true }]);
     await assert.rejects(get, (err: unknown) => err instanceof AssemblyAIError && err.status === 404);

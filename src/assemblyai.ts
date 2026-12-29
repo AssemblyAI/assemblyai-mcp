@@ -427,6 +427,9 @@ async function attemptRequest<T>(
       continue;
     }
     if (response.status >= 400) throw errorFromText(response.status, text, retryAfterSeconds);
+    if (!response.ok) {
+      throw new AssemblyAIError(`AssemblyAI returned an unexpected response (HTTP ${response.status}).`, 502);
+    }
     if (allowNonJsonSuccess) return undefined as T;
     try {
       return JSON.parse(text) as T;
