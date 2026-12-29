@@ -56,7 +56,8 @@ export function registerCreateUploadUrl(server: McpServer): void {
       const quoting =
         `Use the file's full path, not ~ or a variable such as $HOME. In command, keep the single quotes and ` +
         `write each ' in the path as '\\''. In windows_command, keep the double quotes only in Command Prompt, and ` +
-        `use PowerShell if the path has a %. In PowerShell, always put single quotes around the @ and path instead, ` +
+        `use PowerShell if the path has a % or ! (delayed expansion) or ends with a backslash before the closing ". ` +
+        `In PowerShell, always put single quotes around the @ and path instead, ` +
         `and double each single quote in the path, curly ones included.`;
       // Claude Code shows the model only structuredContent.
       const guidance =
