@@ -345,7 +345,7 @@ async function mintToken(
         throw new AssemblyAIError("The token service returned an invalid response.", 502);
       }
       const { token } = body as { token?: unknown };
-      if (typeof token !== "string" || token.trim().length === 0) {
+      if (typeof token !== "string" || token.trim().length === 0 || !/^[\x21-\x7e]+$/.test(token)) {
         throw new AssemblyAIError("The token service returned no token.", 502);
       }
       return token;
