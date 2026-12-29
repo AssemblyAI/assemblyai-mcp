@@ -122,6 +122,46 @@ async function runCase() {
   const known = new Set([...toolNames, ...tools.flatMap((tool) => Object.keys(tool.inputSchema.properties ?? {})), "transcript_id"]);
   for (const name of mentioned) assert.ok(known.has(name), `instructions name ${name}, which this server does not offer`);
 
+  // Clients show MCP prompts as commands, such as /mcp__assemblyai__transcribe in Claude Code.
+  const rpc = async (method: string, params: object = {}) => {
+    const res = await POST(new Request("http://localhost/mcp", {
+      method: "POST",
+      headers: { ...headers, accept: "application/json, text/event-stream", "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 3, method, params }),
+    }));
+    const line = (await res.text()).split("\n").find((l) => l.startsWith("data:"));
+    assert.ok(line, `${method} answers`);
+    return JSON.parse(line.slice(5));
+  };
+  assert.ok(initialized.result.capabilities.prompts, "initialize offers prompts");
+  const prompts: { name: string; description: string; arguments: { name: string; required: boolean }[] }[] =
+    (await rpc("prompts/list")).result.prompts;
+  assert.deepEqual(prompts.map((p) => [p.name, ...p.arguments.map((a) => a.name)].join(" ")),
+    ["transcribe recording", "meeting-notes recording", "translate language recording"]);
+  for (const prompt of prompts) {
+    assert.ok(prompt.description, `${prompt.name} has a description`);
+    assert.ok(prompt.arguments.every((a) => a.required), `${prompt.name} arguments are required`);
+    const { messages } = (await rpc("prompts/get", {
+      name: prompt.name, arguments: { recording: "https://example.com/standup.mp3", language: "German" },
+    })).result;
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0].role, "user");
+    const text: string = messages[0].content.text;
+    assert.ok(text.includes("https://example.com/standup.mp3"), `${prompt.name} passes on the recording`);
+    assert.equal(text.includes("German"), prompt.name === "translate");
+    const named = [...text.matchAll(/`(\w+)`/g)].map((match) => match[1] ?? "");
+    for (const name of named) assert.ok(known.has(name), `${prompt.name} names ${name}, which this server does not offer`);
+    assert.equal(named.includes("create_upload_url"), Boolean(process.env.UPLOAD_TOKEN_SECRET));
+    assert.equal((await rpc("prompts/get", { name: prompt.name, arguments: {} })).error?.code, -32602);
+  }
+
+  mock.module("next/headers", { namedExports: { headers: async () => new Headers({ host: "localhost:3000" }) } });
+  // @ts-expect-error this project has no react-dom types
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { default: Home } = await import("../app/page");
+  const homepage = renderToStaticMarkup(await Home());
+  for (const { name } of prompts) assert.ok(homepage.includes(`<code>${name}</code>`), `the homepage lists the ${name} prompt`);
+
   // A batch that cancels its own request must still get a complete response (#204).
   const selfCancel = await POST(new Request("http://localhost/mcp", {
     method: "POST",

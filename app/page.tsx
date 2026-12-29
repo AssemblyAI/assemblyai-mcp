@@ -13,6 +13,11 @@ const TOOLS = [
 ];
 const UPLOAD_TOOL = { name: "create_upload_url", what: "Upload a local file (up to 4.5 MB) to transcribe" };
 const SPEECH_TOOL = { name: "create_speech", what: "Turn text into spoken audio (billed per character)" };
+const PROMPTS = [
+  { name: "transcribe", what: "Get the full transcript of a recording" },
+  { name: "meeting-notes", what: "Get a summary, the decisions, and who agreed to do what" },
+  { name: "translate", what: "Transcribe a recording and translate it" },
+];
 
 const css = `
   :root { --bg:#f6f7fb; --fg:#16192b; --muted:#5b6078; --card:#fff; --line:#d9dcea; --accent:#2f5bea; color-scheme: light; }
@@ -66,6 +71,18 @@ export default async function Home() {
             <li key={t.name}>
               <code>{t.name}</code>
               <span>{t.what}</span>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section>
+        <h2>Prompts</h2>
+        <ul>
+          {PROMPTS.map((p) => (
+            <li key={p.name}>
+              <code>{p.name}</code>
+              <span>{p.what}</span>
             </li>
           ))}
         </ul>

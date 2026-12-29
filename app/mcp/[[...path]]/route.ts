@@ -6,12 +6,14 @@ import { withRequestClock } from "../../../src/deadline";
 import { serverInstructions } from "../../../src/instructions";
 import { withJsonBodyCheck } from "../../../src/json-body";
 import { RESOURCE_METADATA_PATH, withMissingCredentialsChallenge, withOAuthExchange } from "../../../src/oauth";
+import { registerPrompts } from "../../../src/prompts";
 import { registerTools } from "../../../src/server";
 
 // mcp-handler matches the req.url pathname exactly.
 const handler = createMcpHandler(
   (server) => {
     registerTools(server);
+    registerPrompts(server);
   },
   {
     serverInfo: { name: manifest.name, version: manifest.version },
