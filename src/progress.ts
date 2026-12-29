@@ -10,7 +10,7 @@ export async function withProgress<T>(
   work: () => Promise<T>
 ): Promise<T> {
   const progressToken = extra._meta?.progressToken;
-  if (progressToken === undefined) return work();
+  if (progressToken === undefined || extra.signal?.aborted) return work();
   let progress = 0;
   const timer = setInterval(() => {
     progress++;
@@ -18,9 +18,12 @@ export async function withProgress<T>(
       .sendNotification({ method: "notifications/progress", params: { progressToken, progress, message } })
       .catch(() => {});
   }, PROGRESS_INTERVAL_MS);
+  const stop = () => clearInterval(timer);
+  extra.signal?.addEventListener("abort", stop, { once: true });
   try {
     return await work();
   } finally {
     clearInterval(timer);
+    extra.signal?.removeEventListener("abort", stop);
   }
 }
