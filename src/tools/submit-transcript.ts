@@ -608,6 +608,9 @@ export function registerSubmitTranscript(server: McpServer): void {
         if (hasWebhookName !== hasWebhookValue) {
           throw new Error("Provide both webhook_auth_header_name and webhook_auth_header_value together, or omit both.");
         }
+        if (hasWebhookName && (!args.webhook_auth_header_name!.trim() || !args.webhook_auth_header_value!.trim())) {
+          throw new Error("webhook_auth_header_name and webhook_auth_header_value must be nonempty.");
+        }
         const locales = args.language_detection_options?.localization;
         if (locales && (locales.length > 1 || locales.some((code) => code !== "en_au" && code !== "en_uk"))) {
           throw new Error("language_detection_options.localization supports one English spelling locale. Choose en_au or en_uk.");
