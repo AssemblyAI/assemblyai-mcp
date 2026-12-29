@@ -32,9 +32,19 @@ import { transcriptIdSchema } from "../transcript-id";
 /** AssemblyAI's documented, permanent 400: "A redacted audio file for this transcript ID doesn't exist." */
 const REDACTED_AUDIO_MISSING = /doesn['’]t exist|does not exist/i;
 
-const REDACTED_AUDIO_MISSING_STEP =
-  "No redacted audio file exists for this transcript, and calling get_transcript again will not create one. " +
-  "To get redacted audio, submit the audio again with redact_pii: true and redact_pii_audio: true.";
+function missingAudioStep(record: TranscriptRecord, noSpeech: boolean): string {
+  if (!noSpeech) {
+    return "No redacted audio file exists for this transcript, and calling get_transcript again will not create one. " +
+      "To get redacted audio, submit the audio again with redact_pii: true and redact_pii_audio: true.";
+  }
+  if (record.redact_pii_audio_options?.return_redacted_no_speech_audio === true) {
+    return "No redacted audio file exists even though redact_pii_audio_options.return_redacted_no_speech_audio " +
+      "was already enabled. Do not poll again or repeat the same request.";
+  }
+  return "Silent recordings have no redacted audio file by default. Polling will not create one. " +
+    "If a file is required, check the original request for redact_pii_audio_options: { return_redacted_no_speech_audio: true }. " +
+    "If that option was missing or disabled, ask the user to approve a new paid transcription with it enabled.";
+}
 
 export function registerGetTranscript(server: McpServer): void {
   server.registerTool(
@@ -107,6 +117,8 @@ export function registerGetTranscript(server: McpServer): void {
           }
         }
         const shaped = shape(record, redactedAudioUrl, args.include_words === true);
+        const noSpeech = shaped.status === "completed" && (shaped.text === "" || shaped.text === null) &&
+          !shaped.error && !shaped.speakers?.length && !record.words?.length;
         if (redactedAudioPending) shaped.redacted_audio_pending = true;
         if (redactedAudioError) shaped.redacted_audio_error = redactedAudioError;
         if (shaped.status === "queued" || shaped.status === "processing") {
@@ -115,7 +127,7 @@ export function registerGetTranscript(server: McpServer): void {
         } else if (redactedAudioPending) {
           shaped.next_step = "The redacted audio is not ready yet. Call get_transcript again shortly to get redacted_audio_url.";
         } else if (redactedAudioMissing) {
-          shaped.next_step = REDACTED_AUDIO_MISSING_STEP;
+          shaped.next_step = missingAudioStep(record, noSpeech);
         }
         log({
           event: "tool_call",
@@ -127,7 +139,7 @@ export function registerGetTranscript(server: McpServer): void {
           latencyMs: Date.now() - start,
         });
         return {
-          content: [{ type: "text" as const, text: formatTranscript(shaped, record, redactedAudioMissing) }],
+          content: [{ type: "text" as const, text: formatTranscript(shaped, record, { noSpeech, redactedAudioMissing }) }],
           structuredContent: shaped as unknown as Record<string, unknown>,
         };
       } catch (err) {
@@ -262,8 +274,8 @@ function withoutStatus<T extends { status?: string }>(result: T): T {
 /** Some MCP clients show the model only content[].text, so everything the agent needs must appear here. */
 function formatTranscript(
   s: ShapedTranscript,
-  requested: Pick<TranscriptRecord, "content_safety" | "iab_categories" | "auto_highlights" | "words" | "webhook_url">,
-  redactedAudioMissing: boolean
+  requested: Pick<TranscriptRecord, "content_safety" | "iab_categories" | "auto_highlights" | "webhook_url">,
+  { noSpeech, redactedAudioMissing }: { noSpeech: boolean; redactedAudioMissing: boolean }
 ): string {
   if (s.status === "deleted") return `status=deleted transcript_id=${s.transcript_id}. This transcript was deleted.`;
   const webhookLines: string[] = [];
@@ -296,7 +308,7 @@ function formatTranscript(
     lines.push("");
     lines.push("--- text ---");
     lines.push(s.text);
-  } else if ((s.text === "" || s.text === null) && !s.error && !s.speakers?.length && !requested.words?.length) {
+  } else if (noSpeech) {
     lines.push("", "--- text ---", "No speech was transcribed. This result is final.");
   }
 
@@ -408,6 +420,8 @@ function formatTranscript(
   }
   if (s.redacted_audio_url) {
     lines.push(...renderRedactedAudio(s.redacted_audio_url));
+  } else if (redactedAudioMissing && noSpeech) {
+    lines.push("", `(redacted audio unavailable (${s.redacted_audio_error}) — ${s.next_step})`);
   } else if (redactedAudioMissing) {
     lines.push(
       "",

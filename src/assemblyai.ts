@@ -163,6 +163,7 @@ export interface TranscriptRecord {
   is_deleted?: boolean;
   unredacted_text?: string;
   redact_pii_audio?: boolean;
+  redact_pii_audio_options?: TranscriptSubmitOptions["redact_pii_audio_options"] | null;
   metadata?: { domain_used?: string | null; warnings?: Array<string | { message: string }> };
 }
 

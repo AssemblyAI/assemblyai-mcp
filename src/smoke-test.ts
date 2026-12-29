@@ -981,7 +981,7 @@ async function run() {
         speaker_options: { min_speakers_expected: 2, max_speakers_expected: 4 },
         redact_pii: true,
         redact_pii_audio: true,
-        redact_pii_audio_options: { override_audio_redaction_method: "silence" },
+        redact_pii_audio_options: { override_audio_redaction_method: "silence", return_redacted_no_speech_audio: true },
         redact_static_entities: { INTERNAL_TOOL: ["Bearclaw"] },
         custom_spelling: [{ from: ["gothe"], to: "Goethe" }],
       },
@@ -1003,6 +1003,7 @@ async function run() {
       "19. redact_pii_audio_options + static entities pass through",
       body.redact_pii_audio === true &&
         body.redact_pii_audio_options?.override_audio_redaction_method === "silence" &&
+        body.redact_pii_audio_options?.return_redacted_no_speech_audio === true &&
         JSON.stringify(body.redact_static_entities) === JSON.stringify({ INTERNAL_TOOL: ["Bearclaw"] }),
       JSON.stringify(body)
     );
@@ -1383,9 +1384,74 @@ async function run() {
     );
     assert(
       "25. the missing redacted audio next_step says to resubmit, not to poll (#169)",
-      nextStep.includes("redact_pii_audio: true") && !/again shortly/.test(nextStep),
+      text.includes("submit the audio again") && nextStep.includes("redact_pii_audio: true") && !/again shortly/.test(nextStep),
       JSON.stringify(sc)
     );
+  });
+  await withClientServer(async (client) => {
+    const silent = {
+      id: "txn-silent", status: "completed", text: "", words: [], utterances: null,
+      redact_pii: true, redact_pii_audio: true, redact_pii_audio_options: null,
+    };
+    const optedIn = { redact_pii_audio_options: { return_redacted_no_speech_audio: true } };
+    const missing = () => jsonResponse(400, { error: "A redacted audio file for this transcript ID doesn't exist." });
+    const read = async (overrides: Record<string, unknown>, audio: Response) => {
+      resetMock([jsonResponse(200, { ...silent, ...overrides }), audio]);
+      const result = await callTool(client, "get_transcript", { transcript_id: silent.id }, "k");
+      const sc = result.structuredContent;
+      return { text: result.content?.[0]?.text ?? "", step: String(sc?.next_step ?? ""), sc, isError: result.isError };
+    };
+
+    const absent = await read({}, missing());
+    assert(
+      "#516 missing silent audio keeps the completed transcript and performs only the two reads",
+      !absent.isError && absent.sc?.status === "completed" && absent.text.includes("No speech was transcribed") &&
+        absent.sc.redacted_audio_error === "HTTP 400" && absent.sc.redacted_audio_pending === undefined &&
+        calls.length === 2 && calls.every((call) => call.method === "GET")
+    );
+    for (const [output, message] of [["text", absent.text], ["next_step", absent.step]] as const) {
+      assert(
+        `#516 ${output} explains the silent-file opt-in and asks before another paid job`,
+        message.includes("by default") && message.includes("redact_pii_audio_options") &&
+          message.includes("return_redacted_no_speech_audio: true") && /ask the user/i.test(message) &&
+          message.includes("paid") && !message.includes("submit the audio again"),
+        message
+      );
+    }
+
+    const requested = await read({ ...optedIn, text: null }, missing());
+    assert(
+      "#516 missing audio after opt-in does not suggest repeating the same request",
+      [requested.text, requested.step].every((message) =>
+        message.includes("already") && message.includes("return_redacted_no_speech_audio") &&
+        !message.includes("submit the audio again")),
+      requested.step
+    );
+    const url = "https://cdn.example/silent.mp3";
+    const ready = await read(optedIn, jsonResponse(200, { status: "redacted_audio_ready", redacted_audio_url: url }));
+    assert(
+      "#516 a ready silent file still returns its URL in both outputs",
+      !ready.isError && ready.text.includes(url) && ready.sc?.redacted_audio_url === url && ready.step === ""
+    );
+    const pending = await read({}, jsonResponse(400, { error: "Redacted audio is not ready yet" }));
+    assert(
+      "#516 silent audio still processing keeps polling guidance",
+      pending.sc?.redacted_audio_pending === true && pending.step.includes("get_transcript again") &&
+        pending.text.includes("not ready yet")
+    );
+    for (const [reason, fields] of [
+      ["words hidden by include_words=false", { words: [{ text: "Hi", start: 0, end: 100, confidence: 1 }] }],
+      ["speaker segments", { utterances: [{ speaker: "A", text: "Hi", start: 0, end: 100 }] }],
+      ["transcript errors", { error: "Audio speech threshold not met" }],
+    ] as const) {
+      const other = await read(fields, missing());
+      assert(
+        `#516 ${reason} rule out silent-file guidance`,
+        !other.text.includes("No speech was transcribed") && other.text.includes("submit the audio again") &&
+          other.step.includes("submit the audio again"),
+        other.step
+      );
+    }
   });
   await withClientServer(async (client) => {
     resetMock([
