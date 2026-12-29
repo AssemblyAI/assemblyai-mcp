@@ -523,6 +523,21 @@ async function run() {
             String(urlErr)
           );
         }
+
+        const emptyRes = await uploadPost(
+          new realReq(`https://mcp.example.com/upload/${token}`, {
+            method: "POST",
+            body: new Uint8Array(0),
+          }),
+          { params: Promise.resolve({ token }) }
+        );
+        const emptyBody = (await emptyRes.json()) as { error?: string };
+        const ctMatches = emptyBody.error?.match(/Content-Type:\s*application\/octet-stream/g) ?? [];
+        assert(
+          "17. empty-body 400 retry commands include Content-Type: application/octet-stream for all 3 shells",
+          emptyRes.status === 400 && ctMatches.length === 3,
+          `status=${emptyRes.status} error=${String(emptyBody.error)}`
+        );
       } finally {
         globalThis.fetch = oldFetch;
       }
