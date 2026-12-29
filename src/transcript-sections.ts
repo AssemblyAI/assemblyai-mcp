@@ -200,7 +200,7 @@ function renderActionItems(items: SuActionItem[]): string[] {
   const lines = ["", "--- action_items ---"];
   for (const i of items) {
     const hasQuote = typeof i.quote === "string" && i.quote.length > 0;
-    const hasTimestamp = typeof i.timestamp === "number" && Number.isFinite(i.timestamp);
+    const hasTimestamp = typeof i.timestamp === "number" && Number.isFinite(i.timestamp) && i.timestamp >= 0;
     let details = "";
     if (hasQuote && hasTimestamp) {
       details = ` (quote: "${i.quote}" @ ${formatMs(i.timestamp)})`;

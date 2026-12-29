@@ -4615,6 +4615,45 @@ async function run() {
     });
   }
 
+  // renderActionItems omits negative timestamps instead of fabricating @ 0:00
+  {
+    await withClientServer(async (client) => {
+      resetMock([
+        jsonResponse(200, {
+          transcript_id: "txn-act-neg",
+          speech_understanding: {
+            response: {
+              action_items: {
+                status: "success",
+                items: [
+                  { action_item: "Send invoice", timestamp: -1000 },
+                  { action_item: "Follow up", quote: "next week", timestamp: -500 },
+                  { action_item: "Book call", timestamp: 65_000 },
+                ],
+              },
+            },
+          },
+        }),
+      ]);
+      const res = await callTool(
+        client,
+        "understand_transcript",
+        { transcript_id: "txn-act-neg", speech_understanding: { request: { action_items: {} } } },
+        "k"
+      );
+      const text = res.content?.[0]?.text ?? "";
+      assert(
+        "understand_transcript omits negative action_item timestamps instead of fabricating @ 0:00",
+        res.isError !== true &&
+          text.includes("- Send invoice\n") &&
+          text.includes('- Follow up (quote: "next week")\n') &&
+          text.includes("- Book call (@ 1:05)") &&
+          !text.includes("0:00"),
+        text
+      );
+    });
+  }
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);
