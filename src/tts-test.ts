@@ -1527,6 +1527,26 @@ async function run() {
     assert("createSpeech passes redirect: 'error' to fetch", redirects[0] === "error", `redirect=${String(redirects[0])}`);
   }
 
+  // create_speech redacts API key and JWTs echoed in upstream errors before returning to callers.
+  {
+    const fakeJwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sigvalue12345";
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async () => json(400, { message: `Rejected ${KEY} and ${fakeJwt}` })) as typeof fetch;
+    try {
+      await withClient(async (client) => {
+        const res = await speak(client, { text: "Hello.", delivery: "file" });
+        const text = textOf(res);
+        assert(
+          "create_speech redacts API key and JWT echoed in token errors",
+          res.isError === true && !text.includes(KEY) && !text.includes(fakeJwt) && text.includes("[redacted]"),
+          text
+        );
+      });
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   finished = true;
   process.exit(failed === 0 ? 0 : 1);

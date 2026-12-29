@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 
-import { REJECTED_KEY_MESSAGE, requireApiKey } from "../tool-errors";
+import { redactSecretsForCaller, REJECTED_KEY_MESSAGE, requireApiKey } from "../tool-errors";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
@@ -431,7 +431,7 @@ export function registerCreateSpeech(server: McpServer): void {
           throw new Error(REJECTED_KEY_MESSAGE);
         }
         logFailure("create_speech_error");
-        throw new Error(err.message + (err instanceof TtsError ? hintFor(err) : ""));
+        throw new Error(redactSecretsForCaller(err.message + (err instanceof TtsError ? hintFor(err) : ""), apiKey));
       }
     }
   );

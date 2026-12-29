@@ -4615,6 +4615,27 @@ async function run() {
     });
   }
 
+  // handleToolError strips the caller's API key and any JWT before returning upstream errors to the model
+  {
+    const secretKey = "aai_secret_key_9876543210_supersecret";
+    const fakeJwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sigvalue12345";
+    await withClientServer(async (client) => {
+      resetMock([
+        jsonResponse(400, { error: `Bad request for key ${secretKey} and token ${fakeJwt}` }),
+      ]);
+      const result = await callTool(client, "get_transcript", { transcript_id: "txn-leak-test" }, secretKey);
+      const text = result.content?.[0]?.text ?? "";
+      assert(
+        "handleToolError redacts API key and JWT in error messages returned to callers",
+        result.isError === true &&
+          !text.includes(secretKey) &&
+          !text.includes(fakeJwt) &&
+          text.includes("[redacted]"),
+        text
+      );
+    });
+  }
+
   globalThis.fetch = originalFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);
