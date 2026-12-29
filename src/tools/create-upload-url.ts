@@ -39,13 +39,15 @@ export function registerCreateUploadUrl(server: McpServer): void {
       const headers = extra.requestInfo?.headers;
       const origin = publicOrigin(header(headers, "x-forwarded-host"), header(headers, "host"));
       const host = new URL(origin).host;
-      const uploadLink = `${origin}/upload/${token}`;
+      // Vercel logs request paths, so the token goes in a header.
+      const uploadLink = `${origin}/upload`;
+      const authorization = `Bearer ${token}`;
       // No --fail-with-body: it needs curl 7.76+.
       // Without Content-Type curl sends form-urlencoded, and Vercel rejects most binary bodies of that type over ~270 KB.
       // Single quotes: inside double quotes a shell runs $(...) and backticks found in a file name.
-      const command = `curl -sS -X POST -H 'Content-Type: application/octet-stream' --data-binary @'/path/to/file' '${uploadLink.replaceAll("'", "'\\''")}'`;
+      const command = `curl -sS -X POST -H 'Content-Type: application/octet-stream' -H 'Authorization: ${authorization}' --data-binary @'/path/to/file' '${uploadLink.replaceAll("'", "'\\''")}'`;
       // PowerShell aliases curl to Invoke-WebRequest and reads @" as a here-string; cmd.exe keeps single quotes literally.
-      const windowsCommand = `curl.exe -sS -X POST -H "Content-Type: application/octet-stream" --data-binary "@C:\\path\\to\\file" "${uploadLink.replaceAll('"', '\\"')}"`;
+      const windowsCommand = `curl.exe -sS -X POST -H "Content-Type: application/octet-stream" -H "Authorization: ${authorization}" --data-binary "@C:\\path\\to\\file" "${uploadLink.replaceAll('"', '\\"')}"`;
       log({
         event: "tool_call",
         tool: "create_upload_url",
@@ -72,13 +74,14 @@ export function registerCreateUploadUrl(server: McpServer): void {
         `do not retry or work around it. Tell the user to allow ${host} in their client's network ` +
         `settings (claude.ai: Settings > Capabilities), or to give a public URL, or to run this ` +
         `from a local client such as Claude Code. ` +
-        `Do not show this link to anyone: it uploads into the user's account.`;
+        `Do not show this command or its Authorization header to anyone: it uploads into the user's account. ` +
+        `Never put the token in a URL.`;
       return {
         content: [
           {
             type: "text" as const,
             text:
-              `Upload link created (expires in ${UPLOAD_TTL_MS / 60000} minutes, files up to 4.5 MB).\n\n` +
+              `Upload command created (expires in ${UPLOAD_TTL_MS / 60000} minutes, files up to 4.5 MB).\n\n` +
               `On macOS/Linux, replace /path/to/file and run:\n${command}\n\n` +
               `On Windows (PowerShell or Command Prompt), replace C:\\path\\to\\file and run:\n${windowsCommand}\n\n` +
               `${quoting}\n\n` +
@@ -88,6 +91,7 @@ export function registerCreateUploadUrl(server: McpServer): void {
         structuredContent: {
           upload_link: uploadLink,
           method: "POST",
+          headers: { "Content-Type": "application/octet-stream", Authorization: authorization },
           expires_at: new Date(expiresAt).toISOString(),
           max_bytes: MAX_UPLOAD_BYTES,
           command,

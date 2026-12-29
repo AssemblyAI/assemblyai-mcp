@@ -2220,14 +2220,32 @@ async function run() {
     resetMock([]);
     const res = await callTool(client, "create_upload_url", {}, "test-key");
     const url = String(res.structuredContent?.upload_link ?? "");
-    uploadToken = url.split("/upload/")[1] ?? "";
+    const headers = (res.structuredContent?.headers ?? {}) as Record<string, string>;
+    uploadToken = /^Bearer ([\w-]+)$/.exec(headers.Authorization ?? "")?.[1] ?? "";
     const text = res.content?.[0]?.text ?? "";
     assert(
-      "46. link points at /upload/<token>, comes with a curl command, calls no API",
-      !res.isError && url.startsWith("https://mcp.assemblyai.com/upload/") && text.includes("curl") && calls.length === 0,
+      "46. link is /upload with no token, comes with a curl command, calls no API",
+      !res.isError && url === "https://mcp.assemblyai.com/upload" && text.includes("curl") && calls.length === 0,
       JSON.stringify(res)
     );
-    assert("46. the link does not contain the API key", !url.includes("test-key"), url);
+    assert(
+      "46. headers carry the token and content type for clients that don't run curl",
+      uploadToken.length > 0 && headers["Content-Type"] === "application/octet-stream",
+      JSON.stringify(headers)
+    );
+    const urls = JSON.stringify(res).match(/https?:\/\/[^\s"'\\]+/g) ?? [];
+    assert(
+      "46. no URL in the output contains the token (request logs record URLs)",
+      uploadToken.length > 0 && urls.length > 0 && urls.every((u) => !u.includes(uploadToken) && !/\/upload\/./.test(u)),
+      urls.join(" ")
+    );
+    assert("46. the output does not contain the API key", !JSON.stringify(res).includes("test-key"), JSON.stringify(res));
+    assert(
+      "46. both commands send the token in the Authorization header",
+      String(res.structuredContent?.command).includes(`-H 'Authorization: Bearer ${uploadToken}'`) &&
+        String(res.structuredContent?.windows_command).includes(`-H "Authorization: Bearer ${uploadToken}"`),
+      JSON.stringify(res.structuredContent)
+    );
     assert(
       "46. the link is upload_link, not upload_url (that name is the printed AssemblyAI URL)",
       !("upload_url" in (res.structuredContent ?? {})),
@@ -2308,12 +2326,15 @@ async function run() {
   }
 
   {
-    const { POST } = await import("../app/upload/[token]/route");
-    const ctx = (token: string) => ({ params: Promise.resolve({ token }) });
+    const route = await import("../app/upload/[[...token]]/route");
+    const POST = (req: Request, token: string) => {
+      req.headers.set("Authorization", `Bearer ${token}`);
+      return route.POST(req, { params: Promise.resolve({}) });
+    };
     const body = new Uint8Array([1, 2, 3, 4]);
 
     resetMock([jsonResponse(200, { upload_url: "https://cdn.assemblyai.com/upload/abc" })]);
-    const ok = await POST(new Request("https://mcp.assemblyai.com/upload/x", { method: "POST", body }), ctx(uploadToken));
+    const ok = await POST(new Request("https://mcp.assemblyai.com/upload", { method: "POST", body }), uploadToken);
     const okBody = (await ok.json()) as { upload_url?: string };
     assert(
       "48. upload forwards to /v2/upload with the raw key and returns upload_url",
@@ -2329,11 +2350,74 @@ async function run() {
     );
 
     resetMock([]);
-    const bad = await POST(new Request("https://mcp.assemblyai.com/upload/x", { method: "POST", body }), ctx("bogus"));
+    const bad = await POST(new Request("https://mcp.assemblyai.com/upload", { method: "POST", body }), "bogus");
     assert("48. a bad token answers 401 without calling AssemblyAI", bad.status === 401 && calls.length === 0, String(bad.status));
 
+    for (const [label, authorization] of [
+      ["no Authorization header", undefined],
+      ["a token without the Bearer scheme", uploadToken],
+      ["another scheme", `Basic ${uploadToken}`],
+      ["two tokens", `Bearer ${uploadToken} ${uploadToken}`],
+    ] as const) {
+      resetMock([]);
+      const res = await route.POST(
+        new Request(`https://mcp.assemblyai.com/upload?token=${uploadToken}`, {
+          method: "POST",
+          body,
+          headers: authorization ? { Authorization: authorization } : {},
+        }),
+        { params: Promise.resolve({}) }
+      );
+      const error = await res.text();
+      assert(
+        `48. ${label} answers 401, ignores a token in the query and says where it goes`,
+        res.status === 401 && calls.length === 0 && error.includes("Authorization: Bearer") && !error.includes(uploadToken),
+        `${res.status} ${error}`
+      );
+    }
+
+    resetMock([jsonResponse(200, { upload_url: "https://cdn.assemblyai.com/upload/abc" })]);
+    const lowercase = await route.PUT(
+      new Request("https://mcp.assemblyai.com/upload", {
+        method: "PUT",
+        body,
+        headers: { Authorization: `bearer ${uploadToken}` },
+      }),
+      { params: Promise.resolve({}) }
+    );
+    assert("48. PUT and a lowercase bearer scheme also upload", lowercase.status === 200 && calls.length === 1, String(lowercase.status));
+
+    for (const segments of [[uploadToken], [uploadToken, "file.mp3"]]) {
+      for (const withHeader of [false, true]) {
+        resetMock([]);
+        const pathLogs: string[] = [];
+        const pathLog = console.log;
+        console.log = (line) => pathLogs.push(String(line));
+        let gone: Response;
+        try {
+          gone = await route.POST(
+            new Request(`https://mcp.assemblyai.com/upload/${segments.join("/")}`, {
+              method: "POST",
+              body,
+              headers: withHeader ? { Authorization: `Bearer ${uploadToken}` } : {},
+            }),
+            { params: Promise.resolve({ token: segments }) }
+          );
+        } finally {
+          console.log = pathLog;
+        }
+        const goneBody = await gone.text();
+        assert(
+          `48. a valid token in the path (${segments.length} segment, header: ${withHeader}) answers 410 without calling AssemblyAI`,
+          gone.status === 410 && calls.length === 0 && goneBody.includes("create_upload_url") &&
+            !goneBody.includes(uploadToken) && !pathLogs.join("").includes(uploadToken),
+          `${gone.status} ${goneBody} ${pathLogs.join("")}`
+        );
+      }
+    }
+
     resetMock([]);
-    const empty = await POST(new Request("https://mcp.assemblyai.com/upload/x", { method: "POST" }), ctx(uploadToken));
+    const empty = await POST(new Request("https://mcp.assemblyai.com/upload", { method: "POST" }), uploadToken);
     const emptyError = ((await empty.clone().json().catch(() => ({}))) as { error?: string }).error ?? "";
     assert("48. an empty body answers 400 without calling AssemblyAI", empty.status === 400 && calls.length === 0, String(empty.status));
     assert("48. the empty-body error gives the Windows command too", emptyError.includes('curl.exe --data-binary "@C:\\path\\to\\file"'), emptyError);
@@ -2341,7 +2425,7 @@ async function run() {
     assert("48. the empty-body error gives PowerShell a single-quoted path (#209)", emptyError.includes("curl.exe --data-binary '@C:\\path\\to\\file'"), emptyError);
 
     resetMock([jsonResponse(401, { error: "Invalid API key" })]);
-    const rejected = await POST(new Request("https://mcp.assemblyai.com/upload/x", { method: "POST", body }), ctx(uploadToken));
+    const rejected = await POST(new Request("https://mcp.assemblyai.com/upload", { method: "POST", body }), uploadToken);
     assert("48. AssemblyAI's 401 passes through as 401", rejected.status === 401, String(rejected.status));
 
     resetMock([jsonResponse(422, { errors: ["unsupported codec"] })]);
@@ -2350,7 +2434,7 @@ async function run() {
     console.log = (line) => uploadLogs.push(String(line));
     let invalid: Response;
     try {
-      invalid = await POST(new Request("https://mcp.assemblyai.com/upload/x", { method: "POST", body }), ctx(uploadToken));
+      invalid = await POST(new Request("https://mcp.assemblyai.com/upload", { method: "POST", body }), uploadToken);
     } finally {
       console.log = uploadLog;
     }
@@ -2359,23 +2443,23 @@ async function run() {
       "48. an upload validation error reaches the caller but not the log (#407)",
       invalid.status === 422 && calls.length === 1 &&
         invalidError === 'HTTP 422: API error ({"errors":["unsupported codec"]})' &&
-        uploadLogs.length === 1 && !uploadLogs[0]?.includes("unsupported codec"),
+        uploadLogs.length === 1 && !uploadLogs[0]?.includes("unsupported codec") && !uploadLogs[0]?.includes(uploadToken),
       `${invalid.status} ${invalidError} ${uploadLogs.join("")}`
     );
 
     resetMock([jsonResponse(503, { error: "unavailable" })]);
-    const down = await POST(new Request("https://mcp.assemblyai.com/upload/x", { method: "POST", body }), ctx(uploadToken));
+    const down = await POST(new Request("https://mcp.assemblyai.com/upload", { method: "POST", body }), uploadToken);
     assert("48. AssemblyAI's 5xx answers 502", down.status === 502, String(down.status));
 
     const { MAX_UPLOAD_BYTES } = await import("./upload-token");
     resetMock([]);
     const declared = await POST(
-      new Request("https://mcp.assemblyai.com/upload/x", {
+      new Request("https://mcp.assemblyai.com/upload", {
         method: "POST",
         body,
         headers: { "Content-Length": String(MAX_UPLOAD_BYTES + 1) },
       }),
-      ctx(uploadToken)
+      uploadToken
     );
     assert("48. a Content-Length over the limit answers 413 without calling AssemblyAI", declared.status === 413 && calls.length === 0, String(declared.status));
 
@@ -2390,8 +2474,8 @@ async function run() {
       },
     });
     const streamed = await POST(
-      new Request("https://mcp.assemblyai.com/upload/x", { method: "POST", body: stream, duplex: "half" } as RequestInit),
-      ctx(uploadToken)
+      new Request("https://mcp.assemblyai.com/upload", { method: "POST", body: stream, duplex: "half" } as RequestInit),
+      uploadToken
     );
     assert(
       "48. a body without Content-Length that passes the limit answers 413 and stops reading",
@@ -2404,7 +2488,7 @@ async function run() {
         throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
       },
     ]);
-    const hung = await POST(new Request("https://mcp.assemblyai.com/upload/x", { method: "POST", body }), ctx(uploadToken));
+    const hung = await POST(new Request("https://mcp.assemblyai.com/upload", { method: "POST", body }), uploadToken);
     assert("48. an upstream timeout answers 502", hung.status === 502, String(hung.status));
 
     resetMock([]);
@@ -2414,14 +2498,14 @@ async function run() {
       },
     });
     const aborted = await POST(
-      new Request("https://mcp.assemblyai.com/upload/x", { method: "POST", body: abortedStream, duplex: "half" } as RequestInit),
-      ctx(uploadToken)
+      new Request("https://mcp.assemblyai.com/upload", { method: "POST", body: abortedStream, duplex: "half" } as RequestInit),
+      uploadToken
     );
     assert("48. an aborted client stream answers 400", aborted.status === 400, String(aborted.status));
 
     delete process.env.UPLOAD_TOKEN_SECRET;
     resetMock([]);
-    const off = await POST(new Request("https://mcp.assemblyai.com/upload/x", { method: "POST", body }), ctx(uploadToken));
+    const off = await POST(new Request("https://mcp.assemblyai.com/upload", { method: "POST", body }), uploadToken);
     const offBody = await off.text();
     assert(
       "48. uploads turned off: 404, no mention of create_upload_url, nothing forwarded",
@@ -2771,6 +2855,7 @@ async function run() {
     );
     for (const [label, other] of [
       ["another host's /upload/ path", "https://example.com/upload/abc.mp3"],
+      ["another host's bare /upload path", "https://example.com/upload"],
       ["a deeper path on our host", "https://mcp.assemblyai.com/upload/abc/file.mp3"],
       ["the AssemblyAI CDN upload_url", "https://cdn.assemblyai.com/upload/abc-123"],
       ["an encoded path on another host", "https://example.com/upload%2Fabc.mp3"],
@@ -2781,6 +2866,9 @@ async function run() {
       assert(`55. ${label} is still accepted`, ok.isError !== true && calls.length === 1, JSON.stringify(ok));
     }
     for (const [label, variant] of [
+      ["tokenless", "https://mcp.assemblyai.com/upload"],
+      ["tokenless trailing-slash", "https://mcp.assemblyai.com/upload/"],
+      ["token-in-query", "https://mcp.assemblyai.com/upload?token=tok-SECRET-abc123"],
       ["trailing-dot host", "https://mcp.assemblyai.com./upload/tok-SECRET-abc123"],
       ["several-trailing-dots host", "https://mcp.assemblyai.com.../upload/tok-SECRET-abc123"],
       ["doubled leading slash", "https://mcp.assemblyai.com//upload/tok-SECRET-abc123"],
@@ -2816,6 +2904,18 @@ async function run() {
         `isError=${res.isError} calls=${calls.length} text=${variantText}`
       );
     }
+    resetMock([]);
+    const viaFileTokenless = await callTool(
+      client,
+      "submit_transcript",
+      { file: { download_url: "https://mcp.assemblyai.com/upload", file_id: "x" } },
+      "k"
+    );
+    assert(
+      "55. the tokenless upload link passed via file.download_url is refused",
+      viaFileTokenless.isError === true && calls.length === 0,
+      `isError=${viaFileTokenless.isError} calls=${calls.length}`
+    );
     resetMock([]);
     const viaFile = await callTool(
       client,
@@ -2887,6 +2987,7 @@ async function run() {
       webhookLines.join("\n")
     );
     for (const [label, variant] of [
+      ["tokenless", "https://mcp.assemblyai.com/upload"],
       ["trailing-dot host", "https://mcp.assemblyai.com./upload/tok-SECRET-abc123"],
       ["encoded slash", "https://mcp.assemblyai.com/upload%2Ftok-SECRET-abc123"],
       ["fullwidth solidus", "https://mcp.assemblyai.com/upload\uFF0Ftok-SECRET-abc123"],
