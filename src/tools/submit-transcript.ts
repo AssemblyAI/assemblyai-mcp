@@ -114,8 +114,7 @@ function isOwnUploadLink(audioUrl: string, ownHosts: ReadonlySet<string>): boole
     }
     if (!ours) return false;
     const path = routedPath(parsed.pathname);
-    // A path on our host that won't decode cleanly: refuse it. Our hosts
-    // serve no audio, so this costs nothing real.
+    // Our hosts serve no audio, so refusing a path that won't decode costs nothing.
     if (path === undefined) return true;
     return UPLOAD_LINK_PATH.test(path);
   } catch {

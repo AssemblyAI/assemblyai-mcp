@@ -343,13 +343,7 @@ function timeoutError(method: "GET" | "POST" | "DELETE", timeoutMs: number): Ass
   );
 }
 
-/**
- * One deadline covers all attempts, backoffs and body reads. By default it is
- * what remains of the 60 s request budget (deadline.ts), minus the return
- * reserve, so sign-in time counts. A timeout ends the call with a 504 and
- * no retry: the deadline is spent. There is no backoff after the last attempt
- * or when it would leave less than MIN_ATTEMPT_MS for the next attempt.
- */
+/** One deadline covers all attempts, backoffs and body reads. The default is what remains of the 60 s request budget, so sign-in time counts. */
 async function attemptRequest<T>(
   apiKey: string,
   method: "GET" | "POST" | "DELETE",

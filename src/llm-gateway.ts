@@ -13,11 +13,7 @@ export const DEFAULT_SUMMARY_TOKENS = 1000;
 export const DEFAULT_MODEL_SUMMARY_TOKENS = 4000;
 export const MAX_SUMMARY_TOKENS = 8000;
 
-/**
- * LLM calls can run longer than the 60 s request budget (deadline.ts leaves
- * the 300 s Fluid compute platform limit above it so they are not cut off).
- * Give them their own deadline below that platform limit instead.
- */
+/** LLM calls can outlast the 60 s request budget. This stays below Vercel's 300 s limit. */
 export const LLM_GATEWAY_TIMEOUT_MS = 240_000;
 
 interface ChatCompletionResponse {

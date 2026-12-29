@@ -592,7 +592,6 @@ async function run() {
     }
   });
 
-  // 14b. summarize_transcript appends truncation notice when finish_reason is length
   await withClientServer(async (client) => {
     resetMock([
       jsonResponse(200, {
@@ -773,7 +772,6 @@ async function run() {
     assert("summarize_transcript advertises model as an open string", model?.type === "string" && !("enum" in model), JSON.stringify(model));
   });
 
-  // 15. summarize_transcript with style=custom but no custom_prompt → error, no gateway call
   await withClientServer(async (client) => {
     resetMock([]);
     const result = await callTool(
@@ -3133,10 +3131,6 @@ async function run() {
     const atLimit = await checked(post(JSON.stringify({ pad: "y".repeat(MAX_BODY_BYTES - 20) })));
     assert("57. a JSON body just under the limit is passed on", atLimit.status === 200 && reached === 4);
 
-    // A body nested ~100,000 levels deep (issue #126): JSON.parse accepts it,
-    // but the MCP SDK's own message validation throws an uncaught RangeError
-    // partway through and the request never gets a response. This must be
-    // refused here, before the handler (and the SDK) ever sees it.
     const start = Date.now();
     const pathological = await checked(post("[".repeat(100_000) + "]".repeat(100_000)));
     const elapsedMs = Date.now() - start;
@@ -3147,7 +3141,6 @@ async function run() {
       `status=${pathological.status} reached=${reached} elapsedMs=${elapsedMs} body=${JSON.stringify(pathologicalBody)}`
     );
 
-    // The exact depth limit is a hard boundary, not approximate.
     const atDepthLimit = await checked(post("[".repeat(MAX_JSON_DEPTH) + "]".repeat(MAX_JSON_DEPTH)));
     assert("57. a body nested exactly at the depth limit is passed on", atDepthLimit.status === 200 && reached === 5);
     const overDepthLimit = await checked(post("[".repeat(MAX_JSON_DEPTH + 1) + "]".repeat(MAX_JSON_DEPTH + 1)));
@@ -3166,9 +3159,6 @@ async function run() {
       bracketsInString.status === 200 && reached === 6
     );
 
-    // Issue #127: the size cap used to only apply when Content-Type said
-    // application/json, so any other declared type (or none at all) read an
-    // unbounded body into memory before anything rejected it.
     const bigNonJson = await checked(post(big, "text/plain"));
     assert(
       "57. a declared-oversized body with a non-JSON Content-Type also gets 413, not passed to the handler",
@@ -3824,7 +3814,6 @@ async function run() {
         !result.isError && JSON.stringify(result.structuredContent?.speech_understanding) === JSON.stringify(speech_understanding ?? undefined));
     }
   });
-  // #134. A Gateway 429 on summarize_transcript names the LLM Gateway's limits and passes on Retry-After.
   await withClientServer(async (client) => {
     const rateLimited = (retryAfter?: string) =>
       new Response(JSON.stringify({ error: "rate limit exceeded" }), {
@@ -3881,7 +3870,6 @@ async function run() {
       understand.content?.[0]?.text
     );
   });
-  // #294. understand_transcript keeps Speech Understanding limits and passes on Retry-After.
   await withClientServer(async (client) => {
     const rateLimited = (retryAfter?: string) =>
       new Response(JSON.stringify({ error: "rate limit exceeded" }), {
@@ -3954,7 +3942,6 @@ async function run() {
       !!result.content?.[0]?.text?.includes("speaker_labels: true"));
   });
 
-  // #323 submit_transcript rejects dependent options without their required parent flags
   {
     await withClientServer(async (client) => {
       for (const [label, args] of [
@@ -3984,7 +3971,6 @@ async function run() {
     });
   }
 
-  // #409 language_confidence_threshold requires language_detection
   {
     await withClientServer(async (client) => {
       for (const [label, args] of [
@@ -4188,7 +4174,6 @@ async function run() {
     );
   });
 
-  // 66. redacted_audio_url null or empty string is treated as pending, not silently dropped
   for (const redactedAudioUrl of [null, ""]) {
     await withClientServer(async (client) => {
       resetMock([
@@ -4315,7 +4300,6 @@ async function run() {
     });
   }
 
-  // 66. isOwnUploadLink blocks upload links on other PUBLIC_HOSTS, Vercel, and loopback hosts
   {
     const prevPublic = process.env.PUBLIC_HOSTS;
     const prevVercel = process.env.VERCEL_URL;
@@ -4549,7 +4533,6 @@ async function run() {
     );
   });
 
-  // #324 submit_transcript and delete_transcript honor Retry-After on HTTP 429
   {
     await withClientServer(async (client) => {
       for (const [tool, args] of [
@@ -4637,7 +4620,6 @@ async function run() {
     });
   }
 
-  // 67. Retry-After: 0 and past HTTP-dates do not fall back to ~60 seconds
   {
     await withClientServer(async (client) => {
       for (const value of ["wait 10", "retry 5", "9".repeat(310)]) {
@@ -4675,7 +4657,6 @@ async function run() {
     });
   }
 
-  // summarize_transcript handles JSON null and non-array choices without TypeError
   {
     await withClientServer(async (client) => {
       for (const [label, body] of [
@@ -4696,7 +4677,6 @@ async function run() {
     });
   }
 
-  // understand_transcript rejects null and non-object 200 responses without TypeError
   {
     await withClientServer(async (client) => {
       for (const [label, body] of [
