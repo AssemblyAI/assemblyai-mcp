@@ -97,19 +97,10 @@ class IssueCollector {
   }
 }
 
-function isValid(schema: z.core.$ZodType, value: unknown): boolean {
-  try {
-    return z.validate(schema, value);
-  } catch {
-    // zod overflows the stack when it merges very many issues at once.
-    return false;
-  }
-}
-
 /** The issues to report instead of zod's own, or undefined when zod's own are already short. */
 export function boundedIssues(schema: z.core.$ZodType, values: unknown[]): Issue[] | undefined {
   const collector = new IssueCollector();
-  for (const value of values) if (!isValid(schema, value)) collector.collect(schema, value, []);
+  for (const value of values) collector.collect(schema, value, []);
   return collector.total > MAX_ISSUES || collector.clipped ? collector.issues() : undefined;
 }
 

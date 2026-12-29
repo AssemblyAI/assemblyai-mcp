@@ -66,6 +66,7 @@ async function longErrorsAreCut() {
   assert.equal(counted[MAX_ISSUES], "480 more problems at keyterms_prompt");
 
   const nested: [string, object][] = [
+    ["redact_static_entities", submit({ redact_static_entities: Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`k${i}`, 0])) })],
     ["redact_static_entities", submit({ redact_static_entities: { A: Array(300).fill(0), B: Array(300).fill(0) } })],
     ["redact_static_entities", submit({ redact_static_entities: { ["k".repeat(500)]: Array(300).fill(0) } })],
     ["custom_spelling", submit({ custom_spelling: Array(300).fill({ from: [0, "a"] }) })],
