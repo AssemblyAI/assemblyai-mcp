@@ -594,6 +594,13 @@ export function registerSubmitTranscript(server: McpServer): void {
         if (args.content_safety_confidence !== undefined && !args.content_safety) {
           throw new Error("Set content_safety: true or remove content_safety_confidence.");
         }
+        if (args.language_codes !== undefined) {
+          const conflict = args.language_code !== undefined ? "language_code"
+            : args.language_detection !== undefined ? "language_detection" : undefined;
+          if (conflict) {
+            throw new Error(`language_codes cannot be combined with ${conflict}. Choose one language mode.`);
+          }
+        }
         if (args.language_detection_options && !args.language_detection) {
           throw new Error("Set language_detection: true or remove language_detection_options.");
         }
