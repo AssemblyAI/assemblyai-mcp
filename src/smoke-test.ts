@@ -2351,7 +2351,12 @@ async function run() {
 
     resetMock([]);
     const bad = await POST(new Request("https://mcp.assemblyai.com/upload", { method: "POST", body }), "bogus");
-    assert("48. a bad token answers 401 without calling AssemblyAI", bad.status === 401 && calls.length === 0, String(bad.status));
+    const badError = await bad.text();
+    assert(
+      "48. a bad token answers 401 without calling AssemblyAI and blames the token, not the link",
+      bad.status === 401 && calls.length === 0 && badError.includes("token is invalid or has expired") && badError.includes("create_upload_url"),
+      `${bad.status} ${badError}`
+    );
 
     for (const [label, authorization] of [
       ["no Authorization header", undefined],
@@ -2856,10 +2861,9 @@ async function run() {
     for (const [label, other] of [
       ["another host's /upload/ path", "https://example.com/upload/abc.mp3"],
       ["another host's bare /upload path", "https://example.com/upload"],
-      ["a deeper path on our host", "https://mcp.assemblyai.com/upload/abc/file.mp3"],
+      ["another path on our host that starts with upload", "https://mcp.assemblyai.com/uploads/abc.mp3"],
       ["the AssemblyAI CDN upload_url", "https://cdn.assemblyai.com/upload/abc-123"],
       ["an encoded path on another host", "https://example.com/upload%2Fabc.mp3"],
-      ["an encoded deeper path on our host", "https://mcp.assemblyai.com/upload%2Fabc%2Ffile.mp3"],
     ]) {
       resetMock([jsonResponse(200, { id: "txn-ok", status: "queued" })]);
       const ok = await callTool(client, "submit_transcript", { audio_url: other }, "k");
@@ -2868,6 +2872,8 @@ async function run() {
     for (const [label, variant] of [
       ["tokenless", "https://mcp.assemblyai.com/upload"],
       ["tokenless trailing-slash", "https://mcp.assemblyai.com/upload/"],
+      ["deeper-path", "https://mcp.assemblyai.com/upload/tok-SECRET-abc123/file.mp3"],
+      ["encoded deeper-path", "https://mcp.assemblyai.com/upload%2Ftok-SECRET-abc123%2Ffile.mp3"],
       ["token-in-query", "https://mcp.assemblyai.com/upload?token=tok-SECRET-abc123"],
       ["trailing-dot host", "https://mcp.assemblyai.com./upload/tok-SECRET-abc123"],
       ["several-trailing-dots host", "https://mcp.assemblyai.com.../upload/tok-SECRET-abc123"],

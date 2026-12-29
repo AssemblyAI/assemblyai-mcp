@@ -30,7 +30,7 @@ async function handle(req: Request, { params }: { params: Promise<{ token?: stri
   const apiKey = readUploadToken(token);
   if (!apiKey) {
     return json(401, {
-      error: "This upload link is invalid or has expired. Call create_upload_url again for a new one.",
+      error: "This upload token is invalid or has expired. Call create_upload_url again and use the new command or headers.",
     });
   }
 
