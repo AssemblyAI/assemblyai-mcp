@@ -343,6 +343,17 @@ function timeoutError(method: "GET" | "POST" | "DELETE", timeoutMs: number): Ass
   );
 }
 
+/** A GET without response headers by now is sent again. The API's time to headers for the longest transcripts is unknown, so this is generous. */
+const GET_HEADERS_MS = 10_000;
+
+/** The first GET retry is quick, to recover from one lost connection or 5xx. The 3 s wait keeps the last attempt as late as 1 s + 2 s did, to outlast a short outage. */
+function backoffMs(method: "GET" | "POST" | "DELETE", attempt: number, lastError: unknown): number {
+  if (method !== "GET") return 2 ** (attempt - 1) * 1000;
+  if (attempt > 1) return 3000;
+  const base = lastError instanceof AssemblyAIError ? 250 : 50;
+  return base * (1 + Math.random());
+}
+
 /** One deadline covers all attempts, backoffs and body reads. The default is what remains of the 60 s request budget, so sign-in time counts. */
 async function attemptRequest<T>(
   apiKey: string,
@@ -372,13 +383,18 @@ async function attemptRequest<T>(
         lastError instanceof AssemblyAIError && lastError.retryAfterSeconds !== undefined
           ? lastError.retryAfterSeconds * 1000
           : 0;
-      const delayMs = Math.max(2 ** (attempt - 1) * 1000, retryAfterMs);
+      const delayMs = Math.max(backoffMs(method, attempt, lastError), retryAfterMs);
       if (deadline - Date.now() < delayMs + MIN_ATTEMPT_MS) break;
       await sleep(delayMs);
     }
     attempts++;
     let response: Response | undefined;
     let text: string;
+    // The last attempt has no header limit, and neither has one whose replacement would get less time than it had.
+    const stalled = method === "GET" && attempt < retries - 1 && deadline - Date.now() >= 2 * GET_HEADERS_MS
+      ? new AbortController()
+      : undefined;
+    const stallTimer = stalled && setTimeout(() => stalled.abort(timeoutError(method, GET_HEADERS_MS)), GET_HEADERS_MS);
     try {
       response = await fetch(`${baseUrl}${path}`, {
         method,
@@ -387,9 +403,9 @@ async function attemptRequest<T>(
           ...(body ? { "Content-Type": "application/json" } : {}),
         },
         body: body ? JSON.stringify(body) : undefined,
-        signal,
+        signal: stalled ? AbortSignal.any([signal, stalled.signal]) : signal,
         redirect: "error",
-      });
+      }).finally(() => clearTimeout(stallTimer));
       onStatus?.(response.status);
       // fetch resolves at the headers, so a dropped connection can still fail while the body is read.
       text = response.status >= 400 ? await readErrorText(response) : await response.text();

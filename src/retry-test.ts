@@ -319,6 +319,130 @@ try {
     );
     assert.equal(attempts, 1);
   });
+  // Timers fire at once and move Date.now by their delay. `waits` lists every delay scheduled, including timers cleared later.
+  async function onFakeClock(fn: (waits: number[]) => Promise<void>) {
+    const realNow = Date.now;
+    const realSetTimeout = globalThis.setTimeout;
+    const realRandom = Math.random;
+    let now = realNow();
+    const waits: number[] = [];
+    Date.now = () => now;
+    Math.random = () => 0.5;
+    globalThis.setTimeout = ((cb: () => void, ms = 0) => {
+      waits.push(ms);
+      return realSetTimeout(() => {
+        now += ms;
+        cb();
+      }, 0);
+    }) as typeof setTimeout;
+    try {
+      await fn(waits);
+    } finally {
+      Date.now = realNow;
+      Math.random = realRandom;
+      globalThis.setTimeout = realSetTimeout;
+    }
+  }
+  const hang = (signal: AbortSignal) => new Promise<Response>((_, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+  /** Each step answers one request; `hang` never sends headers. */
+  function script(steps: Array<"hang" | (() => Response)>) {
+    const signals: AbortSignal[] = [];
+    globalThis.fetch = (async (_input, init) => {
+      signals.push(init!.signal!);
+      const step = steps.shift();
+      assert(step, "unexpected request");
+      return step === "hang" ? hang(init!.signal!) : step();
+    }) as typeof fetch;
+    return signals;
+  }
+  const ok = () => new Response(success);
+  const read = (retries = 3, timeoutMs = 55_000) =>
+    requestWithRetry<{ text: string }>("test-key", "GET", "/v2/transcript/txn-retry", undefined, retries, baseUrl, timeoutMs);
+
+  await test("a GET with no response headers is abandoned after 10 s and sent again", () =>
+    onFakeClock(async (waits) => {
+      const signals = script(["hang", ok]);
+      assert.equal((await read()).text, "recovered");
+      assert.equal(signals.length, 2);
+      assert.equal(signals[0]!.aborted, true);
+      assert.deepEqual(waits, [10_000, 375, 10_000]);
+    }));
+  await test("the third GET attempt has no header limit and keeps the remaining budget", () =>
+    onFakeClock(async (waits) => {
+      const signals = script(["hang", "hang", ok]);
+      assert.equal((await read()).text, "recovered");
+      assert.deepEqual(signals.map((signal) => signal.aborted), [true, true, false]);
+      assert.deepEqual(waits, [10_000, 375, 10_000, 3000]);
+    }));
+  for (const [name, retries, timeoutMs] of [
+    ["a single-attempt GET", 1, 55_000],
+    ["a GET whose retry would get less time than the attempt it replaces", 3, 19_999],
+  ] as const) {
+    await test(`${name} is never abandoned`, () => onFakeClock(async (waits) => {
+      const signals = script([ok]);
+      await read(retries, timeoutMs);
+      assert.equal(signals.length, 1);
+      assert.deepEqual(waits, []);
+    }));
+  }
+  await test("a GET body still arriving after the header limit is not cut off", async () => {
+    const realSetTimeout = globalThis.setTimeout;
+    const scheduled: Array<() => void> = [];
+    globalThis.setTimeout = ((cb: () => void, ms?: number) => {
+      const timer = realSetTimeout(() => {}, 0);
+      if (ms === 10_000) scheduled.push(() => { if (!cleared.has(timer)) cb(); });
+      return timer;
+    }) as typeof setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+    const cleared = new Set<unknown>();
+    globalThis.clearTimeout = ((timer: unknown) => {
+      cleared.add(timer);
+      realClearTimeout(timer as NodeJS.Timeout);
+    }) as typeof clearTimeout;
+    try {
+      const signals = script([() => new Response(new ReadableStream<Uint8Array>({
+        pull(controller) {
+          for (const fire of scheduled) fire();
+          controller.enqueue(new TextEncoder().encode(success));
+          controller.close();
+        },
+      }, { highWaterMark: 0 }))]);
+      assert.equal((await read()).text, "recovered");
+      assert.equal(signals.length, 1);
+      assert.equal(signals[0]!.aborted, false);
+      assert.equal(scheduled.length, 1);
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+      globalThis.clearTimeout = realClearTimeout;
+    }
+  });
+  const drop = () => { throw new TypeError("fetch failed"); };
+  const busy = (retryAfter?: string) => () =>
+    new Response('{"error":"busy"}', { status: 503, headers: retryAfter ? { "Retry-After": retryAfter } : {} });
+  for (const [name, step, expected] of [
+    ["dropped connections", drop, [75, 3000]],
+    ["5xx responses", busy(), [375, 3000]],
+    ["Retry-After: 7", busy("7"), [7000, 7000]],
+    ["Retry-After: 0", busy("0"), [375, 3000]],
+  ] as const) {
+    await test(`GET waits after ${name}: ${expected.join(" ms, then ")} ms`, () => onFakeClock(async (waits) => {
+      const signals = script([step, step, ok]);
+      assert.equal((await read()).text, "recovered");
+      assert.equal(signals.length, 3);
+      assert.deepEqual(waits, [10_000, expected[0], 10_000, expected[1]]);
+    }));
+  }
+  for (const method of ["POST", "DELETE"] as const) {
+    await test(`${method} is never abandoned and keeps the 1 s and 2 s waits if a caller allows retries`, () =>
+      onFakeClock(async (waits) => {
+        const signals = script([busy(), busy(), ok]);
+        await requestWithRetry("test-key", method, "/x", undefined, 3, baseUrl, 55_000);
+        assert.equal(signals.length, 3);
+        assert.deepEqual(waits, [1000, 2000]);
+      }));
+  }
   await test("outbound POST and upload requests pass redirect: error to fetch", async () => {
     const seen: Array<{ url: string; redirect: RequestRedirect | undefined }> = [];
     globalThis.fetch = (async (input, init) => {
