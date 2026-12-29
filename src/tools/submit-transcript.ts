@@ -1,7 +1,10 @@
+import timers from "node:timers/promises";
+
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
-import { submitTranscript } from "../assemblyai";
+import { AssemblyAIError, getTranscriptStatus, submitTranscript, type TranscriptRecord } from "../assemblyai";
+import { currentRequest } from "../deadline";
 import { log, keyHash } from "../log";
 import { allowedHostnames, LOCAL_HOSTNAMES, publicOrigin } from "../origin";
 import { speechUnderstandingSchema, validateSpeakerMetadata } from "../speech-understanding-schema";
@@ -154,6 +157,72 @@ function pickAudioUrl(
       "(In ChatGPT, an attached file goes in file.)",
     "none",
   );
+}
+
+/** Some MCP clients drop a tool call after 10 s. Counted from the start of the request, so a slow submit shortens the wait. */
+export const HOLD_UNTIL_MS = 8_000;
+
+export const CHECK_INTERVAL_MS = 1_500;
+
+export const MAX_STATUS_CHECKS = 5;
+
+/** An agent sending files one after another is not waiting for each result, so holding them would only add up. */
+export const BACK_TO_BACK_MS = 10_000;
+
+const MAX_TRACKED_KEYS = 1_000;
+
+/** When each key's latest submit returned. Per server instance: a miss costs one wait, never correctness. */
+const lastReturnedAt = new Map<string, number>();
+
+function isBackToBack(key: string, requestStartedAt: number): boolean {
+  const returnedAt = lastReturnedAt.get(key);
+  return returnedAt !== undefined && returnedAt <= requestStartedAt && requestStartedAt - returnedAt < BACK_TO_BACK_MS;
+}
+
+function markReturned(key: string): void {
+  lastReturnedAt.delete(key);
+  lastReturnedAt.set(key, Date.now());
+  if (lastReturnedAt.size > MAX_TRACKED_KEYS) lastReturnedAt.delete(lastReturnedAt.keys().next().value!);
+}
+
+/** Never throws: the job is accepted and billed, so the caller must get its id whatever happens here. */
+async function waitForStatus(apiKey: string, record: TranscriptRecord): Promise<TranscriptRecord["status"]> {
+  const request = currentRequest();
+  let status = record.status;
+  if (!request || (status !== "queued" && status !== "processing")) return status;
+  if (isBackToBack(keyHash(apiKey), request.startedAt)) return status;
+  const start = Date.now();
+  const deadline = request.startedAt + HOLD_UNTIL_MS;
+  let checks = 0;
+  let delayMs = CHECK_INTERVAL_MS;
+  const signals = [AbortSignal.timeout(Math.max(0, deadline - start))];
+  if (request.signal) signals.push(request.signal);
+  const signal = AbortSignal.any(signals);
+  while (checks < MAX_STATUS_CHECKS && Date.now() + delayMs < deadline) {
+    try {
+      await timers.setTimeout(delayMs, undefined, { signal });
+      checks++;
+      delayMs = CHECK_INTERVAL_MS;
+      status = (await getTranscriptStatus(apiKey, record.id, signal)) ?? status;
+      if (status === "completed" || status === "error") break;
+    } catch (err) {
+      if (signal.aborted) break;
+      if (!(err instanceof AssemblyAIError)) continue;
+      if (err.status === 429 && err.retryAfterSeconds === undefined) break;
+      delayMs = Math.max(delayMs, (err.retryAfterSeconds ?? 0) * 1000);
+    }
+  }
+  log({
+    event: "submit_wait",
+    tool: "submit_transcript",
+    keyHash: keyHash(apiKey),
+    transcript_id: record.id,
+    assemblyai_status: status,
+    status: "success",
+    checks,
+    latencyMs: Date.now() - start,
+  });
+  return status;
 }
 
 export function registerSubmitTranscript(server: McpServer): void {
@@ -625,19 +694,25 @@ export function registerSubmitTranscript(server: McpServer): void {
           source,
         });
         const throttled = typeof record.throttled === "boolean" ? record.throttled : undefined;
+        const status = args.webhook_url || throttled ? record.status : await waitForStatus(apiKey, record);
+        markReturned(keyHash(apiKey));
         const nextStep = (throttled ? "AssemblyAI reports this transcript is throttled. " : "") +
-          "Call get_transcript with this transcript_id every ~3s until status is completed or error.";
+          (status === "completed"
+            ? "It is finished: call get_transcript with this transcript_id now, without waiting."
+            : status === "error"
+              ? "The transcription failed: call get_transcript with this transcript_id now to see why."
+              : "Call get_transcript with this transcript_id every ~3s until status is completed or error.");
         return {
           content: [
             {
               type: "text" as const,
               text:
-                `Submitted. transcript_id=${record.id} status=${record.status}${throttled === undefined ? "" : ` throttled=${throttled}`}. ` + nextStep,
+                `Submitted. transcript_id=${record.id} status=${status}${throttled === undefined ? "" : ` throttled=${throttled}`}. ` + nextStep,
             },
           ],
           structuredContent: {
             transcript_id: record.id,
-            status: record.status,
+            status,
             ...(throttled === undefined ? {} : { throttled }),
             next_step: nextStep,
           },

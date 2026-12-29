@@ -64,7 +64,7 @@ https://assembly.ai/wildfires.mp3"*.
 
 | Tool | Purpose |
 |---|---|
-| `submit_transcript(audio_url \| file, ...)` | Start an async transcription of a public audio/video URL (`audio_url`). In ChatGPT only, a file the user attached can go in `file` instead (ChatGPT fills it in through `_meta["openai/fileParams"]`; other clients ignore it). Returns `{ transcript_id, status }` immediately. |
+| `submit_transcript(audio_url \| file, ...)` | Start an async transcription of a public audio/video URL (`audio_url`). In ChatGPT only, a file the user attached can go in `file` instead (ChatGPT fills it in through `_meta["openai/fileParams"]`; other clients ignore it). Returns `{ transcript_id, status }`. It checks the job for up to 8 s first, so `status` can already be `completed`. It does not wait when `webhook_url` is set or when files are submitted one after another. |
 | `get_transcript(transcript_id, include_words?)` | Fetch the current state; full results once `status` is `completed`. Agents poll this ~every 3s. Per-word timestamps only with `include_words: true`. |
 | `understand_transcript(transcript_id, speech_understanding)` | Run Speech Understanding on an already-completed transcript — translation, speaker identification, custom formatting, chaptered summarization, action items — without re-submitting the audio (LLM Gateway `/v1/understanding`). |
 | `summarize_transcript(transcript_id, style?, custom_prompt?, model?, max_tokens?)` | Freeform or custom-prompt summary of a completed transcript via the LLM Gateway. `style`: `bullets` (default), `paragraph`, `headline`, `action_items`, or `custom`. `model` takes any [LLM Gateway model id](https://llm-gateway.assemblyai.com/v1/models) (default `claude-haiku-5-5`); `max_tokens` caps the output (default 4000 for `claude-haiku-5-5`, 1000 for other models; max 8000). |
@@ -304,7 +304,7 @@ One row per feature. A PR names the rows it changes (see `.github/pull_request_t
 
 | Feature | Entry point | Code | Tests | Flag |
 |---|---|---|---|---|
-| Submit a transcript | `submit_transcript` | `src/tools/submit-transcript.ts`, `src/assemblyai.ts` | `smoke-test.ts` | |
+| Submit a transcript | `submit_transcript` | `src/tools/submit-transcript.ts`, `src/assemblyai.ts` | `smoke-test.ts`, `submit-wait-test.ts` | |
 | Read a transcript | `get_transcript` | `src/tools/get-transcript.ts`, `src/assemblyai.ts`, `src/transcript-sections.ts` | `smoke-test.ts` | |
 | Summarize | `summarize_transcript` | `src/tools/summarize-transcript.ts`, `src/llm-gateway.ts`, `src/progress.ts` | `smoke-test.ts`, `progress-test.ts` | |
 | Speech Understanding | `understand_transcript` | `src/tools/understand-transcript.ts`, `src/llm-gateway.ts`, `src/speech-understanding-schema.ts`, `src/progress.ts` | `smoke-test.ts`, `progress-test.ts` | |

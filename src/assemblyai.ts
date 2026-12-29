@@ -232,6 +232,70 @@ export async function getTranscript(
   return record;
 }
 
+const MAX_STATUS_BYTES = 64 * 1024;
+
+/** One GET, not retried. Reads only up to `status`: the full record of a long recording is megabytes. */
+export async function getTranscriptStatus(
+  apiKey: string,
+  transcriptId: string,
+  signal: AbortSignal
+): Promise<TranscriptRecord["status"] | undefined> {
+  const response = await fetch(`${DEFAULT_BASE_URL}${transcriptPath(transcriptId)}`, {
+    headers: { Authorization: apiKey },
+    signal,
+    redirect: "error",
+  });
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
+    throw new AssemblyAIError(
+      `HTTP ${response.status}: status check failed.`,
+      response.status,
+      undefined,
+      undefined,
+      parseRetryAfter(response.headers.get("retry-after"))
+    );
+  }
+  if (!response.body) return undefined;
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  let bytes = 0;
+  while (bytes < MAX_STATUS_BYTES) {
+    const { done, value } = await reader.read();
+    if (done) return undefined;
+    bytes += value.byteLength;
+    text += decoder.decode(value, { stream: true });
+    const status = topLevelString(text, "status");
+    if (status === undefined) continue;
+    if (status === "queued" || status === "processing") {
+      // Read the short rest so the connection can be reused.
+      while (bytes < MAX_STATUS_BYTES) {
+        const rest = await reader.read();
+        if (rest.done) return status;
+        bytes += rest.value.byteLength;
+      }
+    }
+    void reader.cancel().catch(() => {});
+    return status === "queued" || status === "processing" || status === "completed" || status === "error"
+      ? status
+      : undefined;
+  }
+  void reader.cancel().catch(() => {});
+  return undefined;
+}
+
+/** Finds a string field of the root object in JSON that may be cut off. Text inside strings never matches. */
+function topLevelString(json: string, name: string): string | undefined {
+  let depth = 0;
+  for (const [token, key, value] of json.matchAll(/"((?:[^"\\]|\\.)*)"(?:\s*:\s*"((?:[^"\\]|\\.)*)")?|["{}[\]]/gs)) {
+    if (token === "{" || token === "[") depth++;
+    else if (token === "}" || token === "]") depth--;
+    else if (token === '"') return undefined;
+    else if (depth === 1 && key === name && value !== undefined) return value;
+  }
+  return undefined;
+}
+
 interface RedactedAudioResponse {
   status: string;
   redacted_audio_url?: string;
