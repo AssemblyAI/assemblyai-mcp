@@ -4755,35 +4755,31 @@ async function run() {
 
   await withClientServer(async (client) => {
     const count = 150_000;
-    const utterances = Array.from({ length: count }, (_, i) => ({
-      speaker: "A", text: "hi", start: i, end: i + 1, translated_texts: { es: `hola ${i}` },
-    }));
-    const big = {
-      id: "txn-big",
-      status: "completed",
-      text: "hi",
-      utterances,
-      entities: Array.from({ length: count }, (_, i) => ({ entity_type: "person_name", text: `P${i}`, start: i, end: i + 1 })),
-      auto_highlights_result: {
-        status: "success",
-        results: [{ count, rank: 1, text: "hi", timestamps: Array.from({ length: count }, (_, i) => ({ start: i, end: i + 1 })) }],
-      },
-    };
     const last = count - 1;
     const range = `(start=${last}ms end=${count}ms from audio start)`;
+    const list = <T>(item: (i: number) => T) => Array.from({ length: count }, (_, i) => item(i));
+    const span = (i: number) => ({ start: i, end: i + 1 });
+    const translated = () => ({
+      utterances: list((i) => ({ speaker: "A", text: "hi", ...span(i), translated_texts: { es: `hola ${i}` } })),
+    });
+    const highlights = () => ({
+      auto_highlights_result: { status: "success", results: [{ count, rank: 1, text: "hi", timestamps: list(span) }] },
+    });
+    const entities = () => ({ entities: list((i) => ({ entity_type: "person_name", text: `P${i}`, ...span(i) })) });
 
-    for (const [name, record, expected] of [
-      ["translated utterances", { ...big, entities: undefined, auto_highlights_result: undefined }, `es: hola ${last}`],
-      ["entities", { ...big, utterances: undefined, auto_highlights_result: undefined }, `person_name: P${last} @ 2:29–2:30 ${range}`],
-      ["highlights", { ...big, utterances: undefined, entities: undefined }, `"hi" @ 2:29–2:30 ${range}`],
-    ] as const) {
-      resetMock([jsonResponse(200, record)]);
+    const cases: Array<[string, () => object, string]> = [
+      ["translated utterances", translated, `es: hola ${last}`],
+      ["entities", entities, `person_name: P${last} @ 2:29–2:30 ${range}`],
+      ["highlights", highlights, `"hi" @ 2:29–2:30 ${range}`],
+    ];
+    for (const [name, build, expected] of cases) {
+      resetMock([() => jsonResponse(200, { id: "txn-big", status: "completed", text: "hi", ...build() })]);
       const res = await callTool(client, "get_transcript", { transcript_id: "txn-big" }, "k");
       const text = res.content?.[0]?.text ?? "";
       assert(`get_transcript returns ${count} ${name}`, !res.isError && text.endsWith(expected), text.slice(-200));
     }
 
-    resetMock([jsonResponse(200, { utterances, speech_understanding: { response: { translation: { status: "success" } } } })]);
+    resetMock([() => jsonResponse(200, { ...translated(), speech_understanding: { response: { translation: { status: "success" } } } })]);
     const understood = await callTool(client, "understand_transcript", {
       transcript_id: "txn-big",
       speech_understanding: { request: { translation: { target_languages: ["es"] } } },

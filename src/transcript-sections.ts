@@ -332,7 +332,10 @@ export function renderHighlights(result: AutoHighlightsResult): string[] {
       if (range) evidence.push(`"${r.text}" @ ${range}`);
     }
   }
-  if (evidence.length) appendLines(lines, ["", "--- highlight_evidence ---", ...evidence]);
+  if (evidence.length) {
+    lines.push("", "--- highlight_evidence ---");
+    appendLines(lines, evidence);
+  }
   return lines;
 }
 
