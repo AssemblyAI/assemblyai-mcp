@@ -65,6 +65,11 @@ export interface AutoHighlightsResult {
   results?: Array<{ count: number; rank: number; text: string; timestamps?: Array<{ start?: number; end?: number }> }>;
 }
 
+/** Not `push(...lines)`: V8 passes spread items as arguments, and about 125,000 of them overflow the stack. */
+export function appendLines(target: string[], lines: string[]): void {
+  for (const line of lines) target.push(line);
+}
+
 export function formatMs(ms: number | null | undefined): string {
   if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "0:00";
   const totalSec = Math.floor(ms / 1000);
@@ -232,7 +237,7 @@ export function renderSpeechUnderstanding(response: SpeechUnderstandingResponse)
       case "speaker_identification": {
         const mapping = response.speaker_identification?.mapping;
         if (mapping && Object.keys(mapping).length > 0) {
-          lines.push(...renderSpeakerIdentification(mapping));
+          appendLines(lines, renderSpeakerIdentification(mapping));
         }
         break;
       }
@@ -241,7 +246,7 @@ export function renderSpeechUnderstanding(response: SpeechUnderstandingResponse)
         const formattedUtterances = Array.isArray(cf?.formatted_utterances) ? cf.formatted_utterances.filter((u) => u != null) : [];
         const mapping = Object.entries(cf?.mapping ?? {});
         if (cf?.formatted_text) {
-          lines.push(...renderCustomFormatting(cf.formatted_text));
+          appendLines(lines, renderCustomFormatting(cf.formatted_text));
         } else if (formattedUtterances.length > 0 || mapping.length > 0) {
           lines.push("", CUSTOM_FORMATTING_HEADER);
         }
@@ -259,7 +264,7 @@ export function renderSpeechUnderstanding(response: SpeechUnderstandingResponse)
           lines.push("", "--- su_block_summary ---", su.block_summary);
         }
         if (su?.summary && su.summary.length > 0) {
-          lines.push(...renderSuSummary(su.summary));
+          appendLines(lines, renderSuSummary(su.summary));
         } else if (su?.summary) {
           lines.push("", "--- su_summary (chaptered summary; start–end are m:ss) ---", "(no chapters returned)");
         }
@@ -268,7 +273,7 @@ export function renderSpeechUnderstanding(response: SpeechUnderstandingResponse)
       case "action_items": {
         const ai = response.action_items;
         if (ai?.items && ai.items.length > 0) {
-          lines.push(...renderActionItems(ai.items));
+          appendLines(lines, renderActionItems(ai.items));
         } else if (ai?.items) {
           lines.push("", "--- action_items ---", "(none found)");
         }
@@ -327,7 +332,7 @@ export function renderHighlights(result: AutoHighlightsResult): string[] {
       if (range) evidence.push(`"${r.text}" @ ${range}`);
     }
   }
-  if (evidence.length) lines.push("", "--- highlight_evidence ---", ...evidence);
+  if (evidence.length) appendLines(lines, ["", "--- highlight_evidence ---", ...evidence]);
   return lines;
 }
 

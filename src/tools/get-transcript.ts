@@ -5,6 +5,7 @@ import { getTranscript, getRedactedAudio, AssemblyAIError, type TranscriptRecord
 import { log, logError, keyHash } from "../log";
 import { handleToolError, requireApiKey } from "../tool-errors";
 import {
+  appendLines,
   formatMs,
   formatScore,
   speakerPrefix,
@@ -336,7 +337,7 @@ function formatTranscript(
     for (const e of s.entities) {
       lines.push(`${e.entity_type}: ${e.text}`);
     }
-    lines.push(...renderEntityEvidence(s.entities));
+    appendLines(lines, renderEntityEvidence(s.entities));
   }
 
   if (s.summary) {
@@ -346,13 +347,13 @@ function formatTranscript(
   }
 
   if (s.translated_texts) {
-    lines.push(...renderTranslations(s.translated_texts));
+    appendLines(lines, renderTranslations(s.translated_texts));
   }
   if (s.speakers && s.speakers.length > 0) {
-    lines.push(...renderTranslatedUtterances(s.speakers));
+    appendLines(lines, renderTranslatedUtterances(s.speakers));
   }
   if (s.speech_understanding?.response) {
-    lines.push(...renderSpeechUnderstanding(s.speech_understanding.response));
+    appendLines(lines, renderSpeechUnderstanding(s.speech_understanding.response));
   }
   const contentSafetyLabels = requested.content_safety === false && s.content_safety_labels
     ? withoutStatus(s.content_safety_labels)
@@ -367,25 +368,25 @@ function formatTranscript(
     (contentSafetyLabels.status !== undefined && contentSafetyLabels.status !== "success") ||
     (contentSafetyLabels.summary && Object.keys(contentSafetyLabels.summary).length > 0)
   )) {
-    lines.push(...renderContentSafety(contentSafetyLabels));
+    appendLines(lines, renderContentSafety(contentSafetyLabels));
   }
   if (contentSafetyLabels) {
-    lines.push(...renderContentSafetyEvidence(contentSafetyLabels));
+    appendLines(lines, renderContentSafetyEvidence(contentSafetyLabels));
   }
   if (iabCategoriesResult && (
     (iabCategoriesResult.status !== undefined && iabCategoriesResult.status !== "success") ||
     (iabCategoriesResult.summary && Object.keys(iabCategoriesResult.summary).length > 0)
   )) {
-    lines.push(...renderTopics(iabCategoriesResult));
+    appendLines(lines, renderTopics(iabCategoriesResult));
   }
   if (autoHighlightsResult && (
     (autoHighlightsResult.status !== undefined && autoHighlightsResult.status !== "success") ||
     (autoHighlightsResult.results && autoHighlightsResult.results.length > 0)
   )) {
-    lines.push(...renderHighlights(autoHighlightsResult));
+    appendLines(lines, renderHighlights(autoHighlightsResult));
   }
   if (s.unredacted_text) {
-    lines.push(...renderUnredactedText(s.unredacted_text));
+    appendLines(lines, renderUnredactedText(s.unredacted_text));
   }
   if (s.unredacted_utterances) {
     lines.push("", "--- unredacted_utterances ---");
@@ -404,10 +405,10 @@ function formatTranscript(
     for (const w of s.unredacted_words ?? []) addWord(w);
   }
   if (s.metadata?.warnings && s.metadata.warnings.length > 0) {
-    lines.push(...renderWarnings(s.metadata.warnings));
+    appendLines(lines, renderWarnings(s.metadata.warnings));
   }
   if (s.redacted_audio_url) {
-    lines.push(...renderRedactedAudio(s.redacted_audio_url));
+    appendLines(lines, renderRedactedAudio(s.redacted_audio_url));
   } else if (redactedAudioMissing) {
     lines.push(
       "",
