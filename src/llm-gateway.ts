@@ -1,11 +1,17 @@
 /** The Gateway substitutes the `{{ transcript }}` tag with transcript_id's text server-side. */
-import { requestWithRetry } from "./assemblyai";
+import { AssemblyAIError, requestWithRetry } from "./assemblyai";
 import type { SpeechUnderstandingResponse } from "./transcript-sections";
 
 const DEFAULT_LLM_GATEWAY_BASE_URL =
   process.env.ASSEMBLYAI_LLM_GATEWAY_BASE_URL ?? "https://llm-gateway.assemblyai.com";
 
-export const LLM_GATEWAY_MODEL = "claude-sonnet-4-6";
+export const LLM_GATEWAY_MODELS_URL = `${DEFAULT_LLM_GATEWAY_BASE_URL}/v1/models`;
+export const LLM_GATEWAY_MODEL = "claude-haiku-5-5";
+
+export const DEFAULT_SUMMARY_TOKENS = 1000;
+/** Leaves room for the default model's reasoning, which counts toward max_tokens. */
+export const DEFAULT_MODEL_SUMMARY_TOKENS = 4000;
+export const MAX_SUMMARY_TOKENS = 8000;
 
 /**
  * LLM calls can run longer than the 60 s request budget (deadline.ts leaves
@@ -21,6 +27,8 @@ interface ChatCompletionResponse {
 interface SummarizeOptions {
   transcript_id: string;
   prompt: string;
+  model?: string;
+  maxTokens?: number;
 }
 
 export async function summarizeViaLlmGateway(
@@ -31,11 +39,14 @@ export async function summarizeViaLlmGateway(
   const promptContent = normalizedPrompt.includes("{{ transcript }}")
     ? normalizedPrompt
     : `${normalizedPrompt}\n\n{{ transcript }}`;
+  const model = options.model ?? LLM_GATEWAY_MODEL;
+  const isDefaultModel = model === LLM_GATEWAY_MODEL;
   const body = {
-    model: LLM_GATEWAY_MODEL,
+    model,
     messages: [{ role: "user", content: promptContent }],
     transcript_id: options.transcript_id,
-    max_tokens: 1000,
+    max_tokens: options.maxTokens ?? (isDefaultModel ? DEFAULT_MODEL_SUMMARY_TOKENS : DEFAULT_SUMMARY_TOKENS),
+    ...(isDefaultModel ? { reasoning_effort: "low" } : {}),
   };
   // retries=1: POST /v1/chat/completions is billable and non-idempotent; a retry on 5xx could double-charge.
   const data = await requestWithRetry<ChatCompletionResponse>(
@@ -47,12 +58,24 @@ export async function summarizeViaLlmGateway(
     DEFAULT_LLM_GATEWAY_BASE_URL,
     LLM_GATEWAY_TIMEOUT_MS
   );
-  const choice = data.choices?.[0];
+  if (!data || typeof data !== "object" || !Array.isArray(data.choices)) {
+    throw new AssemblyAIError(
+      "LLM Gateway accepted the request, but returned an invalid response. " +
+        "The request may still have gone through, so repeating it could run it twice.",
+      502
+    );
+  }
+  const choice = data.choices[0];
   const content = choice?.message?.content;
-  if (!content) {
+  // Claude and Gemini models report truncation as "max_tokens", other models as "length".
+  const truncated = choice?.finish_reason === "length" || choice?.finish_reason === "max_tokens";
+  if (typeof content !== "string" || content.trim().length === 0) {
+    if (truncated) {
+      throw new Error("LLM Gateway reached the output token limit before writing any summary text. Raise max_tokens, or choose another model.");
+    }
     throw new Error("LLM Gateway returned no summary content.");
   }
-  if (choice?.finish_reason === "length") {
+  if (truncated) {
     return `${content}\n\n[Note: Summary truncated because output reached token limit]`;
   }
   return content;
@@ -81,7 +104,7 @@ export async function understandTranscript(
   options: UnderstandOptions
 ): Promise<UnderstandingResponse> {
   // retries=1: POST /v1/understanding is billable and non-idempotent; a retry on 5xx could double-charge.
-  return requestWithRetry<UnderstandingResponse>(
+  const data = await requestWithRetry<UnderstandingResponse>(
     apiKey,
     "POST",
     "/v1/understanding",
@@ -90,4 +113,12 @@ export async function understandTranscript(
     DEFAULT_LLM_GATEWAY_BASE_URL,
     LLM_GATEWAY_TIMEOUT_MS
   );
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new AssemblyAIError(
+      "LLM Gateway accepted the request, but returned an invalid response. " +
+        "The request may still have gone through, so repeating it could run it twice.",
+      502
+    );
+  }
+  return data;
 }

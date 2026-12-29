@@ -24,6 +24,7 @@ import {
   speechRequestBody,
   TOKEN_DEADLINE_MS,
   ttsBaseUrl,
+  LOGGABLE_TTS_CODES,
   TtsError,
 } from "../tts";
 
@@ -43,27 +44,54 @@ function powershellQuote(value: string): string {
   return `'${value.replace(/['\u2018\u2019\u201A\u201B]/g, "$&$&")}'`;
 }
 
-/** Escape non-ASCII code units so shell-embedded JSON stays 7-bit ASCII across locales. */
+/** Escape non-ASCII code units and backslashes so shell-embedded JSON stays 7-bit ASCII and survives Windows argv, which halves backslash pairs. */
 function asciiJsonStringify(value: unknown): string {
-  return JSON.stringify(value).replace(
-    /[\u0080-\uffff]/g,
-    (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`
-  );
+  return JSON.stringify(value)
+    .replaceAll("\\\\", "\\u005c")
+    .replace(/[\u0080-\uffff]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 
 function knownVoiceLanguage(voiceId: string): SpeechLanguage | undefined {
   return Object.hasOwn(KNOWN_VOICES, voiceId) ? KNOWN_VOICES[voiceId] : undefined;
 }
 
-function voicesFor(language: SpeechLanguage): string[] {
-  return Object.entries(KNOWN_VOICES)
-    .filter(([, lang]) => lang === language)
-    .map(([id]) => id);
-}
-
 /** SSML is not supported: the tags would be spoken, and billed. */
 function looksLikeSsml(text: string): boolean {
-  return /^\s*<speak[\s>/]/i.test(text);
+  let i = 0;
+  let inDoctype = false;
+  let inSubset = false;
+  while (i < text.length) {
+    const char = text[i]!;
+    if (/\s/.test(char)) {
+      i++;
+    } else if (text.startsWith("<!--", i)) {
+      const end = text.indexOf("-->", i + 4);
+      if (end === -1) return false;
+      i = end + 3;
+    } else if (text.startsWith("<?", i)) {
+      const end = text.indexOf("?>", i + 2);
+      if (end === -1) return false;
+      i = end + 2;
+    } else if (inDoctype) {
+      // Quoted literals and the internal subset can contain their own ">" characters.
+      if (char === '"' || char === "'") {
+        const end = text.indexOf(char, i + 1);
+        if (end === -1) return false;
+        i = end + 1;
+        continue;
+      }
+      if (char === "[") inSubset = true;
+      if (char === "]") inSubset = false;
+      if (char === ">" && !inSubset) inDoctype = false;
+      i++;
+    } else if (/^<!doctype\s/i.test(text.slice(i, i + 10))) {
+      inDoctype = true;
+      i += 10;
+    } else {
+      return /^<speak[\s>/]/i.test(text.slice(i));
+    }
+  }
+  return false;
 }
 
 /** The API counts Unicode code points, not UTF-16 units. */
@@ -73,8 +101,16 @@ function countChars(text: string): number {
   return n;
 }
 
+function loggableCode(code: string | undefined): string | null {
+  if (code === undefined) return null;
+  return LOGGABLE_TTS_CODES.has(code) ? code : "unrecognized";
+}
+
 function hintFor(err: TtsError): string {
+  const wait = ` Wait ${err.retryAfterSeconds ?? 5} seconds, then call again once.`;
   switch (err.code) {
+    case "delivery_uncertain":
+      return "";
     case "voice_not_found":
       return ` Leave voice_id out for the default voice, or ask the user to copy a voice ID from ${VOICE_CATALOG}.`;
     case "insufficient_funds":
@@ -83,10 +119,13 @@ function hintFor(err: TtsError): string {
     case "voice_expired":
     case "voice_blocked":
       return " This is about the user's cloned voice and needs the user, in the AssemblyAI dashboard. Do not retry; offer a library voice instead.";
+    case "voice_not_paired":
+      return " That cloned voice is not ready to speak with this model yet. Wait a moment or leave voice_id out for a library voice.";
     case "rate_limited":
     case "at_capacity":
-      return ` Wait ${err.retryAfterSeconds ?? 5} seconds, then call again once.`;
+      return wait;
     default:
+      if (err.status === 429) return wait;
       return err.status >= 500 ? " This is temporary. Call again once; if it fails again, tell the user." : "";
   }
 }
@@ -107,7 +146,7 @@ export function registerCreateSpeech(server: McpServer): void {
         `"inline" (no shell, e.g. a chat app): returns the audio itself as MP3 in this response; text up to ` +
         `${MAX_INLINE_SPEECH_CHARS} characters (about a minute), billed when you call. ` +
         "For longer text, split it at sentence ends and make one call per part. " +
-        "Languages: English, Spanish, German, Italian, Portuguese, French. " +
+        `Languages: ${SPEECH_LANGUAGES.join(", ")}. ` +
         "Do not add markup or SSML; write the text as it should be spoken.",
       annotations: {
         readOnlyHint: false,
@@ -135,8 +174,8 @@ export function registerCreateSpeech(server: McpServer): void {
           .regex(/^[A-Za-z0-9_-]+$/, "A voice ID is letters, digits, '-' and '_' only.")
           .optional()
           .describe(
-            "The voice. Leave out for the default voice of the language (English: aai-kyla). " +
-              "Some library voices: aai-kyla, aai-sara, aai-peter, aai-titus (American English); aai-carrie, aai-buford (British English); " +
+            "The voice. Leave out for the default voice of the language. " +
+              "Some library voices: aai-montgomery, aai-selena, aai-charlotte, aai-arno (American English); aai-carrie, aai-buford (British English); " +
               "aai-steven (Australian English); aai-constanza, aai-antonioluis (Spanish); aai-magdalena, aai-jorg (German); " +
               "aai-giada (Italian); aai-donatien (French); aai-benicio, aai-nelson (Portuguese). " +
               `The full catalog, and the user's own cloned voices, are at ${VOICE_CATALOG}. ` +
@@ -196,24 +235,17 @@ export function registerCreateSpeech(server: McpServer): void {
       if (looksLikeSsml(args.text)) {
         refuse(
           "ssml",
-          "text starts with <speak>: SSML is not supported, and the tags would be spoken and billed. " +
+          "text has a <speak> root: SSML is not supported, and the tags would be spoken and billed. " +
             "Remove all markup and pass only the words to speak. Nothing was billed."
         );
       }
       if (delivery === "inline" && format === "wav") {
         refuse("inline_wav", 'Inline audio is always MP3. Leave format out, or use delivery "file" for a WAV file.');
       }
-      // The API still bills a known voice given another language, with the wrong accent.
       const voiceLanguage = args.voice_id !== undefined ? knownVoiceLanguage(args.voice_id) : undefined;
-      if (voiceLanguage !== undefined && args.language !== undefined && voiceLanguage !== args.language) {
-        refuse(
-          "voice_language_mismatch",
-          `voice_id "${args.voice_id}" speaks ${voiceLanguage}, but language is "${args.language}". ` +
-            `For ${args.language} text, leave voice_id out for the default ${args.language} voice, or use one of: ` +
-            `${voicesFor(args.language).join(", ")}. ` +
-            `For ${voiceLanguage} text, set language to "${voiceLanguage}" or leave it out. Nothing was billed.`
-        );
-      }
+      const languageNotice = voiceLanguage && args.language && voiceLanguage !== args.language
+        ? `This voice was recorded in ${voiceLanguage}. Its accent may differ and quality may be lower in ${args.language}. `
+        : "";
 
       const budget = remainingMs() - RETURN_RESERVE_MS;
       const minimum = delivery === "inline" ? MIN_SPEECH_MS : MIN_TOKEN_MS;
@@ -274,6 +306,7 @@ export function registerCreateSpeech(server: McpServer): void {
             duration_ms: speech.durationMs ?? null,
           });
           const inlineNextStep =
+            languageNotice +
             "The audio is attached to this result as MP3. Do not call create_speech again for the same text: each call bills again. " +
             "If the user cannot play it, their app does not show audio from tools; tell them, and offer delivery \"file\" from a client with a shell.";
           return {
@@ -282,6 +315,7 @@ export function registerCreateSpeech(server: McpServer): void {
               {
                 type: "text" as const,
                 text:
+                  languageNotice +
                   `Speech created${seconds ? `: ${seconds} seconds` : ""}, voice ${speech.voiceId ?? args.voice_id ?? "default"}, ` +
                   `${speech.billedCharacters ?? chars} characters billed. The audio is attached to this result as MP3. ` +
                   "If the user cannot play it, their app does not show audio from tools: do not call again " +
@@ -301,41 +335,52 @@ export function registerCreateSpeech(server: McpServer): void {
           };
         }
 
+        const mintedAt = Date.now();
         const token = await createTtsToken(apiKey, SPEECH_TOKEN_TTL_SECONDS, Math.min(TOKEN_DEADLINE_MS, budget));
         const outputFile = `speech-${randomBytes(4).toString("hex")}.${format}`;
         const body = asciiJsonStringify(
           speechRequestBody({ text: args.text, voice_id: args.voice_id, language: args.language, format })
         );
         // No --fail-with-body: it needs curl 7.76+.
+        // The buffered speech endpoint allows up to 600 seconds per request.
+        const maxTimeSeconds = 610;
         const command =
-          `curl -sS -o ${shellQuote(outputFile)} -w '%{http_code}\\n' ` +
+          `curl -sS --max-time ${maxTimeSeconds} -o ${shellQuote(outputFile)} -w '%{http_code}\\n' ` +
           `-H ${shellQuote(`Authorization: ${token}`)} -H 'Content-Type: application/json' ` +
           `-d ${shellQuote(body)} ${shellQuote(`${ttsBaseUrl()}/v1/speech`)}`;
         // PowerShell: curl aliases Invoke-WebRequest, and 5.1 strips double quotes from native-program args, so use curl.exe and a JSON file.
         const bodyFile = outputFile.replace(/\.\w+$/, ".json");
+        const bodyPath = `(Join-Path $PWD ${powershellQuote(bodyFile)})`;
+        const outPath = `(Join-Path $PWD ${powershellQuote(outputFile)})`;
         const commandPowershell =
-          `[IO.File]::WriteAllText((Join-Path $PWD ${powershellQuote(bodyFile)}), ${powershellQuote(body)}); ` +
-          `curl.exe -sS -o ${powershellQuote(outputFile)} -w '%{http_code}\\n' ` +
+          `[IO.File]::WriteAllText(${bodyPath}, ${powershellQuote(body)}); ` +
+          `curl.exe -sS --max-time ${maxTimeSeconds} -o ${outPath} -w '%{http_code}\\n' ` +
           `-H ${powershellQuote(`Authorization: ${token}`)} -H 'Content-Type: application/json' ` +
-          `--data-binary ${powershellQuote(`@${bodyFile}`)} ${powershellQuote(`${ttsBaseUrl()}/v1/speech`)}; ` +
-          `Remove-Item ${powershellQuote(bodyFile)}`;
+          `--data-binary ('@' + ${bodyPath}) ${powershellQuote(`${ttsBaseUrl()}/v1/speech`)}; ` +
+          `Remove-Item -LiteralPath ${bodyPath}`;
         const unknownVoice = args.voice_id !== undefined && voiceLanguage === undefined;
         const voiceWarning = unknownVoice
           ? `voice_id "${args.voice_id}" is not one of the voices this tool knows. Use it only if the user gave it to you; ` +
             "if not, call again without voice_id instead of running the command. "
-          : "";
+          : languageNotice;
         // Claude Code shows the model only structuredContent, so the rules go here too.
+        const transferCheck =
+          "Check curl's exit code first ($? in a POSIX shell; $LASTEXITCODE for curl.exe in PowerShell). " +
+          "Exit code 28 means the download timed out. " +
+          "A nonzero exit means the transfer failed, even if it printed HTTP 200. Treat any saved file as incomplete. " +
+          "Do not deliver it or automatically retry: speech may already have been billed. ";
         const nextStep =
           voiceWarning +
           "Each run bills again. Run it once: run `command` as it is (in Windows PowerShell, run `command_powershell` instead), " +
           "and do not run it again to retry or to check; it keeps working until it expires. " +
-          `It prints the HTTP status. 200: ${outputFile} is the audio; tell the user where it is. ` +
+          transferCheck +
+          `With exit code 0, use the printed HTTP status. 200: ${outputFile} is the audio; tell the user where it is. ` +
           `Any other status: nothing is billed, and ${outputFile} holds a JSON error; read its \`message\`, delete the file, and follow the message. ` +
           "401 means the command expired: call create_speech again. " +
           `If curl cannot connect (e.g. "Could not resolve host"), your environment blocks ${new URL(ttsBaseUrl()).host}: ` +
           'tell the user to allow that host, or use delivery "inline". ' +
           "Do not show the command to the user or anyone else: it can create speech on the user's account until it expires.";
-        const expiresAt = new Date(Date.now() + SPEECH_TOKEN_TTL_SECONDS * 1000).toISOString();
+        const expiresAt = new Date(mintedAt + SPEECH_TOKEN_TTL_SECONDS * 1000).toISOString();
         log({ ...base, event: "tool_call", status: "success", latencyMs: Date.now() - start });
         return {
           content: [
@@ -345,7 +390,8 @@ export function registerCreateSpeech(server: McpServer): void {
                 `Speech command created (valid for ${SPEECH_TOKEN_TTL_SECONDS / 60} minutes). Run it once, as it is. Each run bills again:\n\n${command}\n\n` +
                 voiceWarning +
                 `It saves the audio as ${outputFile} in the current directory (change the -o path if the user wants another place) ` +
-                `and prints the HTTP status. 200: ${outputFile} is the audio, and ${chars} characters are billed to the user's ` +
+                `and prints the HTTP status. ` + transferCheck +
+                `With exit code 0, 200: ${outputFile} is the audio, and ${chars} characters are billed to the user's ` +
                 `AssemblyAI account; tell the user where the file is. Any other status: nothing is billed, and ${outputFile} ` +
                 "holds a JSON error instead of audio; read its `message`, delete the file, and follow the message. " +
                 "Do not run it again to retry or to check: it keeps working until it expires, and each run bills again. " +
@@ -378,7 +424,7 @@ export function registerCreateSpeech(server: McpServer): void {
         // Only the speech API sees the text, so log its errors' status and code, never their message.
         const logFailure = (event: string) =>
           err instanceof TtsError
-            ? log({ ...payload, event, level: "error", http_status: err.status, code: err.code ?? null })
+            ? log({ ...payload, event, level: "error", http_status: err.status, code: loggableCode(err.code) })
             : logError({ ...payload, event, http_status: err.status }, err);
         if (err.status === 401) {
           logFailure("assemblyai_rejected_key");

@@ -24,6 +24,17 @@ This server runs in production at `https://mcp.assemblyai.com/mcp` and is listed
 4. **Prove.** Reproduce first, while it is cheapest: write the test that fails, and save the output from before the fix. After the fix, run `npm run typecheck` and `npm test`, and save the output from after. When the change affects real API behavior, also run `npm run test:live`. Never report a check that did not run as passed.
 5. **Ship.** Open the PR from `.github/pull_request_template.md`. Put the before and after evidence in the description: tool output pairs, test output or measured numbers. Add a screenshot only when the change has a visible part. List the feature-map rows the change touches, and update the README table when a row's files, tests or flag change.
 
+## Reviewing issues and pull requests
+
+Judge each change by what it improves for MCP users and what it costs to maintain. Merge and closure counts are not success criteria.
+
+- **Verify the need.** Reproduce the report on current `main`. Look for overlapping issues, open PRs and fixes already shipped. Compare behavior and tests, not just titles.
+- **Merge** a focused change when its benefit justifies the added complexity, the regression test catches the original bug, and required checks and requested reviews cover the current commit. Reviewers can miss defects. Hold a change if a concrete risk remains.
+- **Request changes** when the problem is real but the fix is broader than necessary, duplicates logic, or lacks evidence. Describe the failing case and the smallest acceptable outcome.
+- **Close** duplicates, superseded work or proposals whose maintenance cost outweighs their benefit. Explain the decision on GitHub and link the canonical issue, fix or test. Keep a valid issue open if only the proposed implementation was rejected. Age alone is insufficient.
+
+For runtime changes, test against current `main`. Check MCP initialization, ping, tool discovery and the affected tool’s success and failure paths. Use stubs for billable operations. Verify that retries, logging and schema behavior remain safe. After merging, check CI, deployment and production MCP health. Distinguish a protocol smoke test from an authenticated tool call, and report any verification gaps.
+
 ## Rules
 
 - **Tool schemas are additive only.** Never rename or remove a tool, a parameter or an output field, and make every new input optional (README: "Extending the tool surface"). While directory reviews are open, `tools/list` must not change at all unless a maintainer agrees.

@@ -128,6 +128,31 @@ async function run() {
   console.log("Running smoke tests…\n");
 
   await withClientServer(async (client) => {
+    for (const tool of ["submit_transcript", "get_transcript"]) {
+      for (const throttled of [true, false, null, undefined]) {
+        const record = { id: "txn-throttle", status: "queued", throttled };
+        resetMock([jsonResponse(200, record)]);
+        const args = tool === "submit_transcript"
+          ? { audio_url: "https://example.com/audio.wav" }
+          : { transcript_id: record.id };
+        const result = await callTool(client, tool, args, "k");
+        const structured = result.structuredContent ?? {};
+        const text = result.content?.[0]?.text ?? "";
+        const expected = typeof throttled === "boolean";
+        assert(
+          `${tool}: report throttled=${throttled} only when the API supplies a boolean`,
+          !result.isError && calls.length === 1 && structured.status === "queued" &&
+            (expected ? structured.throttled === throttled && text.includes(`throttled=${throttled}`)
+              : !("throttled" in structured) && !text.includes("throttled=")) &&
+            text.includes("AssemblyAI reports this transcript is throttled.") === (throttled === true) &&
+            String(structured.next_step).includes("AssemblyAI reports this transcript is throttled.") === (throttled === true),
+          JSON.stringify({ structured, text, calls: calls.length })
+        );
+      }
+    }
+  });
+
+  await withClientServer(async (client) => {
     resetMock([jsonResponse(200, { id: "txn-1", status: "queued" })]);
     const result = await callTool(
       client,
@@ -218,6 +243,27 @@ async function run() {
 
   await withClientServer(async (client) => {
     resetMock([
+      jsonResponse(200, { id: "txn-null-duration", status: "completed", text: "hello", audio_duration: null }),
+      jsonResponse(200, { id: "txn-zero-duration", status: "completed", text: "hello", audio_duration: 0 }),
+    ]);
+    const nullDuration = await callTool(client, "get_transcript", { transcript_id: "txn-null-duration" }, "k");
+    const zeroDuration = await callTool(client, "get_transcript", { transcript_id: "txn-zero-duration" }, "k");
+    const nullText = nullDuration.content?.[0]?.text ?? "";
+    const zeroText = zeroDuration.content?.[0]?.text ?? "";
+    assert(
+      "5a. null audio_duration is omitted from text output",
+      !nullText.includes("audio_duration=") && !("audio_duration" in (nullDuration.structuredContent ?? {})),
+      `payload: ${nullText}`
+    );
+    assert(
+      "5a. zero audio_duration still renders in text output",
+      zeroText.includes("audio_duration=0s") && zeroDuration.structuredContent?.audio_duration === 0,
+      `payload: ${zeroText}`
+    );
+  });
+
+  await withClientServer(async (client) => {
+    resetMock([
       jsonResponse(200, {
         id: "txn-d",
         status: "completed",
@@ -243,28 +289,112 @@ async function run() {
     );
   });
 
-  for (const languageFields of [
-    { language_code: "es", language_confidence: 0.98, language_detection: true },
-    { language_code: "en", language_confidence: 0, language_detection: false },
+  for (const status of ["completed", "queued", "processing", "error"]) {
+    for (const webhookFields of [
+      { webhook_status_code: 503, webhook_auth: true },
+      { webhook_status_code: 200, webhook_auth: false },
+      { webhook_status_code: 0, webhook_auth: false },
+      { webhook_status_code: 503 },
+      { webhook_auth: true },
+      {},
+      { webhook_status_code: null, webhook_auth: null },
+    ]) {
+      await withClientServer(async (client) => {
+        resetMock([jsonResponse(200, {
+          id: "txn-webhook",
+          status,
+          text: "Synthetic transcript.",
+          error: status === "error" ? "Synthetic failure." : undefined,
+          webhook_auth_header_name: "X-Webhook-Secret",
+          webhook_auth_header_value: "synthetic-webhook-secret",
+          ...webhookFields,
+        })]);
+        const result = await callTool(client, "get_transcript", { transcript_id: "txn-webhook" }, "k");
+        const text = result.content?.[0]?.text ?? "";
+        for (const key of ["webhook_status_code", "webhook_auth"] as const) {
+          const value = webhookFields[key];
+          assert(
+            `webhook ${status}: ${key}=${value} preserved in structured and readable output`,
+            value == null
+              ? !(key in (result.structuredContent ?? {})) && !text.includes(`${key}=`)
+              : result.structuredContent?.[key] === value && text.includes(`${key}=${value}`),
+            JSON.stringify(result)
+          );
+        }
+        assert(
+          `webhook ${status}: labeled section only when diagnostics are reported`,
+          text.includes("--- webhook delivery (reported values) ---") ===
+            (webhookFields.webhook_status_code != null || webhookFields.webhook_auth != null)
+        );
+        assert(
+          `webhook ${status}: transcript status and existing output preserved`,
+          result.structuredContent?.status === status && text.startsWith(`status=${status}`) &&
+            (status !== "completed" || text.includes("Synthetic transcript.")) &&
+            (status !== "error" || text.includes("Synthetic failure."))
+        );
+        const output = JSON.stringify(result);
+        assert(
+          `webhook ${status}: authentication header secrets excluded`,
+          !output.includes("webhook_auth_header_") && !output.includes("synthetic-webhook-secret") &&
+            !output.includes("X-Webhook-Secret")
+        );
+        assert(
+          `webhook ${status}: one read and no submission or retry`,
+          calls.length === 1 && calls[0]?.method === "GET"
+        );
+      });
+    }
+  }
+
+  // The API always sends webhook_auth, so a null webhook_url is what says no webhook was set.
+  for (const status of ["completed", "queued", "processing", "error"]) {
+    await withClientServer(async (client) => {
+      const base = { id: "txn-no-webhook", status, text: "Synthetic transcript.", error: status === "error" ? "Synthetic failure." : undefined };
+      const read = async (webhookFields: object) => {
+        resetMock([jsonResponse(200, { ...base, ...webhookFields })]);
+        return callTool(client, "get_transcript", { transcript_id: base.id }, "k");
+      };
+      const absent = await read({});
+      const none = await read({ webhook_url: null, webhook_status_code: null, webhook_auth: false });
+      assert(
+        `no webhook ${status}: text is the same as without webhook fields`,
+        !none.isError && none.content?.[0]?.text === absent.content?.[0]?.text,
+        none.content?.[0]?.text
+      );
+      assert(`no webhook ${status}: webhook_auth stays in structuredContent`, none.structuredContent?.webhook_auth === false);
+
+      const pending = await read({ webhook_url: "https://example.com/hook", webhook_status_code: null, webhook_auth: false });
+      assert(
+        `webhook set, no delivery yet ${status}: section kept, URL not returned`,
+        (pending.content?.[0]?.text ?? "").endsWith("\n--- webhook delivery (reported values) ---\nwebhook_auth=false") &&
+          !JSON.stringify(pending).includes("example.com/hook"),
+        JSON.stringify(pending)
+      );
+    });
+  }
+
+  for (const metadata of [
+    { confidence: 0.42, language_code: "es", language_confidence: 0.98, language_detection: true },
+    { confidence: 0, language_code: "en", language_confidence: 0, language_detection: false },
     {},
-    { language_code: null, language_confidence: null, language_detection: null },
+    { confidence: null, language_code: null, language_confidence: null, language_detection: null },
   ]) {
     await withClientServer(async (client) => {
       resetMock([jsonResponse(200, {
         id: "txn-language",
         status: "completed",
         text: "hello",
-        ...languageFields,
+        ...metadata,
       })]);
       const result = await callTool(client, "get_transcript", { transcript_id: "txn-language" }, "k");
-      const text = result.content?.[0]?.text ?? "";
-      for (const key of ["language_code", "language_confidence", "language_detection"] as const) {
-        const value = languageFields[key];
+      const lines = result.content?.[0]?.text?.split("\n") ?? [];
+      for (const key of ["confidence", "language_code", "language_confidence", "language_detection"] as const) {
+        const value = metadata[key];
         assert(
           `get_transcript preserves ${key}=${value} in structured and readable output`,
           value == null
-            ? !(key in (result.structuredContent ?? {})) && !text.includes(`${key}=`)
-            : result.structuredContent?.[key] === value && text.includes(`${key}=${value}`),
+            ? !(key in (result.structuredContent ?? {})) && !lines.some(line => line.startsWith(`${key}=`))
+            : result.structuredContent?.[key] === value && lines.includes(`${key}=${value}`),
           JSON.stringify(result)
         );
       }
@@ -414,6 +544,17 @@ async function run() {
   });
 
   await withClientServer(async (client) => {
+    resetMock([jsonResponse(200, { choices: [{ message: { content: " \n\t" }, finish_reason: "stop" }] })]);
+    const result = await callTool(client, "summarize_transcript", { transcript_id: "txn-ai" }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "14d. whitespace-only gateway output errors as missing summary content",
+      result.isError === true && text.includes("LLM Gateway returned no summary content"),
+      `isError=${result.isError} text=${JSON.stringify(text)}`
+    );
+  });
+
+  await withClientServer(async (client) => {
     resetMock([jsonResponse(200, { choices: [{ message: { content: "custom summary" } }] })]);
     await callTool(
       client,
@@ -470,6 +611,166 @@ async function run() {
       text.includes("[Note: Summary truncated because output reached token limit]"),
       text
     );
+  });
+
+  for (const [finishReason, truncated] of [["max_tokens", true], ["end_turn", false]] as const) {
+    await withClientServer(async (client) => {
+      resetMock([
+        jsonResponse(200, { choices: [{ message: { content: "- point one\n- point two" }, finish_reason: finishReason }] }),
+      ]);
+      const result = await callTool(client, "summarize_transcript", { transcript_id: "txn-ai" }, "k");
+      const text = result.content?.[0]?.text ?? "";
+      assert(
+        `14e. truncation notice ${truncated ? "appended" : "absent"} when finish_reason is ${finishReason}`,
+        text.includes("[Note: Summary truncated because output reached token limit]") === truncated,
+        text
+      );
+    });
+  }
+
+  await withClientServer(async (client) => {
+    resetMock([jsonResponse(200, { choices: [{ message: { content: "" }, finish_reason: "max_tokens" }] })]);
+    const result = await callTool(client, "summarize_transcript", { transcript_id: "txn-ai" }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "14f. empty content with finish_reason max_tokens errors as output token limit",
+      result.isError === true && text.includes("output token limit"),
+      `isError=${result.isError} text=${JSON.stringify(text)}`
+    );
+  });
+
+  await withClientServer(async (client) => {
+    resetMock([jsonResponse(200, { choices: [{ message: { content: "   \n\t  " }, finish_reason: "max_tokens" }] })]);
+    const result = await callTool(client, "summarize_transcript", { transcript_id: "txn-ai" }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "14g. whitespace-only content with finish_reason max_tokens errors as output token limit",
+      result.isError === true && text.includes("output token limit"),
+      `isError=${result.isError} text=${JSON.stringify(text)}`
+    );
+  });
+
+  for (const [content, finishReason, expected] of [
+    [[], "stop", "LLM Gateway returned no summary content"],
+    [{ text: "unexpected" }, "max_tokens", "output token limit"],
+  ] as const) {
+    await withClientServer(async (client) => {
+      resetMock([jsonResponse(200, { choices: [{ message: { content }, finish_reason: finishReason }] })]);
+      const result = await callTool(client, "summarize_transcript", { transcript_id: "txn-ai" }, "k");
+      const text = result.content?.[0]?.text ?? "";
+      assert(
+        `14h. non-string summary with ${finishReason} returns the expected error without retry`,
+        result.isError === true && text.includes(expected) && calls.length === 1,
+        `calls=${calls.length} text=${text}`
+      );
+    });
+  }
+
+  for (const [header, wait] of [["1", "1 second "], ["12", "12 seconds "], ["bad", "~60 seconds "], ["", "~60 seconds "]]) {
+    await withClientServer(async (client) => {
+      resetMock([new Response("limited", { status: 429, headers: header ? { "Retry-After": header } : {} })]);
+      const result = await callTool(client, "get_transcript", { transcript_id: "txn-poll" }, "k");
+      assert("polling 429 wait " + wait, result.isError === true && calls.length === 1 &&
+        !!result.content?.[0]?.text?.includes("Wait " + wait));
+    });
+  }
+
+  for (const [options, model, maxTokens] of [
+    [{}, "claude-haiku-5-5", 4000],
+    [{ model: "" }, "claude-haiku-5-5", 4000],
+    [{ model: "  " }, "claude-haiku-5-5", 4000],
+    [{ model: " qwen3.5-4b-32k-fast " }, "qwen3.5-4b-32k-fast", 1000],
+    [{ model: "a-model-added-later" }, "a-model-added-later", 1000],
+    [{ model: "gemini-3.8-flash" }, "gemini-3.8-flash", 1000],
+    [{ max_tokens: 8000 }, "claude-haiku-5-5", 8000],
+    [{ model: "claude-haiku-5-5", max_tokens: 100 }, "claude-haiku-5-5", 100],
+    [{ model: "claude-sonnet-4-6", max_tokens: 1 }, "claude-sonnet-4-6", 1],
+  ] as const) {
+    await withClientServer(async (client) => {
+      resetMock([jsonResponse(200, { choices: [{ message: { content: "ok" } }] })]);
+      const result = await callTool(client, "summarize_transcript", { transcript_id: "txn-ai", ...options }, "k");
+      const body = JSON.parse(calls[0]?.body ?? "{}");
+      assert(
+        `#68 summarize_transcript with ${JSON.stringify(options)} sends ${model} and ${maxTokens} tokens`,
+        !result.isError && body.model === model && body.max_tokens === maxTokens && result.structuredContent?.model === model &&
+          body.reasoning_effort === (model === "claude-haiku-5-5" ? "low" : undefined),
+        `body=${calls[0]?.body} structured=${JSON.stringify(result.structuredContent)}`
+      );
+    });
+  }
+
+  for (const options of [{ max_tokens: 0 }, { max_tokens: 1.5 }, { max_tokens: 8001 }]) {
+    await withClientServer(async (client) => {
+      resetMock([]);
+      let rejected = false;
+      try {
+        const result = await callTool(client, "summarize_transcript", { transcript_id: "txn-ai", ...options }, "k");
+        rejected = result.isError === true;
+      } catch {
+        rejected = true;
+      }
+      assert(
+        `#68 summarize_transcript refuses ${JSON.stringify(options)} before calling the gateway`,
+        rejected && calls.length === 0,
+        `rejected=${rejected} calls=${calls.length}`
+      );
+    });
+  }
+
+  await withClientServer(async (client) => {
+    const reason = "Your account does not have access to this LLM Gateway model";
+    resetMock([jsonResponse(400, { code: 400, message: "invalid request body", metadata: { errors: [reason] } })]);
+    const result = await callTool(client, "summarize_transcript", { transcript_id: "txn-ai", model: "gpt-5.6-luna" }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "#68 a model the account cannot use returns the gateway's reason without a retry",
+      result.isError === true && text.includes(reason) && calls.length === 1,
+      `calls=${calls.length} text=${text}`
+    );
+  });
+
+  for (const [status, body] of [
+    [400, JSON.stringify({ error: "unknown model MODEL_SENTINEL" })],
+    [400, JSON.stringify({ message: "unknown model MODEL_SENTINEL" })],
+    [400, "unknown model MODEL_SENTINEL"],
+  ] as const) {
+    await withClientServer(async (client) => {
+      resetMock([new Response(body, { status })]);
+      const lines: string[] = [];
+      const originalLog = console.log;
+      console.log = (line: string) => lines.push(line);
+      let result: Awaited<ReturnType<typeof callTool>>;
+      try {
+        result = await callTool(client, "summarize_transcript", { transcript_id: "txn-ai", model: "MODEL_SENTINEL" }, "k");
+      } finally {
+        console.log = originalLog;
+      }
+      const logs = lines.join("\n");
+      const text = result.content?.[0]?.text ?? "";
+      assert(
+        `summarize_transcript tells the caller, not the log, why the gateway refused the model: ${body}`,
+        result.isError === true && calls.length === 1 && text.includes("unknown model MODEL_SENTINEL") &&
+          logs.includes("llm_gateway_error") && !logs.includes("MODEL_SENTINEL"),
+        `text=${text} logs=${logs}`
+      );
+    });
+  }
+
+  await withClientServer(async (client) => {
+    resetMock([jsonResponse(404, { message: "Invalid endpoint or model" })]);
+    const result = await callTool(client, "summarize_transcript", { transcript_id: "txn-ai", model: "no-such-model" }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "summarize_transcript 404 names both the transcript and the model as possible causes",
+      result.isError === true && text.includes("txn-ai") && text.includes("no-such-model") && calls.length === 1,
+      `calls=${calls.length} text=${text}`
+    );
+  });
+
+  await withClientServer(async (client) => {
+    const { tools } = await client.listTools();
+    const model = tools.find((t) => t.name === "summarize_transcript")?.inputSchema.properties?.model as Record<string, unknown>;
+    assert("summarize_transcript advertises model as an open string", model?.type === "string" && !("enum" in model), JSON.stringify(model));
   });
 
   // 15. summarize_transcript with style=custom but no custom_prompt → error, no gateway call
@@ -597,6 +898,75 @@ async function run() {
   });
 
   await withClientServer(async (client) => {
+    resetMock([]);
+    const result = await callTool(
+      client,
+      "submit_transcript",
+      {
+        audio_url: "https://example.com/x.mp3",
+        audio_start_from: 5000,
+        audio_end_at: 1000,
+      },
+      "k"
+    );
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "18b. inverted audio offsets error before calling AssemblyAI",
+      result.isError === true &&
+        text.includes("audio_start_from") &&
+        text.includes("audio_end_at") &&
+        calls.length === 0,
+      `isError=${result.isError} text=${text} calls=${calls.length}`
+    );
+  });
+
+  await withClientServer(async (client) => {
+    resetMock([
+      jsonResponse(200, { id: "txn-zero-start", status: "queued" }),
+      jsonResponse(200, { id: "txn-start-only", status: "queued" }),
+    ]);
+    await callTool(
+      client,
+      "submit_transcript",
+      { audio_url: "https://example.com/x.mp3", audio_start_from: 0, audio_end_at: 1000 },
+      "k"
+    );
+    await callTool(
+      client,
+      "submit_transcript",
+      { audio_url: "https://example.com/x.mp3", audio_start_from: 1000 },
+      "k"
+    );
+    const zeroStartBody = JSON.parse(calls[0]?.body ?? "{}");
+    const startOnlyBody = JSON.parse(calls[1]?.body ?? "{}");
+    assert(
+      "18c. valid and single-sided audio offsets still pass through",
+      zeroStartBody.audio_start_from === 0 &&
+        zeroStartBody.audio_end_at === 1000 &&
+        startOnlyBody.audio_start_from === 1000 &&
+        !("audio_end_at" in startOnlyBody),
+      `zero=${JSON.stringify(zeroStartBody)} single=${JSON.stringify(startOnlyBody)}`
+    );
+  });
+
+  await withClientServer(async (client) => {
+    for (const [localization, valid] of [
+      [["en_au"], true], [["en_uk"], true], [["en_ca"], false], [["en_au", "en_uk"], false],
+    ] as const) {
+      resetMock([jsonResponse(200, { id: "txn-locale", status: "queued" })]);
+      const result = await callTool(client, "submit_transcript", {
+        audio_url: "https://example.com/x.mp3", language_detection: true,
+        language_detection_options: { localization },
+      }, "k");
+      const text = result.content?.[0]?.text ?? "";
+      assert(`language detection localization: ${localization.join(",")}`, valid
+        ? !result.isError && calls.length === 1 &&
+          JSON.stringify(JSON.parse(calls[0]?.body ?? "{}").language_detection_options.localization) === JSON.stringify(localization)
+        : result.isError === true && calls.length === 0 && text.includes("localization"), text);
+    }
+  });
+
+  await withClientServer(async (client) => {
     resetMock([jsonResponse(200, { id: "txn-n1", status: "queued" })]);
     await callTool(
       client,
@@ -646,6 +1016,77 @@ async function run() {
   });
 
   await withClientServer(async (client) => {
+    resetMock([]);
+    const result = await callTool(
+      client,
+      "submit_transcript",
+      {
+        audio_url: "https://example.com/x.mp3",
+        speaker_labels: true,
+        speaker_options: { min_speakers_expected: 5, max_speakers_expected: 2 },
+      },
+      "k"
+    );
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "19b. impossible speaker bounds error before calling AssemblyAI",
+      result.isError === true &&
+        text.includes("min_speakers_expected") &&
+        text.includes("max_speakers_expected") &&
+        calls.length === 0,
+      `isError=${result.isError} text=${text} calls=${calls.length}`
+    );
+  });
+
+  await withClientServer(async (client) => {
+    resetMock([
+      jsonResponse(200, { id: "txn-speakers-equal", status: "queued" }),
+      jsonResponse(200, { id: "txn-speakers-min", status: "queued" }),
+      jsonResponse(200, { id: "txn-speakers-max", status: "queued" }),
+    ]);
+    await callTool(
+      client,
+      "submit_transcript",
+      {
+        audio_url: "https://example.com/x.mp3",
+        speaker_labels: true,
+        speaker_options: { min_speakers_expected: 2, max_speakers_expected: 2 },
+      },
+      "k"
+    );
+    await callTool(
+      client,
+      "submit_transcript",
+      {
+        audio_url: "https://example.com/x.mp3",
+        speaker_labels: true,
+        speaker_options: { min_speakers_expected: 5 },
+      },
+      "k"
+    );
+    await callTool(
+      client,
+      "submit_transcript",
+      {
+        audio_url: "https://example.com/x.mp3",
+        speaker_labels: true,
+        speaker_options: { max_speakers_expected: 4 },
+      },
+      "k"
+    );
+    const equal = JSON.parse(calls[0]?.body ?? "{}");
+    const minOnly = JSON.parse(calls[1]?.body ?? "{}");
+    const maxOnly = JSON.parse(calls[2]?.body ?? "{}");
+    assert(
+      "19c. equal and single-sided speaker bounds still pass through",
+      JSON.stringify(equal.speaker_options) === JSON.stringify({ min_speakers_expected: 2, max_speakers_expected: 2 }) &&
+        JSON.stringify(minOnly.speaker_options) === JSON.stringify({ min_speakers_expected: 5 }) &&
+        JSON.stringify(maxOnly.speaker_options) === JSON.stringify({ max_speakers_expected: 4 }),
+      `equal=${JSON.stringify(equal)} min=${JSON.stringify(minOnly)} max=${JSON.stringify(maxOnly)}`
+    );
+  });
+
+  await withClientServer(async (client) => {
     resetMock([jsonResponse(200, { id: "txn-su", status: "queued" })]);
     await callTool(
       client,
@@ -671,6 +1112,20 @@ async function run() {
         body.speech_understanding?.request?.summarization?.summary_type === "bullets" &&
         JSON.stringify(body.speech_understanding?.request?.action_items) === "{}",
       JSON.stringify(body)
+    );
+  });
+
+  await withClientServer(async (client) => {
+    resetMock([jsonResponse(200, { id: "txn-empty-su", status: "queued" })]);
+    const result = await callTool(client, "submit_transcript", {
+      audio_url: "https://example.com/x.mp3",
+      speech_understanding: { request: {} },
+    }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "20a. empty inline Speech Understanding request fails before submission",
+      result.isError === true && text.includes("speech_understanding.request") && calls.length === 0,
+      `calls=${calls.length} text=${text}`
     );
   });
 
@@ -907,6 +1362,35 @@ async function run() {
   });
   await withClientServer(async (client) => {
     resetMock([
+      jsonResponse(200, { id: "txn-rf", status: "completed", text: "hi", audio_duration: 3, redact_pii_audio: true }),
+      // The documented body: https://www.assemblyai.com/docs/pre-recorded-audio/guides/common_errors_and_solutions
+      jsonResponse(400, {
+        error:
+          "A redacted audio file for this transcript ID doesn't exist. " +
+          "Try submitting the transcript again with`redact_pii_audio`set to`true`.",
+      }),
+    ]);
+    const result = await callTool(client, "get_transcript", { transcript_id: "txn-rf" }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    const sc = result.structuredContent;
+    const nextStep = typeof sc?.next_step === "string" ? sc.next_step : "";
+    assert(
+      "25. a redacted audio file that doesn't exist is unavailable, not pending (#169)",
+      result.isError !== true &&
+        sc?.redacted_audio_pending === undefined &&
+        sc?.redacted_audio_error === "HTTP 400" &&
+        !text.includes("not ready yet") &&
+        text.includes("no redacted audio file exists for this transcript"),
+      `isError=${result.isError} text=${text} structuredContent=${JSON.stringify(sc)}`
+    );
+    assert(
+      "25. the missing redacted audio next_step says to resubmit, not to poll (#169)",
+      nextStep.includes("redact_pii_audio: true") && !/again shortly/.test(nextStep),
+      JSON.stringify(sc)
+    );
+  });
+  await withClientServer(async (client) => {
+    resetMock([
       jsonResponse(200, { id: "txn-rc", status: "completed", text: "hi", audio_duration: 3, redact_pii_audio: true }),
       jsonResponse(200, { status: "redacted_audio_processing" }),
     ]);
@@ -964,6 +1448,11 @@ async function run() {
     );
     const text = result.content?.[0]?.text ?? "";
     assert(
+      "26. gateway request ID reaches text and structured clients",
+      text.includes("request_id=req-1") && result.structuredContent?.request_id === "req-1",
+      text
+    );
+    assert(
       "26. renders translation + action_items sections",
       text.includes("--- translation:es ---") && text.includes("hola") && text.includes("Send the report."),
       text
@@ -972,6 +1461,46 @@ async function run() {
       "26. structuredContent carries the raw response",
       (result.structuredContent?.translated_texts as Record<string, string>)?.es === "hola",
       JSON.stringify(result.structuredContent)
+    );
+  });
+
+  await withClientServer(async (client) => {
+    const translated = { speaker: "A", text: "hello", start: 0, end: 1200, translated_texts: { es: "hola" } };
+    for (const [label, utterances, hasTranslation] of [
+      ["null entry", [null], false],
+      ["non-array", { unexpected: true }, false],
+      ["mixed entries", [null, translated], true],
+    ] as const) {
+      resetMock([jsonResponse(200, { request_id: "req-null-utt", utterances })]);
+      const res = await callTool(
+        client,
+        "understand_transcript",
+        { transcript_id: "txn-null-utt", speech_understanding: { request: { translation: { target_languages: ["es"] } } } },
+        "k"
+      );
+      const text = res.content?.[0]?.text ?? "";
+      assert(
+        `understand_transcript preserves request ID and valid translations with ${label}`,
+        !res.isError && calls.length === 1 && text.includes("req-null-utt") &&
+          res.structuredContent?.request_id === "req-null-utt" && text.includes("es: hola") === hasTranslation,
+        text
+      );
+    }
+  });
+
+  await withClientServer(async (client) => {
+    resetMock([]);
+    const result = await callTool(
+      client,
+      "understand_transcript",
+      { transcript_id: "txn-u1", speech_understanding: { request: {} } },
+      "k"
+    );
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "26a. empty speech_understanding.request errors before the billable gateway call",
+      result.isError === true && text.includes("speech_understanding.request") && calls.length === 0,
+      `isError=${result.isError} text=${text} calls=${calls.length}`
     );
   });
 
@@ -1057,6 +1586,41 @@ async function run() {
     );
   });
 
+  // Sanitized live response reported in #62, with the transcript ID replaced.
+  await withClientServer(async (client) => {
+    resetMock([
+      jsonResponse(200, {
+        id: "txn-purged",
+        is_deleted: true,
+        status: "completed",
+        audio_url: "http://deleted_by_user",
+        text: "Deleted by user.",
+        words: null,
+        utterances: null,
+      }),
+    ]);
+    const result = await callTool(client, "get_transcript", { transcript_id: "txn-purged" }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "30b. get_transcript reports deleted status without the placeholder",
+      text.includes("status=deleted") && !text.includes("Deleted by user."),
+      text
+    );
+    assert(
+      "30b. structuredContent has status=deleted and deleted=true",
+      result.structuredContent?.status === "deleted" && result.structuredContent?.deleted === true,
+      JSON.stringify(result.structuredContent)
+    );
+  });
+
+  await withClientServer(async (client) => {
+    resetMock([jsonResponse(200, { id: "said", status: "completed", text: "Deleted by user.", words: null, utterances: null })]);
+    const result = await callTool(client, "get_transcript", { transcript_id: "said" }, "k");
+    assert("spoken deletion phrase stays intact", result.structuredContent?.status === "completed" &&
+      result.structuredContent.text === "Deleted by user.", JSON.stringify(result.structuredContent));
+  });
+
+  // 31. renderSpeechUnderstanding: mapping-only custom_formatting, failed-feature marker, empty action_items note
   await withClientServer(async (client) => {
     resetMock([
       jsonResponse(200, {
@@ -1076,6 +1640,38 @@ async function run() {
     assert(
       "31a. mapping-only custom_formatting renders original → formatted lines",
       text.includes("--- custom_formatting") && text.includes("555 123 4567 → (555) 123-4567"),
+      text
+    );
+  });
+  await withClientServer(async (client) => {
+    const id = "55517222-f677-48a6-9287-39c0aafd9ac1";
+    resetMock([
+      jsonResponse(200, {
+        id,
+        status: "completed",
+        text: "Hello world.",
+        utterances: [{ speaker: null, text: "Hello world.", start: 0, end: 1500, translated_texts: { es: "Hola mundo." } }],
+        speech_understanding: {
+          response: {
+            custom_formatting: {
+              status: "success",
+              formatted_utterances: [{ speaker: undefined, start: 0, end: 1500, text: "Hello, world." }],
+              mapping: { "one dollar": "$1" },
+            },
+          },
+        },
+      }),
+    ]);
+    const result = await callTool(client, "get_transcript", { transcript_id: id }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "31c. #163 custom_formatting renders formatted_utterances without formatted_text and omits missing speakers",
+      !result.isError &&
+        text.includes("--- custom_formatting (transcript with requested formats applied) ---\n0:00–0:01: Hello, world.\none dollar → $1") &&
+        text.includes("--- utterances (per-speaker segments; start/end are milliseconds from audio start) ---\n0:00–0:01: Hello world.") &&
+        text.includes("0:00–0:01 es: Hola mundo.") &&
+        !text.includes("[undefined]") &&
+        !text.includes("[null]"),
       text
     );
   });
@@ -1305,6 +1901,48 @@ async function run() {
     );
   });
 
+  for (const missing of [
+    { errors: ["A redacted audio file for this transcript ID does not exist."] },
+    { error: "A redacted audio file for this transcript ID doesn't exist.", pending: false },
+  ]) {
+    await withClientServer(async (client) => {
+      resetMock([
+        jsonResponse(200, { id: "txn-rd", status: "completed", text: "hi", audio_duration: 3, redact_pii_audio: true }),
+        jsonResponse(400, missing),
+      ]);
+      const result = await callTool(client, "get_transcript", { transcript_id: "txn-rd" }, "k");
+      assert(
+        `37. missing redacted audio reported in ${Object.keys(missing)[0]} is not pending (#407)`,
+        result.isError !== true &&
+          result.structuredContent?.redacted_audio_error === "HTTP 400" &&
+          result.structuredContent?.redacted_audio_pending === undefined,
+        JSON.stringify(result.structuredContent)
+      );
+    });
+  }
+
+  for (const pending of [
+    { error: { message: "The output file does not exist" }, message: "Redacted audio is still processing" },
+    { error: { message: "The output file does not exist", reason: "Redacted audio is still processing" } },
+    { error: { message: "Redacted audio is still processing" }, detail: { message: "The output file does not exist" } },
+    { message: "Redacted audio is still processing", detail: { message: "The output file does not exist" } },
+    { message: "Redacted audio is still being processed.", detail: { message: "The output file does not exist" } },
+  ]) {
+    await withClientServer(async (client) => {
+      resetMock([
+        jsonResponse(200, { id: "txn-rd", status: "completed", text: "hi", audio_duration: 3, redact_pii_audio: true }),
+        jsonResponse(400, pending),
+      ]);
+      const result = await callTool(client, "get_transcript", { transcript_id: "txn-rd" }, "k");
+      assert(
+        `37. redacted audio still processing in ${Object.keys(pending)[0]} stays pending (#407)`,
+        result.structuredContent?.redacted_audio_pending === true &&
+          result.structuredContent?.redacted_audio_error === undefined,
+        JSON.stringify(result.structuredContent)
+      );
+    });
+  }
+
   await withClientServer(async (client) => {
     resetMock([]);
     let rejected = false;
@@ -1377,6 +2015,64 @@ async function run() {
       "40. no sections rendered for null fields",
       !text.includes("--- content_safety") && !text.includes("--- translation:"),
       text
+    );
+  });
+
+  // Sanitized string response from the live reproduction in #161.
+  // #161. JSON-stringified translated_texts must be parsed rather than character-split.
+  await withClientServer(async (client) => {
+    const id = "55517222-f677-48a6-9287-39c0aafd9ac1";
+    resetMock([
+      jsonResponse(200, {
+        // Sanitized response shape from the live reproduction in #161.
+        request_id: "req-161",
+        translated_texts: JSON.stringify({ es: "Hola mundo", fr: "Bonjour le monde" }),
+        utterances: [
+          { speaker: "A", text: "Hello", start: 0, end: 1000, translated_texts: JSON.stringify({ es: "Hola" }) },
+        ],
+        speech_understanding: { response: { translation: { status: "success" } } },
+      }),
+    ]);
+    const und = await callTool(
+      client,
+      "understand_transcript",
+      { transcript_id: id, speech_understanding: { request: { translation: { target_languages: ["es"] } } } },
+      "k"
+    );
+    const undText = und.content?.[0]?.text ?? "";
+    const scTranslated = und.structuredContent?.translated_texts as Record<string, string> | undefined;
+    const scUtterances = und.structuredContent?.utterances as Array<{ translated_texts?: Record<string, string> }> | undefined;
+    assert(
+      "40b. #161 understand_transcript parses JSON-stringified translated_texts in text and structuredContent",
+      !und.isError &&
+        undText.includes("--- translation:es ---\nHola mundo") &&
+        undText.includes("--- translation:fr ---\nBonjour le monde") &&
+        undText.includes("[A] 0:00–0:01 es: Hola") &&
+        !undText.includes("--- translation:0 ---") &&
+        scTranslated?.es === "Hola mundo" &&
+        scTranslated?.fr === "Bonjour le monde" &&
+        scUtterances?.[0]?.translated_texts?.es === "Hola",
+      undText.slice(0, 400)
+    );
+
+    resetMock([
+      jsonResponse(200, {
+        id,
+        status: "completed",
+        text: "Hello",
+        translated_texts: "{}",
+        utterances: [{ speaker: "A", text: "Hello", start: 0, end: 1000, translated_texts: "not-json" }],
+      }),
+    ]);
+    const gt = await callTool(client, "get_transcript", { transcript_id: id }, "k");
+    const gtText = gt.content?.[0]?.text ?? "";
+    assert(
+      "40b. #161 empty or invalid stringified translated_texts emits no character sections",
+      !gt.isError &&
+        !gtText.includes("--- translation:") &&
+        !gtText.includes("--- translated_utterances") &&
+        gt.structuredContent?.translated_texts === undefined,
+      gtText.slice(0, 400)
     );
   });
 
@@ -1648,6 +2344,25 @@ async function run() {
     const rejected = await POST(new Request("https://mcp.assemblyai.com/upload/x", { method: "POST", body }), ctx(uploadToken));
     assert("48. AssemblyAI's 401 passes through as 401", rejected.status === 401, String(rejected.status));
 
+    resetMock([jsonResponse(422, { errors: ["unsupported codec"] })]);
+    const uploadLogs: string[] = [];
+    const uploadLog = console.log;
+    console.log = (line) => uploadLogs.push(String(line));
+    let invalid: Response;
+    try {
+      invalid = await POST(new Request("https://mcp.assemblyai.com/upload/x", { method: "POST", body }), ctx(uploadToken));
+    } finally {
+      console.log = uploadLog;
+    }
+    const invalidError = ((await invalid.json()) as { error?: string }).error;
+    assert(
+      "48. an upload validation error reaches the caller but not the log (#407)",
+      invalid.status === 422 && calls.length === 1 &&
+        invalidError === 'HTTP 422: API error ({"errors":["unsupported codec"]})' &&
+        uploadLogs.length === 1 && !uploadLogs[0]?.includes("unsupported codec"),
+      `${invalid.status} ${invalidError} ${uploadLogs.join("")}`
+    );
+
     resetMock([jsonResponse(503, { error: "unavailable" })]);
     const down = await POST(new Request("https://mcp.assemblyai.com/upload/x", { method: "POST", body }), ctx(uploadToken));
     assert("48. AssemblyAI's 5xx answers 502", down.status === 502, String(down.status));
@@ -1839,6 +2554,11 @@ async function run() {
       publicOrigin("mcp.example.org", null) === "https://mcp.example.org" &&
         publicOrigin("other.example.net:8443", null) === "https://other.example.net:8443"
     );
+    for (const local of ["localhost:9999", "127.1:8080", "[::1]:7777"]) {
+      assert("51b. public host ignores forwarded loopback " + local, publicOrigin(local, "mcp.assemblyai.com") === prod);
+      assert("51b. configured public host stays HTTPS", publicOrigin(local, "mcp.example.org:8443") === "https://mcp.example.org:8443");
+    }
+    assert("51b. local reverse proxy keeps its external port", publicOrigin("localhost:8080", "app:3000") === "http://localhost:8080");
     assert("51b. IPv4 shorthand for loopback is normalized", publicOrigin("127.1:3000", null) === "http://127.0.0.1:3000");
     for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
     Object.assign(process.env, saved);
@@ -2249,6 +2969,38 @@ async function run() {
       "57. a body over the limit gets 413 before it reaches the handler",
       declared.status === 413 && (await declared.json())?.error?.code === -32000 && reached === 3
     );
+    // A body that sends one byte and then goes quiet: no close, no abort, nothing to catch.
+    // Without a deadline on the read this holds the function for the whole platform limit.
+    let sourceCancelled = false;
+    const stalled = new ReadableStream<Uint8Array>({
+      cancel() { sourceCancelled = true; },
+      start(controller) { controller.enqueue(new TextEncoder().encode("{")); },
+      pull() { return new Promise<void>(() => {}); },
+    });
+    const beforeStall = Date.now();
+    const pendingResponse = withJsonBodyCheck(inner, 250)(
+      new Request("http://localhost/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: stalled,
+        duplex: "half",
+      } as RequestInit)
+    );
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      watchdog = setTimeout(() => reject(new Error("Stalled request did not return within 5 seconds")), 5_000);
+    });
+    const stalledRes = await Promise.race([pendingResponse, deadline]).finally(() => clearTimeout(watchdog));
+    const stalledBody = await stalledRes.json();
+    assert(
+      "57. a stalled body gets 408 within the body-read budget, without reaching the handler",
+      sourceCancelled && stalledRes.status === 408 &&
+        stalledBody?.error?.code === -32000 &&
+        stalledBody?.id === null &&
+        reached === 3 &&
+        Date.now() - beforeStall < 5_000,
+      `${stalledRes.status} after ${Date.now() - beforeStall} ms: ${JSON.stringify(stalledBody)}`
+    );
     let pulled = 0;
     const chunk = new Uint8Array(1024 * 1024).fill(120);
     const endless = new ReadableStream<Uint8Array>({
@@ -2647,8 +3399,8 @@ async function run() {
     }
     const text = res.content?.[0]?.text ?? "";
     assert(
-      "62. the error is logged, but without the metadata.errors reason (it can echo caller input)",
-      logged.some((l) => l.includes("invalid request body")) && !logged.some((l) => l.includes("klingon")),
+      "62. the error is logged with its status, but without any upstream text (it can echo caller input)",
+      logged.some((l) => l.includes("HTTP 400: API error")) && !logged.some((l) => /invalid request body|klingon/.test(l)),
       logged.join("\n").slice(0, 500)
     );
     assert(
@@ -2880,6 +3632,37 @@ async function run() {
     }
   });
 
+  // #250. Features the transcript never requested don't read as failed models.
+  await withClientServer(async (client) => {
+    const id = "55517222-f677-48a6-9287-39c0aafd9ac1";
+    const unavailable = {
+      content_safety_labels: { status: "unavailable", summary: {} },
+      iab_categories_result: { status: "unavailable", summary: {} },
+      auto_highlights_result: { status: "unavailable", results: [] },
+    };
+    resetMock([jsonResponse(200, {
+      id, status: "completed", content_safety: false, iab_categories: false, auto_highlights: false, ...unavailable,
+    })]);
+    const unrequested = await callTool(client, "get_transcript", { transcript_id: id }, "k");
+    const unrequestedText = unrequested.content?.[0]?.text ?? "";
+    assert("#250 unrequested features print no unavailable notes",
+      !unrequested.isError && !unrequestedText.includes("(content_safety:") &&
+        !unrequestedText.includes("(topics:") && !unrequestedText.includes("(highlights:"), unrequestedText);
+    assert("#250 unrequested feature data is unchanged in structuredContent",
+      Object.entries(unavailable).every(([key, value]) =>
+        JSON.stringify(unrequested.structuredContent?.[key]) === JSON.stringify(value)));
+
+    resetMock([jsonResponse(200, {
+      id, status: "completed", content_safety: true, iab_categories: true, auto_highlights: true, ...unavailable,
+    })]);
+    const requested = await callTool(client, "get_transcript", { transcript_id: id }, "k");
+    const requestedText = requested.content?.[0]?.text ?? "";
+    assert("#250 requested unavailable features keep their notes",
+      !requested.isError && requestedText.includes("(content_safety: unavailable)") &&
+        requestedText.includes("(topics: unavailable)") && requestedText.includes("(highlights: unavailable)"),
+      requestedText);
+  });
+
   // #82. The formatted utterance word gate applies through the real handler,
   // and must not mutate an API record reused by another caller.
   await withClientServer(async (client) => {
@@ -2934,7 +3717,204 @@ async function run() {
         !result.isError && JSON.stringify(result.structuredContent?.speech_understanding) === JSON.stringify(speech_understanding ?? undefined));
     }
   });
+  // #134. A Gateway 429 on summarize_transcript names the LLM Gateway's limits and passes on Retry-After.
+  await withClientServer(async (client) => {
+    const rateLimited = (retryAfter?: string) =>
+      new Response(JSON.stringify({ error: "rate limit exceeded" }), {
+        status: 429,
+        headers: { "Content-Type": "application/json", ...(retryAfter !== undefined ? { "Retry-After": retryAfter } : {}) },
+      });
+    const summarize = async (retryAfter?: string) => {
+      resetMock([rateLimited(retryAfter)]);
+      const result = await callTool(client, "summarize_transcript", { transcript_id: "txn-rl" }, "k");
+      return { result, text: result.content?.[0]?.text ?? "" };
+    };
+
+    const withHeader = await summarize("12");
+    assert(
+      "#134 summarize 429 names the LLM Gateway and its limits, not Speech Understanding's",
+      withHeader.result.isError === true &&
+        withHeader.text.includes("LLM Gateway") &&
+        withHeader.text.includes("https://www.assemblyai.com/docs/llm-gateway/rate-limits") &&
+        !withHeader.text.includes("Speech Understanding") &&
+        !withHeader.text.includes("2/min"),
+      withHeader.text
+    );
+    assert("#134 summarize 429 passes on Retry-After", withHeader.text.includes("Wait 12 seconds"), withHeader.text);
+    assert("#134 a 429 is not retried (billable POST)", calls.length === 1, String(calls.length));
+
+    const inThirty = new Date(Date.now() + 30_000).toUTCString();
+    const withDate = await summarize(inThirty);
+    assert("#134 an HTTP-date Retry-After becomes seconds", /Wait (29|30) seconds/.test(withDate.text), withDate.text);
+
+    for (const retryAfter of [undefined, "soon", "-5", ""]) {
+      const { result, text } = await summarize(retryAfter);
+      assert(
+        `#134 summarize 429 with Retry-After ${JSON.stringify(retryAfter)} still names the LLM Gateway, with no made-up wait`,
+        result.isError === true &&
+          text.includes("LLM Gateway") &&
+          text.toLowerCase().includes("retry") &&
+          !/Wait \S+ seconds/.test(text) &&
+          !text.includes("undefined") &&
+          !text.includes("NaN"),
+        text
+      );
+    }
+
+    resetMock([rateLimited("12")]);
+    const understand = await callTool(
+      client,
+      "understand_transcript",
+      { transcript_id: "txn-rl", speech_understanding: { request: { action_items: {} } } },
+      "k"
+    );
+    assert(
+      "#134 understand_transcript keeps its Speech Understanding message",
+      (understand.content?.[0]?.text ?? "").includes("Speech Understanding rate limit reached"),
+      understand.content?.[0]?.text
+    );
+  });
+  // #294. understand_transcript keeps Speech Understanding limits and passes on Retry-After.
+  await withClientServer(async (client) => {
+    const rateLimited = (retryAfter?: string) =>
+      new Response(JSON.stringify({ error: "rate limit exceeded" }), {
+        status: 429,
+        headers: { "Content-Type": "application/json", ...(retryAfter !== undefined ? { "Retry-After": retryAfter } : {}) },
+      });
+    const understand = async (retryAfter?: string) => {
+      resetMock([rateLimited(retryAfter)]);
+      const result = await callTool(
+        client,
+        "understand_transcript",
+        { transcript_id: "txn-rl", speech_understanding: { request: { action_items: {} } } },
+        "k"
+      );
+      return { result, text: result.content?.[0]?.text ?? "" };
+    };
+
+    const withHeader = await understand("17");
+    assert(
+      "#294 understand_transcript 429 keeps Speech Understanding limits and passes on Retry-After",
+      withHeader.result.isError === true &&
+        withHeader.text.includes("Speech Understanding rate limit reached") &&
+        withHeader.text.includes("30 requests/min") &&
+        withHeader.text.includes("2/min free") &&
+        withHeader.text.includes("Wait 17 seconds, then retry once.") &&
+        !withHeader.text.includes("Retry shortly"),
+      withHeader.text
+    );
+    assert("#294 a 429 is not retried (billable POST)", calls.length === 1, String(calls.length));
+
+    const oneSecond = await understand("1");
+    assert(
+      "#294 understand_transcript 429 uses singular second for Retry-After: 1",
+      oneSecond.result.isError === true &&
+        oneSecond.text.includes("Wait 1 second, then retry once.") &&
+        !oneSecond.text.includes("Wait 1 seconds"),
+      oneSecond.text
+    );
+
+    const inThirty = new Date(Date.now() + 30_000).toUTCString();
+    const withDate = await understand(inThirty);
+    assert(
+      "#294 an HTTP-date Retry-After becomes seconds",
+      /Wait (29|30) seconds, then retry once\./.test(withDate.text),
+      withDate.text
+    );
+
+    for (const retryAfter of [undefined, "soon", "-5", ""]) {
+      const { result, text } = await understand(retryAfter);
+      assert(
+        `#294 understand_transcript 429 with Retry-After ${JSON.stringify(retryAfter)} keeps Retry shortly, with no made-up wait`,
+        result.isError === true &&
+          text.includes("Speech Understanding rate limit reached") &&
+          text.includes("Retry shortly.") &&
+          !/Wait \S+ seconds?/.test(text) &&
+          !text.includes("undefined") &&
+          !text.includes("NaN"),
+        text
+      );
+    }
+  });
+
   delete process.env.UPLOAD_TOKEN_SECRET;
+  await withClientServer(async (client) => {
+    resetMock([]);
+    const result = await callTool(client, "submit_transcript", {
+      audio_url: "https://example.com/x.mp3", speaker_labels: false, speaker_options: { min_speakers_expected: 2 },
+    }, "k");
+    assert("speaker_labels required for options", result.isError === true && calls.length === 0 &&
+      !!result.content?.[0]?.text?.includes("speaker_labels: true"));
+  });
+
+  // #323 submit_transcript rejects dependent options without their required parent flags
+  {
+    await withClientServer(async (client) => {
+      for (const [label, args] of [
+        ["redact_pii_audio_quality without redact_pii_audio", { audio_url: "https://example.com/a.mp3", redact_pii: true, redact_pii_audio_quality: "wav" }],
+        ["content_safety_confidence without content_safety", { audio_url: "https://example.com/a.mp3", content_safety_confidence: 80 }],
+        ["language_detection_options without language_detection", { audio_url: "https://example.com/a.mp3", language_detection_options: { expected_languages: ["en", "es"] } }],
+        ["webhook_auth_header_name without webhook_url", { audio_url: "https://example.com/a.mp3", webhook_auth_header_name: "X-Sig", webhook_auth_header_value: "secret" }],
+        ["webhook_auth_header_name without webhook_auth_header_value", { audio_url: "https://example.com/a.mp3", webhook_url: "https://example.com/hook", webhook_auth_header_name: "X-Sig" }],
+        ["webhook_auth_header_value without webhook_auth_header_name", { audio_url: "https://example.com/a.mp3", webhook_url: "https://example.com/hook", webhook_auth_header_value: "secret" }],
+      ] as const) {
+        resetMock([]);
+        const res = await callTool(client, "submit_transcript", args, "k");
+        assert(
+          `#323 rejects ${label} before calling AssemblyAI`,
+          res.isError === true && calls.length === 0,
+          `isError=${res.isError} calls=${calls.length} text=${res.content?.[0]?.text ?? ""}`
+        );
+      }
+      resetMock([jsonResponse(200, { id: "txn-valid-hook", status: "queued" })]);
+      const ok = await callTool(client, "submit_transcript", {
+        audio_url: "https://example.com/a.mp3",
+        webhook_url: "https://example.com/hook",
+        webhook_auth_header_name: "X-Sig",
+        webhook_auth_header_value: "secret",
+      }, "k");
+      assert("#323 accepts properly paired webhook auth headers", ok.isError !== true && calls.length === 1);
+    });
+  }
+
+  // #409 language_confidence_threshold requires language_detection
+  {
+    await withClientServer(async (client) => {
+      for (const [label, args] of [
+        ["language_confidence_threshold without language_detection", { audio_url: "https://example.com/a.mp3", language_confidence_threshold: 0.9 }],
+        ["language_confidence_threshold 0 without language_detection", { audio_url: "https://example.com/a.mp3", language_confidence_threshold: 0 }],
+        ["language_confidence_threshold with language_detection false", { audio_url: "https://example.com/a.mp3", language_detection: false, language_confidence_threshold: 0.9 }],
+      ] as const) {
+        resetMock([]);
+        const res = await callTool(client, "submit_transcript", args, "k");
+        const text = res.content?.[0]?.text ?? "";
+        assert(
+          `#409 rejects ${label} before calling AssemblyAI`,
+          res.isError === true &&
+            calls.length === 0 &&
+            text.includes("Set language_detection: true or remove language_confidence_threshold."),
+          `isError=${res.isError} calls=${calls.length} text=${text}`
+        );
+      }
+      resetMock([jsonResponse(200, { id: "txn-lang-conf", status: "queued" })]);
+      const ok = await callTool(client, "submit_transcript", {
+        audio_url: "https://example.com/a.mp3",
+        language_detection: true,
+        language_confidence_threshold: 0.9,
+      }, "k");
+      const body = JSON.parse(calls[0]?.body ?? "{}");
+      assert(
+        "#409 accepts language_confidence_threshold with language_detection true",
+        ok.isError !== true &&
+          calls.length === 1 &&
+          (calls[0]?.url ?? "").includes("/v2/transcript") &&
+          body.language_detection === true &&
+          body.language_confidence_threshold === 0.9,
+        `isError=${ok.isError} calls=${calls.length} body=${JSON.stringify(body)}`
+      );
+    });
+  }
+
   // 65. a blank custom_prompt falls back to the style prompt instead of an empty instruction
   for (const blank of ["", "   "]) {
     await withClientServer(async (client) => {
@@ -2968,6 +3948,139 @@ async function run() {
     });
   }
 
+  await withClientServer(async (client) => {
+    const marker = "private-195-canary";
+    const logs: string[] = [];
+    const saved = console.log;
+    try {
+      console.log = (...args) => logs.push(JSON.stringify(args));
+      for (const present of [true, false]) {
+        const record = { id: "privacy", status: "completed", text: "[redacted]",
+          ...(present ? { unredacted_text: marker, unredacted_utterances: [{ speaker: "A", start: 0, end: 2, text: marker }] } : {}) };
+        resetMock([jsonResponse(200, record)]);
+        const result = await callTool(client, "get_transcript", { transcript_id: "privacy" }, "k");
+        assert("unredacted output follows API presence " + present,
+          !result.isError && (result.structuredContent?.unredacted_text === marker) === present &&
+          ("unredacted_utterances" in (result.structuredContent ?? {})) === present &&
+          (result.content?.[0]?.text ?? "").includes(marker) === present, "unexpected unredacted fields");
+      }
+      const words = [{ text: marker, start: 0, end: 2, confidence: 1, speaker: "A" }];
+      resetMock([jsonResponse(200, { id: "privacy", status: "completed", text: "[redacted]", redact_pii_return_unredacted: false,
+        unredacted_utterances: [{ speaker: "A", start: 0, end: 2, text: marker, words }], unredacted_words: words })]);
+      const optedOut = await callTool(client, "get_transcript", { transcript_id: "privacy", include_words: true }, "k");
+      assert("an explicit redact_pii_return_unredacted: false hides unredacted utterances and words",
+        !optedOut.isError && !JSON.stringify(optedOut).includes(marker), "unexpected unredacted fields");
+      resetMock([jsonResponse(200, { id: "privacy", status: "completed", text: "[redacted]", unredacted_utterances: [null] })]);
+      const nullEntry = await callTool(client, "get_transcript", { transcript_id: "privacy" }, "k");
+      assert("a null unredacted utterance is skipped", !nullEntry.isError, JSON.stringify(nullEntry));
+    } finally {
+      console.log = saved;
+    }
+    assert("unredacted content stays out of tool logs", logs.some(line => line.includes("tool_call")) &&
+      !logs.join("").includes(marker), "unexpected logging");
+  });
+
+  // #195. get_transcript preserves unredacted_utterances, unredacted_words, audio_channels, and renders domain_used.
+  await withClientServer(async (client) => {
+    const id = "55517222-f677-48a6-9287-39c0aafd9ac1";
+    const source = Object.freeze({
+      id,
+      status: "completed" as const,
+      text: "[PERSON_NAME] called.",
+      audio_channels: 2,
+      metadata: { domain_used: "medical-v1" },
+      utterances: Object.freeze([
+        Object.freeze({
+          speaker: "1A",
+          text: "[PERSON_NAME] called.",
+          start: 0,
+          end: 1200,
+          words: Object.freeze([
+            Object.freeze({ text: "[PERSON_NAME]", start: 0, end: 400, confidence: 0.99, speaker: "1A" }),
+          ]),
+        }),
+      ]),
+      unredacted_text: "Alice Smith called.",
+      unredacted_utterances: Object.freeze([
+        Object.freeze({
+          speaker: "1A",
+          text: "Alice Smith called.",
+          start: 0,
+          end: 1200,
+          words: Object.freeze([
+            Object.freeze({ text: "Alice", start: 0, end: 200, confidence: 0.99, speaker: "1A" }),
+            Object.freeze({ text: "Smith", start: 210, end: 400, confidence: 0.99, speaker: "1A" }),
+          ]),
+        }),
+      ]),
+      unredacted_words: Object.freeze([
+        Object.freeze({ text: "Alice", start: 0, end: 200, confidence: 0.99, speaker: "1A" }),
+        Object.freeze({ text: "Smith", start: 210, end: 400, confidence: 0.99, speaker: "1A" }),
+      ]),
+    });
+    const before = JSON.stringify(source);
+
+    resetMock([Object.assign(jsonResponse(200, source), { json: async () => source })]);
+    const noWords = await callTool(client, "get_transcript", { transcript_id: id }, "k");
+    const scNoWords = noWords.structuredContent as Record<string, unknown>;
+    const textNoWords = noWords.content?.[0]?.text ?? "";
+    const unredactedU = scNoWords.unredacted_utterances as Array<Record<string, unknown>> | undefined;
+    assert(
+      "#195 without include_words: audio_channels, domain_used, and unredacted_utterances survive without word timings",
+      !noWords.isError &&
+        scNoWords.audio_channels === 2 &&
+        Array.isArray(unredactedU) &&
+        unredactedU.length === 1 &&
+        unredactedU[0]?.text === "Alice Smith called." &&
+        !("words" in (unredactedU[0] ?? {})) &&
+        !("unredacted_words" in scNoWords) &&
+        textNoWords.includes("audio_channels=2") &&
+        textNoWords.includes("domain_used=medical-v1") &&
+        textNoWords.includes("--- unredacted_utterances") &&
+        textNoWords.includes("[1A] 0:00–0:01: Alice Smith called.") &&
+        !textNoWords.includes("--- unredacted_words"),
+      `keys=${Object.keys(scNoWords).join(",")} text=${textNoWords}`
+    );
+    assert("#195 source record is not mutated", JSON.stringify(source) === before);
+
+    resetMock([Object.assign(jsonResponse(200, source), { json: async () => source })]);
+    const withWords = await callTool(client, "get_transcript", { transcript_id: id, include_words: true }, "k");
+    const scWords = withWords.structuredContent as Record<string, unknown>;
+    const textWords = withWords.content?.[0]?.text ?? "";
+    const unredactedUWithWords = scWords.unredacted_utterances as Array<{ words?: unknown[] }> | undefined;
+    assert(
+      "#195 with include_words: unredacted_utterances retain nested words",
+      !withWords.isError &&
+        unredactedUWithWords?.[0]?.words?.length === 2 &&
+        textWords.includes("--- unredacted_words") &&
+        textWords.includes("[1A] 0–200: Alice"),
+      textWords
+    );
+
+    resetMock([
+      jsonResponse(200, {
+        id,
+        status: "completed",
+        text: "[PERSON_NAME] called.",
+        unredacted_text: "Alice Smith called.",
+        unredacted_words: [{ text: "Alice", start: 0, end: 200, confidence: 0.99, speaker: null }],
+      }),
+    ]);
+    const topWords = await callTool(client, "get_transcript", { transcript_id: id, include_words: true }, "k");
+    const scTop = topWords.structuredContent as Record<string, unknown>;
+    const textTop = topWords.content?.[0]?.text ?? "";
+    assert(
+      "#195 with include_words and no unredacted_utterances: top-level unredacted_words are returned and rendered",
+      !topWords.isError &&
+        Array.isArray(scTop.unredacted_words) &&
+        (scTop.unredacted_words as unknown[]).length === 1 &&
+        textTop.includes("--- unredacted_words") &&
+        textTop.includes("0–200: Alice") &&
+        !textTop.includes("[null]"),
+      textTop
+    );
+  });
+
   // 66. redacted_audio_url null or empty string is treated as pending, not silently dropped
   for (const redactedAudioUrl of [null, ""]) {
     await withClientServer(async (client) => {
@@ -2986,6 +4099,112 @@ async function run() {
           text.includes("redacted audio not ready yet"),
         `structured=${JSON.stringify(result.structuredContent)} text=${text}`
       );
+    });
+  }
+
+  for (const tool of ["submit_transcript", "understand_transcript"] as const) {
+    for (const field of ["name", "role"]) {
+      const opposite = field === "name" ? "role" : "name";
+      for (const invalid of [{ [field]: "  " }, { [opposite]: "Host" }, {}]) {
+        await withClientServer(async (client) => {
+          resetMock([]);
+          const result = await callTool(client, tool, {
+            ...(tool === "submit_transcript" ? { audio_url: "https://example.com/x.mp3", speaker_labels: true } : { transcript_id: "txn-id" }),
+            speech_understanding: { request: { speaker_identification: {
+              speaker_type: field, speakers: [{ [field]: "Pat" }, invalid],
+            } } },
+          }, "k");
+          assert(tool + " validates " + field + " for " + JSON.stringify(invalid), result.isError === true && calls.length === 0 &&
+            !!result.content?.[0]?.text?.includes("speakers[1]." + field));
+        });
+      }
+    }
+  }
+
+  for (const tool of ["submit_transcript", "understand_transcript"] as const) {
+    for (const hints of [{ speakers: [{ name: "Pat", team: "Sales" }] }, { known_values: ["Pat"] }, {}]) {
+      await withClientServer(async (client) => {
+        resetMock([jsonResponse(200, { id: "txn-id", status: "queued" })]);
+        const identification = { speaker_type: "name", ...hints };
+        const result = await callTool(client, tool, {
+          ...(tool === "submit_transcript" ? { audio_url: "https://example.com/x.mp3", speaker_labels: true } : { transcript_id: "txn-id" }),
+          speech_understanding: { request: { speaker_identification: identification } },
+        }, "k");
+        const sent = JSON.parse(calls[0]?.body ?? "{}");
+        assert(tool + " preserves speaker metadata", !result.isError && calls.length === 1 &&
+          JSON.stringify(sent.speech_understanding?.request?.speaker_identification) === JSON.stringify(identification));
+      });
+    }
+  }
+
+  for (const tool of ["submit_transcript", "understand_transcript"] as const) {
+    const source =
+      tool === "submit_transcript"
+        ? { audio_url: "https://example.com/x.mp3", speaker_labels: true }
+        : { transcript_id: "txn-id" };
+
+    for (const hints of [
+      { speakers: [{ name: "Pat", role: "Host" }, { name: "Sam" }, { role: "Guest" }] },
+      {},
+    ]) {
+      await withClientServer(async (client) => {
+        resetMock([jsonResponse(200, { id: "txn-id", status: "queued" })]);
+        const identification = { speaker_type: "name_role", ...hints };
+        const result = await callTool(client, tool, {
+          ...source,
+          speech_understanding: { request: { speaker_identification: identification } },
+        }, "k");
+        const sent = JSON.parse(calls[0]?.body ?? "{}");
+        assert(
+          `#66 ${tool} sends name_role with ${JSON.stringify(hints)}`,
+          !result.isError && calls.length === 1 &&
+            JSON.stringify(sent.speech_understanding?.request?.speaker_identification) === JSON.stringify(identification),
+          `calls=${calls.length} text=${result.content?.[0]?.text ?? ""}`
+        );
+      });
+    }
+
+    for (const invalid of [{}, { name: " ", role: "" }, { description: "Asks the questions" }]) {
+      await withClientServer(async (client) => {
+        resetMock([]);
+        const result = await callTool(client, tool, {
+          ...source,
+          speech_understanding: { request: { speaker_identification: {
+            speaker_type: "name_role", speakers: [{ name: "Pat" }, invalid],
+          } } },
+        }, "k");
+        const text = result.content?.[0]?.text ?? "";
+        assert(
+          `#66 ${tool} refuses a name_role speaker with neither name nor role: ${JSON.stringify(invalid)}`,
+          result.isError === true && calls.length === 0 && text.includes("speakers[1]") && text.includes("name or role"),
+          `calls=${calls.length} text=${text}`
+        );
+      });
+    }
+  }
+
+  // #341 isOwnUploadLink blocks unspecified bind addresses 0.0.0.0 and [::]
+  {
+    await withClientServer(async (client) => {
+      for (const uploadUrl of [
+        "http://0.0.0.0:3000/upload/tok123",
+        "http://[::]:3000/upload/tok123",
+      ]) {
+        resetMock([]);
+        const res = await callTool(client, "submit_transcript", { audio_url: uploadUrl }, "k");
+        assert(
+          `#341 audio_url on ${new URL(uploadUrl).host} is refused before calling AssemblyAI`,
+          res.isError === true && calls.length === 0 && (res.content?.[0]?.text ?? "").includes("create_upload_url"),
+          `isError=${res.isError} calls=${calls.length} text=${res.content?.[0]?.text ?? ""}`
+        );
+        resetMock([]);
+        const wh = await callTool(client, "submit_transcript", { audio_url: "https://example.com/a.mp3", webhook_url: uploadUrl }, "k");
+        assert(
+          `#341 webhook_url on ${new URL(uploadUrl).host} is refused before calling AssemblyAI`,
+          wh.isError === true && calls.length === 0 && (wh.content?.[0]?.text ?? "").includes("upload link"),
+          `isError=${wh.isError} calls=${calls.length} text=${wh.content?.[0]?.text ?? ""}`
+        );
+      }
     });
   }
 
@@ -3020,6 +4239,19 @@ async function run() {
     }
   }
 
+  for (const include_words of [true, false]) {
+    await withClientServer(async (client) => {
+      resetMock([jsonResponse(200, {
+        id: "txn-word-only", status: "completed", text: null,
+        words: [{ text: "Hello", start: 0, end: 100, confidence: 1 }],
+      })]);
+      const result = await callTool(client, "get_transcript", { transcript_id: "txn-word-only", include_words }, "k");
+      assert("word evidence prevents a no-speech claim with include_words=" + include_words,
+        !result.isError && !result.content?.[0]?.text?.includes("No speech was transcribed") &&
+        Array.isArray(result.structuredContent?.words) === include_words);
+    });
+  }
+
   // 66. structuredContent.style says "custom" whenever custom_prompt replaced the style prompt (issue #217)
   for (const [label, args, expected] of [
     ["only custom_prompt", { custom_prompt: "List every price." }, "custom"],
@@ -3039,13 +4271,357 @@ async function run() {
     });
   }
 
-  // 67. 2xx responses that aren't valid records (issue #239)
+  // #295. A completed transcript can carry an API error (speech_threshold);
+  // text-only clients must see it. Empty completed transcripts without error
+  // stay a bare status line (#251).
+  const thresholdError =
+    "Audio speech threshold 0.12 is below the requested speech threshold value 0.5";
+  await withClientServer(async (client) => {
+    resetMock([
+      jsonResponse(200, {
+        id: "txn-threshold",
+        status: "completed",
+        text: null,
+        error: thresholdError,
+        audio_duration: 42,
+      }),
+    ]);
+    const result = await callTool(client, "get_transcript", { transcript_id: "txn-threshold" }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "#295 completed transcript with error renders error in text",
+      result.isError !== true &&
+        text ===
+          `status=completed transcript_id=txn-threshold audio_duration=42s error="${thresholdError}"`,
+      `payload: ${text}`
+    );
+    assert(
+      "#295 completed transcript with error keeps structuredContent.error",
+      result.structuredContent?.status === "completed" &&
+        result.structuredContent?.error === thresholdError &&
+        result.structuredContent?.text === null,
+      JSON.stringify(result.structuredContent)
+    );
+    assert(
+      "#295 completed transcript with error does not invent a text section",
+      !text.includes("--- text ---"),
+      `payload: ${text}`
+    );
+  });
+
+  await withClientServer(async (client) => {
+    resetMock([
+      jsonResponse(200, {
+        id: "txn-ok",
+        status: "completed",
+        text: "hello world",
+        audio_duration: 5,
+      }),
+    ]);
+    const result = await callTool(client, "get_transcript", { transcript_id: "txn-ok" }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "#295 completed transcript without error omits error from text",
+      result.isError !== true &&
+        text === "status=completed transcript_id=txn-ok audio_duration=5s\n\n--- text ---\nhello world" &&
+        !("error" in (result.structuredContent ?? {})),
+      `payload: ${text}`
+    );
+  });
+
+  await withClientServer(async (client) => {
+    resetMock([
+      jsonResponse(200, {
+        id: "txn-empty",
+        status: "completed",
+        text: "",
+        audio_duration: 12,
+      }),
+    ]);
+    const result = await callTool(client, "get_transcript", { transcript_id: "txn-empty" }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "empty completed transcript explains there is no speech",
+      result.isError !== true &&
+        text.startsWith("status=completed transcript_id=txn-empty audio_duration=12s") && text.includes("No speech was transcribed") &&
+        result.structuredContent?.text === "" &&
+        !("error" in (result.structuredContent ?? {})),
+      `payload: ${text}`
+    );
+  });
+
+  await withClientServer(async (client) => {
+    resetMock([]);
+    const result = await callTool(client, "submit_transcript", {
+      audio_url: "https://example.com/x.mp3", redact_pii: true, redact_pii_audio: false, redact_pii_audio_options: { override_audio_redaction_method: "silence" },
+    }, "k");
+    assert("redact_pii_audio required for options", result.isError === true && calls.length === 0 &&
+      !!result.content?.[0]?.text?.includes("redact_pii_audio: true"));
+  });
+
+  for (const emptyError of ["", null] as const) {
+    await withClientServer(async (client) => {
+      resetMock([
+        jsonResponse(200, {
+          id: "txn-empty-error",
+          status: "completed",
+          text: null,
+          error: emptyError,
+          audio_duration: 8,
+        }),
+      ]);
+      const result = await callTool(client, "get_transcript", { transcript_id: "txn-empty-error" }, "k");
+      const text = result.content?.[0]?.text ?? "";
+      assert(
+        `#295 completed transcript with error=${JSON.stringify(emptyError)} omits error from text`,
+        result.isError !== true &&
+          text.startsWith("status=completed transcript_id=txn-empty-error audio_duration=8s") && text.includes("No speech was transcribed") &&
+          !text.includes("error="),
+        `payload: ${text}`
+      );
+      assert(
+        `#295 completed transcript with error=${JSON.stringify(emptyError)} keeps structuredContent`,
+        emptyError === null
+          ? result.structuredContent?.error === null
+          : result.structuredContent?.error === "",
+        JSON.stringify(result.structuredContent)
+      );
+    });
+  }
+
+  await withClientServer(async (client) => {
+    resetMock([
+      jsonResponse(200, {
+        id: "txn-threshold-error",
+        status: "error",
+        text: null,
+        error: thresholdError,
+      }),
+    ]);
+    const result = await callTool(client, "get_transcript", { transcript_id: "txn-threshold-error" }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "#295 status=error still renders quoted error",
+      result.isError !== true &&
+        text === `status=error transcript_id=txn-threshold-error error="${thresholdError}"` &&
+        result.structuredContent?.error === thresholdError,
+      `payload: ${text}`
+    );
+  });
+
+  await withClientServer(async (client) => {
+    resetMock([jsonResponse(200, { id: "txn-error-blank", status: "error" })]);
+    const result = await callTool(client, "get_transcript", { transcript_id: "txn-error-blank" }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "#295 status=error without error still renders error=\"\"",
+      result.isError !== true && text === 'status=error transcript_id=txn-error-blank error=""',
+      `payload: ${text}`
+    );
+  });
+
+  await withClientServer(async (client) => {
+    resetMock([
+      jsonResponse(200, {
+        id: "txn-threshold-text",
+        status: "completed",
+        text: " leftover speech",
+        error: thresholdError,
+        audio_duration: 42,
+      }),
+    ]);
+    const result = await callTool(client, "get_transcript", { transcript_id: "txn-threshold-text" }, "k");
+    const text = result.content?.[0]?.text ?? "";
+    assert(
+      "#295 completed transcript with text and error renders both",
+      result.isError !== true &&
+        text.includes(`error="${thresholdError}"`) &&
+        text.includes("--- text ---") &&
+        text.includes(" leftover speech"),
+      `payload: ${text}`
+    );
+  });
+
+  // #324 submit_transcript and delete_transcript honor Retry-After on HTTP 429
+  {
+    await withClientServer(async (client) => {
+      for (const [tool, args] of [
+        ["submit_transcript", { audio_url: "https://example.com/a.mp3" }],
+        ["delete_transcript", { transcript_id: "txn-429" }],
+      ] as const) {
+        for (const [delay, expected] of [
+          ["0", "Wait 0 seconds"],
+          ["Sun, 06 Nov 1994 08:49:37 GMT", "Wait 0 seconds"],
+          ["1", "Wait 1 second before"],
+          ["42", "Wait 42 seconds"],
+          [null, "Wait before"],
+          ["wait 10", "Wait before"],
+          ["9".repeat(310), "Wait before"],
+        ] as const) {
+          const headers = new Headers({ "Content-Type": "application/json" });
+          if (delay !== null) headers.set("Retry-After", delay);
+          resetMock([new Response('{"error":"Too many requests"}', { status: 429, headers })]);
+          const result = await callTool(client, tool, args, "k");
+          const text = result.content?.[0]?.text ?? "";
+          assert(
+            `#324 ${tool} handles Retry-After=${delay} without retrying`,
+            result.isError === true && text.includes(expected) && calls.length === 1,
+            text
+          );
+        }
+      }
+
+      const originalNow = Date.now;
+      const originalTZ = process.env.TZ;
+      try {
+        process.env.TZ = "America/Los_Angeles";
+        Date.now = () => Date.UTC(2025, 0, 5, 12, 0, 0);
+        for (const date of ["Sunday, 05-Jan-25 12:00:30 GMT", "Sun Jan  5 12:00:30 2025"]) {
+          resetMock([new Response("{}", { status: 429, headers: { "Retry-After": date } })]);
+          const result = await callTool(client, "delete_transcript", { transcript_id: "txn-429" }, "k");
+          const text = result.content?.[0]?.text ?? "";
+          assert(
+            `#324 interprets ${date} as GMT outside UTC`,
+            result.isError === true && text.includes("Wait 30 seconds") && calls.length === 1,
+            text
+          );
+        }
+      } finally {
+        Date.now = originalNow;
+        if (originalTZ === undefined) delete process.env.TZ;
+        else process.env.TZ = originalTZ;
+      }
+    });
+  }
+
+  // 66. dropped 4xx error bodies preserve 401/404/429 handling in handleToolError
+  {
+    const droppedBody = (status: number) =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            controller.error(new TypeError("terminated"));
+          },
+        }),
+        { status }
+      );
+    await withClientServer(async (client) => {
+      resetMock([droppedBody(401)]);
+      const auth = await callTool(client, "get_transcript", { transcript_id: "txn-401" }, "k");
+      assert(
+        "66. dropped 401 body still surfaces REJECTED_KEY_MESSAGE",
+        auth.isError === true && (auth.content?.[0]?.text ?? "").includes("rejected the API key (401)"),
+        auth.content?.[0]?.text
+      );
+      resetMock([droppedBody(429)]);
+      const rl = await callTool(client, "get_transcript", { transcript_id: "txn-429" }, "k");
+      assert(
+        "66. dropped 429 body still surfaces 60s rateLimitMessage",
+        rl.isError === true && (rl.content?.[0]?.text ?? "").includes("60 seconds"),
+        rl.content?.[0]?.text
+      );
+      resetMock([droppedBody(404)]);
+      const del = await callTool(client, "delete_transcript", { transcript_id: "txn-404" }, "k");
+      assert(
+        "66. dropped 404 body on delete_transcript still surfaces notFoundMessage",
+        del.isError === true && (del.content?.[0]?.text ?? "").includes("already deleted or not found"),
+        del.content?.[0]?.text
+      );
+    });
+  }
+
+  // 67. Retry-After: 0 and past HTTP-dates do not fall back to ~60 seconds
+  {
+    await withClientServer(async (client) => {
+      for (const value of ["wait 10", "retry 5", "9".repeat(310)]) {
+        resetMock([new Response("{}", { status: 429, headers: { "Retry-After": value } })]);
+        const result = await callTool(client, "get_transcript", { transcript_id: "txn-rl-invalid" }, "k");
+        const text = result.content?.[0]?.text ?? "";
+        assert("#320 malformed or excessive delay uses fallback", result.isError === true && text.includes("~60 seconds"), text);
+      }
+      resetMock([
+        new Response(JSON.stringify({ error: "rate limited" }), {
+          status: 429,
+          headers: { "Content-Type": "application/json", "Retry-After": "0" },
+        }),
+      ]);
+      const zero = await callTool(client, "get_transcript", { transcript_id: "txn-rl-0" }, "k");
+      const zeroText = zero.content?.[0]?.text ?? "";
+      assert(
+        "67. Retry-After: 0 does not fall back to ~60 seconds",
+        zero.isError === true && !zeroText.includes("60 seconds") && /now|0 second/i.test(zeroText),
+        zeroText
+      );
+      resetMock([
+        new Response(JSON.stringify({ error: "rate limited" }), {
+          status: 429,
+          headers: { "Content-Type": "application/json", "Retry-After": new Date(Date.now() - 10_000).toUTCString() },
+        }),
+      ]);
+      const past = await callTool(client, "get_transcript", { transcript_id: "txn-rl-past" }, "k");
+      const pastText = past.content?.[0]?.text ?? "";
+      assert(
+        "67. past HTTP-date Retry-After does not fall back to ~60 seconds",
+        past.isError === true && !pastText.includes("60 seconds") && /now|0 second/i.test(pastText),
+        pastText
+      );
+    });
+  }
+
+  // summarize_transcript handles JSON null and non-array choices without TypeError
+  {
+    await withClientServer(async (client) => {
+      for (const [label, body] of [
+        ["null", null],
+        ["non-array object", { choices: { 0: { message: { content: "x" } } } }],
+        ["string choices", { choices: "error" }],
+      ] as const) {
+        resetMock([jsonResponse(200, body)]);
+        const result = await callTool(client, "summarize_transcript", { transcript_id: "txn-sum-bad" }, "k");
+        const text = result.content?.[0]?.text ?? "";
+        assert(
+          `summarize_transcript rejects ${label} 200 response as invalid gateway response`,
+          result.isError === true && /invalid response/i.test(text) && /may still have gone through/i.test(text) &&
+            /could run it twice/i.test(text) && !/TypeError/i.test(text) && calls.length === 1,
+          text
+        );
+      }
+    });
+  }
+
+  // understand_transcript rejects null and non-object 200 responses without TypeError
+  {
+    await withClientServer(async (client) => {
+      for (const [label, body] of [
+        ["null", null],
+        ["array", []],
+        ["string", "ok"],
+      ] as const) {
+        resetMock([jsonResponse(200, body)]);
+        const result = await callTool(
+          client,
+          "understand_transcript",
+          { transcript_id: "txn-und-bad", speech_understanding: { request: { action_items: {} } } },
+          "k"
+        );
+        const text = result.content?.[0]?.text ?? "";
+        assert(
+          `understand_transcript rejects ${label} 200 response as invalid gateway response`,
+          result.isError === true && /invalid response/i.test(text) && /may still have gone through/i.test(text) &&
+            /could run it twice/i.test(text) && !/TypeError/i.test(text) && calls.length === 1,
+          text
+        );
+      }
+    });
+  }
+
+  // #239. 2xx responses that aren't valid records
   await withClientServer(async (client) => {
     resetMock([new Response("<html>proxy</html>", { status: 200 })]);
     const htmlSubmit = await callTool(client, "submit_transcript", { audio_url: "https://example.com/a.mp3" }, "k");
     const htmlText = htmlSubmit.content?.[0]?.text ?? "";
     assert(
-      "67. submit_transcript 200 HTML warns it may have gone through instead of raw SyntaxError",
+      "#239 submit_transcript 200 HTML warns it may have gone through instead of raw SyntaxError",
       htmlSubmit.isError === true &&
         htmlText.includes("may still have gone through") &&
         !htmlText.includes("Unexpected token"),
@@ -3056,7 +4632,7 @@ async function run() {
     const emptySubmit = await callTool(client, "submit_transcript", { audio_url: "https://example.com/a.mp3" }, "k");
     const emptySubmitText = emptySubmit.content?.[0]?.text ?? "";
     assert(
-      "67. submit_transcript 200 {} is an error, never transcript_id=undefined",
+      "#239 submit_transcript 200 {} is an error, never transcript_id=undefined",
       emptySubmit.isError === true &&
         emptySubmitText.includes("may still have gone through") &&
         !emptySubmitText.includes("transcript_id=undefined"),
@@ -3066,7 +4642,7 @@ async function run() {
     resetMock([new Response("<html>deleted</html>", { status: 200 })]);
     const nonJsonDelete = await callTool(client, "delete_transcript", { transcript_id: "txn-del" }, "k");
     assert(
-      "67. delete_transcript treats any 2xx non-JSON body as deleted",
+      "#239 delete_transcript treats any 2xx non-JSON body as deleted",
       nonJsonDelete.isError !== true && nonJsonDelete.structuredContent?.deleted === true,
       JSON.stringify(nonJsonDelete)
     );
@@ -3075,7 +4651,7 @@ async function run() {
     const emptyGet = await callTool(client, "get_transcript", { transcript_id: "txn-1" }, "k");
     const emptyGetText = emptyGet.content?.[0]?.text ?? "";
     assert(
-      "67. get_transcript 200 empty body returns clean error instead of Unexpected end of JSON input",
+      "#239 get_transcript 200 empty body returns clean error instead of Unexpected end of JSON input",
       emptyGet.isError === true && !emptyGetText.includes("Unexpected end of JSON input"),
       emptyGetText
     );
@@ -3084,7 +4660,7 @@ async function run() {
     const nullGet = await callTool(client, "get_transcript", { transcript_id: "txn-1" }, "k");
     const nullGetText = nullGet.content?.[0]?.text ?? "";
     assert(
-      "67. get_transcript 200 null returns clean error instead of TypeError",
+      "#239 get_transcript 200 null returns clean error instead of TypeError",
       nullGet.isError === true && !nullGetText.includes("Cannot read properties of null"),
       nullGetText
     );

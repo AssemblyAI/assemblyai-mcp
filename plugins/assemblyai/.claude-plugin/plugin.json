@@ -1,8 +1,8 @@
 {
   "name": "assemblyai",
   "displayName": "AssemblyAI",
-  "version": "1.0.1",
-  "description": "Transcribe audio and video, identify speakers, summarize and translate transcripts, and redact sensitive information with AssemblyAI.",
+  "version": "1.0.4",
+  "description": "Transcribe audio and video files or URLs you provide, label speakers, summarize, translate, and redact sensitive information with AssemblyAI. It does not record audio or join meetings. Notify the people in a recording and get any consent the law requires.",
   "author": {
     "name": "AssemblyAI",
     "url": "https://www.assemblyai.com"
@@ -11,7 +11,7 @@
   "repository": "https://github.com/AssemblyAI/assemblyai-mcp",
   "license": "MIT",
   "keywords": ["audio", "transcription", "speakers", "summaries", "translation", "redaction"],
-  "icon": "./assets/logo.png",
+  "icon": "./.claude-plugin/icon.png",
   "documentationUrl": "https://www.assemblyai.com/docs/mcp-server",
   "supportUrl": "https://support.assemblyai.com",
   "privacyPolicyUrl": "https://www.assemblyai.com/legal/privacy-policy",

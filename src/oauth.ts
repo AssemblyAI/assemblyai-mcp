@@ -3,10 +3,10 @@
 import { createHash } from "node:crypto";
 
 import { getVercelOidcToken } from "@vercel/oidc";
-import { getPublicOrigin } from "mcp-handler";
 
 import { keyHash, log, scrubForLog } from "./log";
-import { readErrorText } from "./assemblyai";
+import { publicOrigin } from "./origin";
+import { parseRetryAfter, readErrorText } from "./assemblyai";
 
 export const OAUTH_ISSUER = (
   process.env.ASSEMBLYAI_OAUTH_ISSUER ?? "https://auth.assemblyai.com"
@@ -69,6 +69,7 @@ const cache = new Map<string, CachedKey>();
 type Refusal = Extract<ExchangeOutcome, { kind: "rejected" | "insufficient_scope" }>;
 const refused = new Map<string, { outcome: Refusal; until: number }>();
 const exchangesByIp = new Map<string, { windowStart: number; count: number }>();
+const inProgress = new Map<string, Promise<ExchangeOutcome>>();
 let inFlight = 0;
 
 function cacheKey(accessToken: string): string {
@@ -79,6 +80,7 @@ export function clearExchangeCache(): void {
   cache.clear();
   refused.clear();
   exchangesByIp.clear();
+  inProgress.clear();
   inFlight = 0;
 }
 
@@ -111,9 +113,13 @@ function headerOf(jwt: string): Record<string, unknown> {
 
 export function localRejection(accessToken: string, now: number): string | undefined {
   const alg = headerOf(accessToken).alg;
-  if (typeof alg !== "string" || alg.toLowerCase() === "none") return "The access token is not a signed JWT";
+  if (typeof alg !== "string" || alg.trim().length === 0 || alg.trim().toLowerCase() === "none") {
+    return "The access token is not a signed JWT";
+  }
   const exp = claimsOf(accessToken).exp;
-  if (typeof exp !== "number" || !Number.isFinite(exp)) return "The access token has no expiry";
+  if (typeof exp !== "number" || !Number.isFinite(exp) || !Number.isFinite(exp * 1000)) {
+    return "The access token has no expiry";
+  }
   if (exp * 1000 + EXP_SKEW_MS <= now) return "The access token has expired";
   return undefined;
 }
@@ -133,9 +139,16 @@ async function jsonBody(response: Response): Promise<unknown> {
 }
 
 function detailOf(body: unknown, status: number): string {
-  const { detail, error } = (body ?? {}) as { detail?: unknown; error?: unknown };
-  const text = detail ?? error;
-  return typeof text === "string" ? text : `HTTP ${status}`;
+  const { detail, error_description, message, error } = (body ?? {}) as {
+    detail?: unknown;
+    error_description?: unknown;
+    message?: unknown;
+    error?: unknown;
+  };
+  for (const candidate of [detail, error_description, message, error]) {
+    if (typeof candidate === "string" && candidate.length > 0) return candidate;
+  }
+  return `HTTP ${status}`;
 }
 
 async function exchangeAccessToken(
@@ -159,6 +172,9 @@ async function exchangeAccessToken(
     return { kind: "rejected", detail: local };
   }
 
+  const shared = inProgress.get(entry);
+  if (shared) return shared;
+
   const window = exchangesByIp.get(clientIp);
   const count = window && now - window.windowStart < RATE_WINDOW_MS ? window.count : 0;
   if (count >= MAX_EXCHANGES_PER_IP_PER_MINUTE) {
@@ -174,19 +190,24 @@ async function exchangeAccessToken(
   setBounded(exchangesByIp, clientIp, { windowStart, count: count + 1 }, MAX_TRACKED_IPS);
 
   inFlight++;
-  try {
-    const outcome = await exchangeUpstream(accessToken, entry, now, deps);
-    if (outcome.kind === "rejected" || outcome.kind === "insufficient_scope") {
-      setBounded(refused, entry, { outcome, until: now + REFUSED_CACHE_MS }, MAX_CACHE_ENTRIES);
+  const exchange = (async () => {
+    try {
+      const outcome = await exchangeUpstream(accessToken, entry, now, deps);
+      if (outcome.kind === "rejected" || outcome.kind === "insufficient_scope") {
+        setBounded(refused, entry, { outcome, until: now + REFUSED_CACHE_MS }, MAX_CACHE_ENTRIES);
+      }
+      if (outcome.kind === "key") {
+        const current = exchangesByIp.get(clientIp);
+        if (current && current.windowStart === windowStart && current.count > 0) current.count--;
+      }
+      return outcome;
+    } finally {
+      inFlight--;
+      inProgress.delete(entry);
     }
-    if (outcome.kind === "key") {
-      const current = exchangesByIp.get(clientIp);
-      if (current && current.windowStart === windowStart && current.count > 0) current.count--;
-    }
-    return outcome;
-  } finally {
-    inFlight--;
-  }
+  })();
+  inProgress.set(entry, exchange);
+  return exchange;
 }
 
 function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -217,6 +238,9 @@ async function exchangeUpstream(
   let serviceToken: string;
   try {
     serviceToken = await untilAborted(deps.serviceToken(), deadline);
+    if (typeof serviceToken !== "string" || serviceToken.trim().length === 0) {
+      throw new Error("empty service token");
+    }
   } catch (error) {
     const timedOut = error instanceof Error && error.name === "TimeoutError";
     log({
@@ -238,6 +262,7 @@ async function exchangeUpstream(
         Accept: "application/json",
       },
       signal: deadline,
+      redirect: "error",
     });
   } catch (error) {
     const timedOut = error instanceof Error && error.name === "TimeoutError";
@@ -248,6 +273,23 @@ async function exchangeUpstream(
       detail: scrubForLog(error instanceof Error ? error.message : String(error)),
     });
     return { kind: "unavailable", detail: "AssemblyAI could not be reached" };
+  }
+
+  if (response.status === 429) {
+    void response.body?.cancel().catch(() => {});
+    const retryAfterSeconds = parseRetryAfter(response.headers.get("retry-after"), deps.now()) ?? 5;
+    log({
+      event: "oauth_exchange_rate_limited",
+      level: "warn",
+      reason: "upstream",
+      status: 429,
+      retryAfterSeconds,
+    });
+    return {
+      kind: "rate_limited",
+      detail: "AssemblyAI is temporarily rate limiting sign-in exchanges; try again",
+      retryAfterSeconds,
+    };
   }
 
   const tokenId = keyHash(accessToken);
@@ -272,7 +314,7 @@ async function exchangeUpstream(
       api_key_rotates_at?: unknown;
       connection_id?: unknown;
     };
-    if (typeof body.api_key !== "string" || body.api_key.length === 0) {
+    if (typeof body.api_key !== "string" || !/^[\x21-\x7E]+$/.test(body.api_key)) {
       log({ event: "oauth_exchange_unavailable", level: "error", reason: "no_key_in_response" });
       return { kind: "unavailable", detail: "AssemblyAI returned no API key" };
     }
@@ -293,8 +335,14 @@ async function exchangeUpstream(
     return { kind: "key", apiKey: body.api_key };
   }
 
-  const detail = scrubForLog(detailOf(parsed, response.status)) ?? `HTTP ${response.status}`;
-  if (response.status === 401 && detail === "Unknown client") {
+  const rawDetail = detailOf(parsed, response.status);
+  const scrubbedService = serviceToken ? rawDetail.split(serviceToken).join("[redacted]") : rawDetail;
+  const filteredDetail = (accessToken ? scrubbedService.split(accessToken).join("[redacted]") : scrubbedService)
+    .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, "[redacted]");
+  const detail = filteredDetail.slice(0, 1024);
+  const loggedDetail = scrubForLog(filteredDetail) ?? `HTTP ${response.status}`;
+  const errorCode = (parsed as { error?: unknown } | null)?.error;
+  if (response.status === 401 && (detail === "Unknown client" || errorCode === "Unknown client")) {
     // "Unknown client": AssemblyAI refused this deployment's service token, which sign-in can't fix. Log its claims, never the token.
     const { iss, aud, project_id, environment } = claimsOf(serviceToken);
     log({
@@ -307,13 +355,16 @@ async function exchangeUpstream(
     return { kind: "unavailable", detail: "AssemblyAI did not accept this server; try again later" };
   }
   if (response.status === 401) {
-    log({ event: "oauth_exchange_rejected", level: "warn", tokenHash: tokenId, status: 401, detail });
+    log({ event: "oauth_exchange_rejected", level: "warn", tokenHash: tokenId, status: 401, detail: loggedDetail });
     return { kind: "rejected", detail };
   }
   if (response.status === 403) {
-    log({ event: "oauth_exchange_rejected", level: "warn", tokenHash: tokenId, status: 403, detail });
+    log({ event: "oauth_exchange_rejected", level: "warn", tokenHash: tokenId, status: 403, detail: loggedDetail });
     // Only a missing-scope 403 is fixed by a new consent; other AssemblyAI 403s need a fresh sign-in, which a 401 starts.
-    return /scope/i.test(detail)
+    const needsScope = [filteredDetail, errorCode].some(
+      (value) => typeof value === "string" && /scope/i.test(value.replace(/https?:\/\/\S+/gi, ""))
+    );
+    return needsScope
       ? { kind: "insufficient_scope", detail }
       : { kind: "rejected", detail };
   }
@@ -322,7 +373,7 @@ async function exchangeUpstream(
     level: "error",
     reason: "upstream",
     status: response.status,
-    detail,
+    detail: loggedDetail,
   });
   return { kind: "unavailable", detail: "AssemblyAI could not issue an API key; try again" };
 }
@@ -349,13 +400,23 @@ function clientIpOf(req: Request): string {
   return forwarded || req.headers.get("x-real-ip")?.trim() || "unknown";
 }
 
+function hasMalformedBearer(req: Request): boolean {
+  const auth = req.headers.get("Authorization")?.trim() ?? "";
+  return /^bearer\b/i.test(auth) && !/^bearer\s+\S+$/i.test(auth);
+}
+
 function bearerOf(req: Request): string | undefined {
   const match = /^bearer\s+(\S+)\s*$/i.exec(req.headers.get("Authorization")?.trim() ?? "");
   return match?.[1];
 }
 
+function resourceMetadataUrl(req: Request): string {
+  const host = req.headers.get("host") || new URL(req.url).host;
+  return publicOrigin(req.headers.get("x-forwarded-host"), host) + RESOURCE_METADATA_PATH;
+}
+
 function challenge(req: Request, status: 401 | 403, error: string, description: string): Response {
-  const metadata = `${getPublicOrigin(req)}${RESOURCE_METADATA_PATH}`;
+  const metadata = resourceMetadataUrl(req);
   // Header values take printable ASCII only; anything else makes `new Response` throw.
   const quoted = description.replace(/[^\x20-\x7E]|["\\]/g, "");
   const scope = status === 403 ? `, scope="${OAUTH_SCOPES.join(" ")}"` : "";
@@ -373,6 +434,9 @@ export function withOAuthExchange(
   deps: ExchangeDeps = defaultDeps
 ): (req: Request) => Promise<Response> {
   return async (req) => {
+    if (hasMalformedBearer(req)) {
+      return challenge(req, 401, "invalid_token", "Malformed Authorization Bearer header.");
+    }
     const bearer = bearerOf(req);
     if (!bearer) return handler(req);
     if (!looksLikeAccessToken(bearer)) {
@@ -418,10 +482,10 @@ export function withMissingCredentialsChallenge(
   return async (req) => {
     const res = await handler(req);
     if (res.status !== 401 || bearerOf(req) !== undefined) return res;
-    const metadata = /resource_metadata="[^"]*"/.exec(res.headers.get("WWW-Authenticate") ?? "")?.[0];
-    if (!metadata) return res;
+    const hasMetadata = /resource_metadata="[^"]*"/.test(res.headers.get("WWW-Authenticate") ?? "");
+    if (!hasMetadata) return res;
     const headers = new Headers(res.headers);
-    headers.set("WWW-Authenticate", `Bearer ${metadata}`);
+    headers.set("WWW-Authenticate", `Bearer resource_metadata="${resourceMetadataUrl(req)}"`);
     return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
   };
 }

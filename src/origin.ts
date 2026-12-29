@@ -19,21 +19,30 @@ export function allowedHostnames(): Set<string> {
   return hosts;
 }
 
-/** Behind several proxies x-forwarded-host is a comma-separated list; the first entry is the client's host. */
-export function publicOrigin(forwardedHost: string | null | undefined, host: string | null | undefined): string {
-  const candidate = forwardedHost?.split(",")[0]?.trim() || host?.trim() || "";
-  if (!HOST.test(candidate)) return PRODUCTION_ORIGIN;
-
-  let parsed: URL;
+function parseHost(value: string | undefined): URL | undefined {
+  if (!value || !HOST.test(value)) return undefined;
   try {
-    parsed = new URL(`https://${candidate}`);
+    return new URL(`https://${value}`);
   } catch {
-    return PRODUCTION_ORIGIN;
+    return undefined;
   }
-  // new URL normalizes (lowercase, IPv4 shorthand like "127.1"): use its
-  // hostname for the checks and its host for the result.
-  const hostname = parsed.hostname;
-  if (LOCAL_HOSTNAMES.has(hostname)) return `http://${parsed.host}`;
-  if (!allowedHostnames().has(hostname)) return PRODUCTION_ORIGIN;
-  return `https://${parsed.host}`;
+}
+
+export function publicOrigin(forwardedHost: string | null | undefined, host: string | null | undefined): string {
+  const direct = parseHost(host?.trim());
+  const forwarded = parseHost(forwardedHost?.split(",")[0]?.trim());
+  const allowed = allowedHostnames();
+  if (forwarded && allowed.has(forwarded.hostname) && !LOCAL_HOSTNAMES.has(forwarded.hostname)) {
+    return forwarded.origin;
+  }
+  if (direct && allowed.has(direct.hostname) && !LOCAL_HOSTNAMES.has(direct.hostname)) {
+    return direct.origin;
+  }
+  // A local reverse proxy can use a single-label backend such as app:3000.
+  const localBackend = direct
+    ? LOCAL_HOSTNAMES.has(direct.hostname) || /^[a-z0-9-]+$/i.test(direct.hostname)
+    : !host;
+  const candidate = forwarded ?? direct;
+  if (localBackend && candidate && LOCAL_HOSTNAMES.has(candidate.hostname)) return `http://${candidate.host}`;
+  return PRODUCTION_ORIGIN;
 }

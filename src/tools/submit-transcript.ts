@@ -4,7 +4,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { submitTranscript } from "../assemblyai";
 import { log, keyHash } from "../log";
 import { allowedHostnames, LOCAL_HOSTNAMES, publicOrigin } from "../origin";
-import { speechUnderstandingSchema } from "../speech-understanding-schema";
+import { speechUnderstandingSchema, validateSpeakerMetadata } from "../speech-understanding-schema";
 import { handleToolError, requireApiKey } from "../tool-errors";
 import { uploadsConfigured } from "../upload-token";
 
@@ -132,7 +132,7 @@ function header(headers: Headers, name: string): string | undefined {
 
 function ownHostsOf(headers: Headers): Set<string> {
   const requestHost = new URL(publicOrigin(header(headers, "x-forwarded-host"), header(headers, "host"))).host;
-  return new Set([...allowedHostnames(), ...LOCAL_HOSTNAMES, requestHost.toLowerCase()]);
+  return new Set([...allowedHostnames(), ...LOCAL_HOSTNAMES, "0.0.0.0", "[::]", requestHost.toLowerCase()]);
 }
 
 function pickAudioUrl(
@@ -545,6 +545,30 @@ export function registerSubmitTranscript(server: McpServer): void {
       }
 
       try {
+        validateSpeakerMetadata(args.speech_understanding);
+        if (args.speech_understanding && Object.keys(args.speech_understanding.request).length === 0) {
+          throw new Error("speech_understanding.request must name at least one feature. Add a feature or omit speech_understanding.");
+        }
+        if (
+          args.audio_start_from !== undefined &&
+          args.audio_end_at !== undefined &&
+          args.audio_end_at < args.audio_start_from
+        ) {
+          throw new Error(
+            "audio_end_at must not be earlier than audio_start_from. Adjust or omit one of the audio offsets."
+          );
+        }
+        if (args.speaker_options && !args.speaker_labels) {
+          throw new Error("Set speaker_labels: true or remove speaker_options.");
+        }
+        const minSpeakers = args.speaker_options?.min_speakers_expected;
+        const maxSpeakers = args.speaker_options?.max_speakers_expected;
+        if (minSpeakers !== undefined && maxSpeakers !== undefined && minSpeakers > maxSpeakers) {
+          throw new Error(
+            `speaker_options.min_speakers_expected (${minSpeakers}) cannot be greater than ` +
+              `speaker_options.max_speakers_expected (${maxSpeakers}). Adjust the bounds or remove one.`
+          );
+        }
         const needsRedactPii = (
           [
             "redact_pii_policies",
@@ -561,6 +585,33 @@ export function registerSubmitTranscript(server: McpServer): void {
             `${needsRedactPii.join(", ")} require redact_pii: true. Set redact_pii to enable redaction.`
           );
         }
+        if (args.redact_pii_audio_options && !args.redact_pii_audio) {
+          throw new Error("Set redact_pii_audio: true or remove redact_pii_audio_options.");
+        }
+        if (args.redact_pii_audio_quality !== undefined && !args.redact_pii_audio) {
+          throw new Error("Set redact_pii_audio: true or remove redact_pii_audio_quality.");
+        }
+        if (args.content_safety_confidence !== undefined && !args.content_safety) {
+          throw new Error("Set content_safety: true or remove content_safety_confidence.");
+        }
+        if (args.language_detection_options && !args.language_detection) {
+          throw new Error("Set language_detection: true or remove language_detection_options.");
+        }
+        if (args.language_confidence_threshold !== undefined && !args.language_detection) {
+          throw new Error("Set language_detection: true or remove language_confidence_threshold.");
+        }
+        const hasWebhookName = args.webhook_auth_header_name !== undefined;
+        const hasWebhookValue = args.webhook_auth_header_value !== undefined;
+        if ((hasWebhookName || hasWebhookValue) && !args.webhook_url) {
+          throw new Error("Set webhook_url or remove webhook_auth_header_name/webhook_auth_header_value.");
+        }
+        if (hasWebhookName !== hasWebhookValue) {
+          throw new Error("Provide both webhook_auth_header_name and webhook_auth_header_value together, or omit both.");
+        }
+        const locales = args.language_detection_options?.localization;
+        if (locales && (locales.length > 1 || locales.some((code) => code !== "en_au" && code !== "en_uk"))) {
+          throw new Error("language_detection_options.localization supports one English spelling locale. Choose en_au or en_uk.");
+        }
         const { audio_url: _url, file: _file, summarization: _ignored, ...rest } = args;
         const record = await submitTranscript(apiKey, { audio_url: audioUrl, ...rest });
         log({
@@ -574,19 +625,22 @@ export function registerSubmitTranscript(server: McpServer): void {
           file_param: fileParam,
           source,
         });
+        const throttled = typeof record.throttled === "boolean" ? record.throttled : undefined;
+        const nextStep = (throttled ? "AssemblyAI reports this transcript is throttled. " : "") +
+          "Call get_transcript with this transcript_id every ~3s until status is completed or error.";
         return {
           content: [
             {
               type: "text" as const,
               text:
-                `Submitted. transcript_id=${record.id} status=${record.status}. ` +
-                `Call get_transcript with this id every ~3s until status is completed or error.`,
+                `Submitted. transcript_id=${record.id} status=${record.status}${throttled === undefined ? "" : ` throttled=${throttled}`}. ` + nextStep,
             },
           ],
           structuredContent: {
             transcript_id: record.id,
             status: record.status,
-            next_step: "Call get_transcript with this transcript_id every ~3s until status is completed or error.",
+            ...(throttled === undefined ? {} : { throttled }),
+            next_step: nextStep,
           },
         };
       } catch (err) {
@@ -594,6 +648,10 @@ export function registerSubmitTranscript(server: McpServer): void {
           tool: "submit_transcript",
           apiKey,
           start,
+          rateLimitMessage: (seconds) =>
+            seconds !== undefined
+              ? `Rate limited by AssemblyAI. Wait ${seconds} second${seconds === 1 ? "" : "s"} before calling submit_transcript again.`
+              : "Rate limited by AssemblyAI. Wait before calling submit_transcript again.",
           errorEvent: "tool_error",
         });
       }

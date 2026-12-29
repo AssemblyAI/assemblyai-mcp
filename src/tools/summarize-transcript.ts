@@ -1,8 +1,16 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
-import { summarizeViaLlmGateway, LLM_GATEWAY_MODEL } from "../llm-gateway";
+import {
+  summarizeViaLlmGateway,
+  DEFAULT_MODEL_SUMMARY_TOKENS,
+  DEFAULT_SUMMARY_TOKENS,
+  LLM_GATEWAY_MODEL,
+  LLM_GATEWAY_MODELS_URL,
+  MAX_SUMMARY_TOKENS,
+} from "../llm-gateway";
 import { log, keyHash } from "../log";
+import { withProgress } from "../progress";
 import { handleToolError, requireApiKey } from "../tool-errors";
 import { transcriptIdSchema } from "../transcript-id";
 
@@ -15,6 +23,19 @@ const STYLE_PROMPTS = {
   action_items:
     "List the action items mentioned in the transcript as bullet points. If there are none, say so.",
 };
+
+const LLM_GATEWAY_RATE_LIMITS_URL = "https://www.assemblyai.com/docs/llm-gateway/rate-limits";
+
+function llmGatewayRateLimitMessage(retryAfterSeconds: number | undefined): string {
+  const wait =
+    retryAfterSeconds !== undefined
+      ? `Wait ${retryAfterSeconds} second${retryAfterSeconds === 1 ? "" : "s"}, then retry once.`
+      : "Wait a moment, then retry once.";
+  return (
+    "LLM Gateway rate limit reached. It limits requests and tokens per minute, by account tier " +
+    `(${LLM_GATEWAY_RATE_LIMITS_URL}). ${wait}`
+  );
+}
 
 export function registerSummarizeTranscript(server: McpServer): void {
   server.registerTool(
@@ -45,6 +66,24 @@ export function registerSummarizeTranscript(server: McpServer): void {
           .string()
           .optional()
           .describe("Instruction used when style='custom' (or to override the canned style prompt)."),
+        model: z
+          .string()
+          .optional()
+          .describe(
+            `Id of any LLM Gateway model (default ${LLM_GATEWAY_MODEL}); ids are listed at ${LLM_GATEWAY_MODELS_URL}. ` +
+              "Price, context size and region vary by model. " +
+              "Omit unless the user asks for a model or their account has no access to the default."
+          ),
+        max_tokens: z
+          .number()
+          .int()
+          .min(1)
+          .max(MAX_SUMMARY_TOKENS)
+          .optional()
+          .describe(
+            `Output token limit (default ${DEFAULT_MODEL_SUMMARY_TOKENS} for ${LLM_GATEWAY_MODEL}, ${DEFAULT_SUMMARY_TOKENS} for other models; max ${MAX_SUMMARY_TOKENS}). ` +
+              "Raise it when a summary comes back truncated; a model's reasoning tokens count toward it."
+          ),
       },
     },
     async (args, extra) => {
@@ -55,6 +94,8 @@ export function registerSummarizeTranscript(server: McpServer): void {
       // blank custom_prompt would reach the gateway as a prompt with no instruction.
       const customPrompt = args.custom_prompt?.trim() ? args.custom_prompt : undefined;
 
+      const model = args.model?.trim() || LLM_GATEWAY_MODEL;
+
       if (args.style === "custom" && !customPrompt) {
         throw new Error(
           "style='custom' requires a custom_prompt. Either provide custom_prompt or choose a built-in style (bullets, paragraph, headline, action_items)."
@@ -64,10 +105,14 @@ export function registerSummarizeTranscript(server: McpServer): void {
       const prompt = customPrompt ?? STYLE_PROMPTS[args.style === "custom" ? "bullets" : args.style];
 
       try {
-        const summary = await summarizeViaLlmGateway(apiKey, {
-          transcript_id: args.transcript_id,
-          prompt,
-        });
+        const summary = await withProgress(extra, "Waiting for the LLM Gateway summary", () =>
+          summarizeViaLlmGateway(apiKey, {
+            transcript_id: args.transcript_id,
+            prompt,
+            model,
+            maxTokens: args.max_tokens,
+          })
+        );
         log({
           event: "tool_call",
           tool: "summarize_transcript",
@@ -82,7 +127,7 @@ export function registerSummarizeTranscript(server: McpServer): void {
             transcript_id: args.transcript_id,
             summary,
             style: customPrompt ? "custom" : args.style,
-            model: LLM_GATEWAY_MODEL,
+            model,
           },
         };
       } catch (err) {
@@ -91,9 +136,10 @@ export function registerSummarizeTranscript(server: McpServer): void {
           apiKey,
           start,
           transcriptId: args.transcript_id,
-          notFoundMessage: `LLM Gateway could not find transcript ${args.transcript_id} (404). Make sure it has completed and belongs to this API key.`,
-          rateLimitMessage:
-            "Speech Understanding rate limit reached (30 requests/min on paid accounts, 2/min free). Retry shortly.",
+          notFoundMessage:
+            `LLM Gateway could not find transcript ${args.transcript_id} or model ${model} (404). Make sure the transcript has ` +
+            `completed and belongs to this API key, and that the model is listed at ${LLM_GATEWAY_MODELS_URL}.`,
+          rateLimitMessage: llmGatewayRateLimitMessage,
           errorEvent: "llm_gateway_error",
         });
       }

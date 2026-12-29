@@ -25,16 +25,39 @@ const DEFAULT_REDACT_PII_POLICIES = [
 export class AssemblyAIError extends Error {
   status: number;
   transcriptId: string | undefined;
-  /** LLM Gateway reasons can echo caller input, so they stay out of `message`, which is logged. */
+  /** Upstream error details can echo caller input, so they stay out of `message`, which is logged. */
   detail: string | undefined;
+  retryAfterSeconds: number | undefined;
+  /** Set when the upstream error body has no recognized field. It can echo caller input, so never log it. */
+  unrecognizedBody: string | undefined;
+  /** Set when `message` quotes the upstream error body, which can echo caller input. logError logs this instead. */
+  logMessage: string | undefined;
 
-  constructor(message: string, status: number, transcriptId?: string, detail?: string) {
+  constructor(message: string, status: number, transcriptId?: string, detail?: string, retryAfterSeconds?: number) {
     super(message);
     this.name = "AssemblyAIError";
     this.status = status;
     this.transcriptId = transcriptId;
     this.detail = detail;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
+}
+
+/** Retry-After is either delay-seconds or an HTTP-date (RFC 9110 §10.2.3). */
+export function parseRetryAfter(value: string | null, now: number = Date.now()): number | undefined {
+  const text = value?.trim() ?? "";
+  if (/^\d+$/.test(text)) {
+    const seconds = Number(text);
+    return Number.isSafeInteger(seconds) ? seconds : undefined;
+  }
+  // Date.parse also accepts free-form strings such as "wait 10". Only accept HTTP date forms.
+  const standard = /^[A-Za-z]{3}, \d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT$/i;
+  const rfc850 = /^[A-Za-z]{6,9}, \d{2}-[A-Za-z]{3}-\d{2} \d{2}:\d{2}:\d{2} GMT$/i;
+  const asctime = /^[A-Za-z]{3} [A-Za-z]{3} [ \d]\d \d{2}:\d{2}:\d{2} \d{4}$/;
+  if (!standard.test(text) && !rfc850.test(text) && !asctime.test(text)) return undefined;
+  const at = Date.parse(asctime.test(text) ? text + " GMT" : text);
+  if (Number.isNaN(at)) return undefined;
+  return Math.max(0, Math.ceil((at - now) / 1000));
 }
 
 interface TranscriptSubmitOptions {
@@ -94,12 +117,21 @@ interface TranscriptSubmitOptions {
 export interface TranscriptRecord {
   id: string;
   status: "queued" | "processing" | "completed" | "error";
+  throttled?: boolean | null;
   text?: string;
+  confidence?: number | null;
   language_code?: string | null;
   language_confidence?: number | null;
   language_detection?: boolean | null;
+  webhook_url?: string | null;
+  webhook_status_code?: number | null;
+  webhook_auth?: boolean | null;
   speech_model_used?: string;
-  audio_duration?: number;
+  audio_channels?: number | null;
+  unredacted_utterances?: TranscriptRecord["utterances"] | null;
+  unredacted_words?: TranscriptRecord["words"] | null;
+  redact_pii_return_unredacted?: boolean | null;
+  audio_duration?: number | null;
   words?: Array<{ text: string; start: number; end: number; confidence: number; speaker: string | null }>;
   utterances?: Array<{
     speaker: string;
@@ -122,9 +154,13 @@ export interface TranscriptRecord {
   entities?: Array<{ text: string; entity_type: string; start: number; end: number }>;
   translated_texts?: Record<string, string>;
   speech_understanding?: { request?: unknown; response?: SpeechUnderstandingResponse };
+  content_safety?: boolean | null;
+  iab_categories?: boolean | null;
+  auto_highlights?: boolean | null;
   content_safety_labels?: ContentSafetyLabels;
   iab_categories_result?: IabCategoriesResult;
   auto_highlights_result?: AutoHighlightsResult;
+  is_deleted?: boolean;
   unredacted_text?: string;
   redact_pii_audio?: boolean;
   metadata?: { domain_used?: string | null; warnings?: Array<string | { message: string }> };
@@ -257,9 +293,17 @@ export async function uploadFile(
       headers: { Authorization: apiKey, "Content-Type": "application/octet-stream" },
       body: data,
       signal,
+      redirect: "error",
     });
     if (!response.ok) {
-      throw await errorFromResponse(response);
+      let err: AssemblyAIError;
+      try {
+        err = await errorFromResponse(response);
+      } catch {
+        void response.body?.cancel().catch(() => {});
+        err = new AssemblyAIError(`HTTP ${response.status}: failed to read AssemblyAI error response.`, response.status);
+      }
+      throw err;
     }
     body = await response.json();
   } catch (err) {
@@ -272,9 +316,19 @@ export async function uploadFile(
     }
     throw err;
   }
-  const uploadUrl = (body as { upload_url?: unknown } | null)?.upload_url;
-  if (typeof uploadUrl !== "string" || uploadUrl.length === 0) {
+  const rawUploadUrl = (body as { upload_url?: unknown } | null)?.upload_url;
+  if (typeof rawUploadUrl !== "string" || rawUploadUrl.trim().length === 0) {
     throw new AssemblyAIError("AssemblyAI upload returned no upload_url.", 502);
+  }
+  const uploadUrl = rawUploadUrl.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(uploadUrl);
+  } catch {
+    throw new AssemblyAIError("AssemblyAI upload returned an invalid upload_url.", 502);
+  }
+  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname) {
+    throw new AssemblyAIError("AssemblyAI upload returned an invalid upload_url.", 502);
   }
   return { upload_url: uploadUrl };
 }
@@ -320,7 +374,11 @@ async function attemptRequest<T>(
   for (let attempt = 0; attempt < retries; attempt++) {
     if (attempt > 0) {
       // Back off only between attempts, and only if the next one still fits.
-      const delayMs = 2 ** (attempt - 1) * 1000;
+      const retryAfterMs =
+        lastError instanceof AssemblyAIError && lastError.retryAfterSeconds !== undefined
+          ? lastError.retryAfterSeconds * 1000
+          : 0;
+      const delayMs = Math.max(2 ** (attempt - 1) * 1000, retryAfterMs);
       if (deadline - Date.now() < delayMs + MIN_ATTEMPT_MS) break;
       await sleep(delayMs);
     }
@@ -336,15 +394,22 @@ async function attemptRequest<T>(
         },
         body: body ? JSON.stringify(body) : undefined,
         signal,
+        redirect: "error",
       });
       onStatus?.(response.status);
       // fetch resolves at the headers, so a dropped connection can still fail while the body is read.
       text = response.status >= 400 ? await readErrorText(response) : await response.text();
     } catch (err) {
-      if (signal.aborted) throw timeoutError(method, timeoutMs);
       if (response && response.status >= 400 && response.status < 500) {
-        throw new AssemblyAIError(`HTTP ${response.status}: failed to read AssemblyAI error response: ${String(err)}`, 502);
+        throw new AssemblyAIError(
+          `HTTP ${response.status}: failed to read AssemblyAI error response: ${String(err)}`,
+          response.status,
+          undefined,
+          undefined,
+          parseRetryAfter(response.headers.get("retry-after"))
+        );
       }
+      if (signal.aborted) throw timeoutError(method, timeoutMs);
       if (response?.ok && method !== "GET") {
         throw new AssemblyAIError(
           `AssemblyAI accepted the request (HTTP ${response.status}), but the response was cut off: ${String(err)}. ` +
@@ -356,11 +421,12 @@ async function attemptRequest<T>(
       continue;
     }
 
+    const retryAfterSeconds = parseRetryAfter(response.headers.get("retry-after"));
     if (response.status >= 500) {
-      lastError = errorFromText(response.status, text);
+      lastError = errorFromText(response.status, text, retryAfterSeconds);
       continue;
     }
-    if (response.status >= 400) throw errorFromText(response.status, text);
+    if (response.status >= 400) throw errorFromText(response.status, text, retryAfterSeconds);
     if (allowNonJsonSuccess) return undefined as T;
     try {
       return JSON.parse(text) as T;
@@ -448,31 +514,55 @@ export async function requestWithRetry<T>(
   timeoutMs?: number,
   allowNonJsonSuccess = false
 ): Promise<T> {
-  const probes = requestKeyProbes.getStore();
-  if (!probes) {
-    return attemptRequest<T>(apiKey, method, path, body, retries, baseUrl, timeoutMs, undefined, allowNonJsonSuccess);
-  }
+  let responded = false;
+  const send = (onStatus?: (status: number) => void) =>
+    attemptRequest<T>(apiKey, method, path, body, retries, baseUrl, timeoutMs, (status) => {
+      responded = true;
+      onStatus?.(status);
+    }, allowNonJsonSuccess).catch((error: unknown) => {
+      if (method !== "GET" && !responded && error instanceof AssemblyAIError && error.status === 502) {
+        throw new AssemblyAIError(
+          `${error.message}. No response arrived, so the request may still have gone through, ` +
+            "and repeating it could run it twice.",
+          502
+        );
+      }
+      throw error;
+    });
 
-  const existing = probes.get(apiKey);
+  return runWithBatchKeyProbe(apiKey, baseUrl, timeoutMs, send);
+}
+
+/** `service` must differ for services that judge keys separately, even when they share a host. */
+export async function runWithBatchKeyProbe<T>(
+  apiKey: string,
+  service: string,
+  timeoutMs: number | undefined,
+  send: (onStatus?: (status: number) => void) => Promise<T>
+): Promise<T> {
+  const probes = requestKeyProbes.getStore();
+  if (!probes) return send();
+
+  const probeKey = `${service}\u0000${apiKey}`;
+  const existing = probes.get(probeKey);
   if (existing) {
     const spareMs = (timeoutMs ?? remainingMs() - RETURN_RESERVE_MS) - MIN_ATTEMPT_MS;
     if (await probeRejected(existing, Math.min(MAX_KEY_PROBE_WAIT_MS, spareMs))) {
       throw new AssemblyAIError("AssemblyAI rejected the API key (401).", 401);
     }
-    return attemptRequest<T>(apiKey, method, path, body, retries, baseUrl, timeoutMs, undefined, allowNonJsonSuccess);
+    return send();
   }
 
   let resolve!: (rejected: boolean) => void;
   const probe: KeyProbe = { result: new Promise<boolean>(r => { resolve = r; }) };
-  probes.set(apiKey, probe);
+  probes.set(probeKey, probe);
   const settle = (rejected: boolean) => {
     if (probe.rejected !== undefined) return;
     probe.rejected = rejected;
     resolve(rejected);
   };
   try {
-    const result = await attemptRequest<T>(apiKey, method, path, body, retries, baseUrl, timeoutMs,
-      status => settle(status === 401), allowNonJsonSuccess);
+    const result = await send(status => settle(status === 401));
     settle(false);
     return result;
   } catch (error) {
@@ -487,27 +577,112 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 async function errorFromResponse(response: Response): Promise<AssemblyAIError> {
   const text = await readErrorText(response);
-  return errorFromText(response.status, text);
+  return errorFromText(response.status, text, parseRetryAfter(response.headers.get("retry-after")));
 }
 
-function errorFromText(status: number, text: string): AssemblyAIError {
+function errorFieldText(value: unknown, depth = 0): string | undefined {
+  if (typeof value === "string") return value.trim() || undefined;
+  if (depth >= 2 || value === null || typeof value !== "object") return undefined;
+  if (Array.isArray(value)) {
+    const parts = value.slice(0, 10)
+      .map((item) => errorFieldText(item, depth + 1) ??
+        (item && typeof item === "object" ? fallbackDetail(item) : undefined))
+      .filter((v): v is string => Boolean(v));
+    return parts.length > 0 ? parts.join("; ") : undefined;
+  }
+  const obj = value as Record<string, unknown>;
+  const msg =
+    errorFieldText(obj.msg, depth + 1) ??
+    errorFieldText(obj.message, depth + 1) ??
+    errorFieldText(obj.error, depth + 1) ??
+    errorFieldText(obj.detail, depth + 1) ??
+    errorFieldText(obj.reason, depth + 1) ??
+    (depth > 0 ? errorFieldText(obj.code, depth + 1) : undefined);
+  if (!msg) return undefined;
+  const loc = Array.isArray(obj.loc)
+    ? obj.loc.filter((part): part is string | number => typeof part === "string" || typeof part === "number").join(".")
+    : typeof obj.field === "string" ? obj.field : "";
+  return loc ? `${loc}: ${msg}` : msg;
+}
+
+function fallbackDetail(value: object): string | undefined {
+  try {
+    const text = JSON.stringify(value, (key, item) =>
+      /input|token|password|secret|auth|api[_-]?key/i.test(key) ? undefined : item
+    );
+    return text === "{}" || text === "[]" ? undefined : text.slice(0, 500);
+  } catch {
+    return undefined;
+  }
+}
+
+function errorFromText(status: number, text: string, retryAfterSeconds?: number): AssemblyAIError {
   try {
     const body = JSON.parse(text);
-    for (const key of ["error", "message", "detail"] as const) {
-      if (body && typeof body === "object" && body[key]) {
-        // The LLM Gateway puts the real reason in metadata.errors; message is only "invalid request body".
-        const reasons = gatewayErrorReasons(body);
-        return new AssemblyAIError(
-          `HTTP ${status}: ${body[key]}`,
-          status,
-          undefined,
-          reasons.length > 0 ? reasons.join("; ") : undefined
-        );
+    const reasons = gatewayErrorReasons(body);
+    const value = body?.error || body?.message || body?.detail;
+    // Validation fields can echo user input. Keep them in caller-only detail, never in the logged message.
+    const fields: unknown[] = [body?.error, body?.message, body?.detail];
+    const details = fields.map((item) => {
+      if (typeof item === "boolean" || typeof item === "number") return String(item);
+      if (typeof item === "string" && (typeof value === "boolean" || typeof value === "number")) return item;
+      if (item === null || typeof item !== "object") return undefined;
+      const formatted = errorFieldText(item);
+      if (formatted) return formatted;
+      if (item === body.error) {
+        if (typeof body.message === "string" && body.message) return body.message;
+        if (typeof body.detail === "string" && body.detail) return body.detail;
+        if (typeof body.error.code !== "string") return fallbackDetail(item);
+        const field = typeof body.error.field === "string" ? body.error.field : "";
+        return field ? `${field}: ${body.error.code}` : body.error.code;
       }
+      return fallbackDetail(item);
+    }).filter((part): part is string => Boolean(part));
+    if (!value && typeof body?.code === "string") {
+      details.push(body.code);
+      for (const field of [body.title, body.reason]) {
+        const detail = errorFieldText(field) ??
+          (field && typeof field === "object" ? fallbackDetail(field) : undefined);
+        if (detail) details.push(detail);
+      }
+      // A field map can have a key named "message" alongside other validation errors.
+      const errors = body.errors;
+      const validation = errors && typeof errors === "object" && !Array.isArray(errors)
+        ? fallbackDetail(errors)
+        : errorFieldText(errors);
+      if (validation) details.push(validation);
     }
+    if (details.length) reasons.unshift(details.join("; ").slice(0, 500));
+    if (value || reasons.length) {
+      const message = typeof value === "string" ? value : "API error";
+      return upstreamTextError(status, message, reasons.join("; ") || undefined, retryAfterSeconds);
+    }
+    const detail = body !== null && typeof body === "object" ? fallbackDetail(body) : text.slice(0, 500);
+    return unrecognizedBodyError(status, text, detail, retryAfterSeconds);
   } catch {
   }
-  return new AssemblyAIError(`HTTP ${status}: ${text.slice(0, 500)}`, status);
+  // A JSON body cut off at MAX_ERROR_BODY_BYTES does not parse but can still echo user input.
+  const cutOff = Buffer.byteLength(text) >= MAX_ERROR_BODY_BYTES;
+  if ((cutOff ? /^\s*["{[\d-]/ : /^\s*(?:"|\{\s*"|\[\s*["{[])/).test(text)) {
+    return unrecognizedBodyError(status, text, text.slice(0, 500), retryAfterSeconds);
+  }
+  return upstreamTextError(status, text.slice(0, 500), undefined, retryAfterSeconds);
+}
+
+function upstreamTextError(
+  status: number, message: string, detail: string | undefined, retryAfterSeconds?: number
+): AssemblyAIError {
+  const error = new AssemblyAIError(`HTTP ${status}: ${message}`, status, undefined, detail, retryAfterSeconds);
+  error.logMessage = `HTTP ${status}: API error`;
+  return error;
+}
+
+function unrecognizedBodyError(
+  status: number, text: string, detail: string | undefined, retryAfterSeconds?: number
+): AssemblyAIError {
+  const error = new AssemblyAIError(`HTTP ${status}: API error`, status, undefined, detail, retryAfterSeconds);
+  error.unrecognizedBody = text.slice(0, 500);
+  return error;
 }
 
 function sleep(ms: number): Promise<void> {

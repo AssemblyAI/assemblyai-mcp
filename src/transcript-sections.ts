@@ -102,12 +102,52 @@ export function renderContentSafetyEvidence(labels: ContentSafetyLabels): string
   return evidence.length ? ["", "--- content_safety_evidence ---", ...evidence] : [];
 }
 
+/**
+ * Parse `translated_texts` whether the API returned an object map or a JSON-encoded string.
+ * Returns undefined when empty, non-object, or unparseable so callers never iterate string indices.
+ */
+export function normalizeTranslatedTexts(value: unknown): Record<string, string> | undefined {
+  let raw = value;
+  if (typeof raw === "string") {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [lang, text] of Object.entries(raw)) {
+    if (typeof text === "string") out[lang] = text;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** Return shallow-cloned utterances with any serialized `translated_texts` normalized without mutating input. */
+export function normalizeTranslatedUtterances<T extends { translated_texts?: unknown }>(
+  utterances: T[] | undefined
+): Array<Omit<T, "translated_texts"> & { translated_texts?: Record<string, string> }> | undefined {
+  if (!Array.isArray(utterances)) return undefined;
+  return utterances.filter(u => u != null && typeof u === "object").map((u) => {
+    if (!("translated_texts" in u)) return u as Omit<T, "translated_texts"> & { translated_texts?: Record<string, string> };
+    const normalized = normalizeTranslatedTexts(u.translated_texts);
+    if (normalized) return { ...u, translated_texts: normalized };
+    const { translated_texts: _dropped, ...rest } = u;
+    return rest as Omit<T, "translated_texts"> & { translated_texts?: Record<string, string> };
+  });
+}
+
 export function renderTranslations(translatedTexts: Record<string, string>): string[] {
   const lines: string[] = [];
   for (const [lang, text] of Object.entries(translatedTexts)) {
     lines.push("", `--- translation:${lang} ---`, text);
   }
   return lines;
+}
+
+/** Format an optional speaker tag prefix without emitting "[undefined]" or "[null]". */
+export function speakerPrefix(speaker: unknown): string {
+  return typeof speaker === "string" && speaker.length > 0 ? `[${speaker}] ` : "";
 }
 
 export function renderTranslatedUtterances(utterances: TranslatedUtterance[]): string[] {
@@ -118,7 +158,7 @@ export function renderTranslatedUtterances(utterances: TranslatedUtterance[]): s
   const lines = ["", "--- translated_utterances (per-speaker; start/end ms from audio start) ---"];
   for (const u of withTranslations) {
     for (const [lang, text] of Object.entries(u.translated_texts!)) {
-      lines.push(`[${u.speaker}] ${formatMs(u.start)}–${formatMs(u.end)} ${lang}: ${text}`);
+      lines.push(`${speakerPrefix(u.speaker)}${formatMs(u.start)}–${formatMs(u.end)} ${lang}: ${text}`);
     }
   }
   return lines;
@@ -204,18 +244,18 @@ export function renderSpeechUnderstanding(response: SpeechUnderstandingResponse)
       }
       case "custom_formatting": {
         const cf = response.custom_formatting;
+        const formattedUtterances = Array.isArray(cf?.formatted_utterances) ? cf.formatted_utterances.filter((u) => u != null) : [];
+        const mapping = Object.entries(cf?.mapping ?? {});
         if (cf?.formatted_text) {
           lines.push(...renderCustomFormatting(cf.formatted_text));
-          if (cf.formatted_utterances && cf.formatted_utterances.length > 0) {
-            for (const u of cf.formatted_utterances) {
-              lines.push(`[${u.speaker}] ${formatMs(u.start)}–${formatMs(u.end)}: ${u.text}`);
-            }
-          }
-        } else if (cf?.mapping && Object.keys(cf.mapping).length > 0) {
+        } else if (formattedUtterances.length > 0 || mapping.length > 0) {
           lines.push("", CUSTOM_FORMATTING_HEADER);
-          for (const [original, formatted] of Object.entries(cf.mapping)) {
-            lines.push(`${original} → ${formatted}`);
-          }
+        }
+        for (const u of formattedUtterances) {
+          lines.push(`${speakerPrefix(u.speaker)}${formatMs(u.start)}–${formatMs(u.end)}: ${u.text}`);
+        }
+        if (!cf?.formatted_text) {
+          for (const [original, formatted] of mapping) lines.push(`${original} → ${formatted}`);
         }
         break;
       }

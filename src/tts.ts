@@ -1,4 +1,6 @@
-import { AssemblyAIError, readErrorText } from "./assemblyai";
+import { AssemblyAIError, parseRetryAfter, readErrorText } from "./assemblyai";
+
+import { runWithBatchKeyProbe } from "./assemblyai";
 
 export function ttsEnabled(): boolean {
   return process.env.TTS_ENABLED === "1";
@@ -27,20 +29,34 @@ export const TOKEN_DEADLINE_MS = 15_000;
 const TOKEN_ATTEMPTS = 2;
 const TOKEN_BACKOFF_MS = 1_000;
 
-export const SPEECH_LANGUAGES = ["english", "spanish", "german", "italian", "portuguese", "french"] as const;
+export const SPEECH_LANGUAGES = [
+  "english", "spanish", "german", "italian", "portuguese", "french", "japanese", "vietnamese",
+  "chinese", "swedish", "dutch", "russian", "danish", "hindi", "arabic", "norwegian", "romanian",
+  "finnish", "korean", "urdu", "catalan", "hebrew", "turkish", "cantonese", "afrikaans",
+] as const;
 export type SpeechLanguage = (typeof SPEECH_LANGUAGES)[number];
 
 /** Not the whole catalog: the API has no endpoint to list voices, so an unknown voice ID only gets a warning. */
 export const KNOWN_VOICES: Readonly<Record<string, SpeechLanguage>> = {
   "aai-aaliyah": "english", "aai-abdiel": "english", "aai-annabelle": "english", "aai-april": "english",
-  "aai-audrey": "english", "aai-buford": "english", "aai-carrie": "english", "aai-cloyd": "english",
-  "aai-dorsey": "english", "aai-ernest": "english", "aai-ewald": "english", "aai-gunnar": "english",
-  "aai-hailey": "english", "aai-kyla": "english", "aai-lilla": "english", "aai-nancy": "english",
-  "aai-percival": "english", "aai-peter": "english", "aai-sara": "english", "aai-steven": "english",
+  "aai-arno": "english", "aai-audrey": "english", "aai-buford": "english", "aai-carrie": "english",
+  "aai-charlotte": "english", "aai-cloyd": "english", "aai-dorsey": "english", "aai-ernest": "english",
+  "aai-ewald": "english", "aai-gunnar": "english", "aai-hailey": "english", "aai-kyla": "english",
+  "aai-lilla": "english", "aai-montgomery": "english", "aai-nancy": "english", "aai-percival": "english",
+  "aai-peter": "english", "aai-sara": "english", "aai-selena": "english", "aai-steven": "english",
   "aai-titus": "english", "aai-troy": "english", "aai-yasmin": "english",
+  "aai-arvid": "english", "aai-brayden": "english", "aai-darla": "english", "aai-gregorio": "english",
+  "aai-hipolito": "english", "aai-hoyt": "english", "aai-irwin": "english", "aai-kendra": "english",
+  "aai-lawanda": "english", "aai-wallace": "english",
   "aai-antonioluis": "spanish", "aai-constanza": "spanish", "aai-malvina": "spanish", "aai-oriol": "spanish",
-  "aai-gunther": "german", "aai-jorg": "german", "aai-magdalena": "german",
-  "aai-giada": "italian", "aai-donatien": "french", "aai-benicio": "portuguese", "aai-nelson": "portuguese",
+  "aai-joseadrian": "spanish",
+  "aai-gunther": "german", "aai-jorg": "german", "aai-magdalena": "german", "aai-horstpeter": "german",
+  "aai-giada": "italian", "aai-donatien": "french", "aai-leonce": "french", "aai-benicio": "portuguese", "aai-nelson": "portuguese",
+  "aai-marlize": "afrikaans", "aai-yasser": "arabic", "aai-heitung": "cantonese", "aai-javierfernando": "catalan",
+  "aai-hongbin": "chinese", "aai-orla": "danish", "aai-corne": "dutch", "aai-soile": "finnish",
+  "aai-oz": "hebrew", "aai-shubham": "hindi", "aai-kanon": "japanese", "aai-hyerim": "korean",
+  "aai-espen": "norwegian", "aai-ina": "romanian", "aai-kliment": "russian", "aai-mauritz": "swedish",
+  "aai-egemen": "turkish", "aai-dua": "urdu", "aai-tuan": "vietnamese",
 };
 type SpeechFormat = "mp3" | "wav";
 
@@ -95,21 +111,55 @@ function numberHeader(response: Response, name: string): number | undefined {
   return Number.isFinite(value) ? value : undefined;
 }
 
-async function ttsError(response: Response): Promise<TtsError> {
-  const text = await readErrorText(response);
-  let code: string | undefined;
-  let message = text.slice(0, 500);
-  let retryAfter = numberHeader(response, "retry-after");
+async function safeErrorText(response: Response): Promise<{ text: string; readFailed: boolean }> {
   try {
-    const body = JSON.parse(text);
-    if (body && typeof body === "object") {
-      if (typeof body.code === "string") code = body.code;
-      if (typeof body.message === "string") message = body.message;
-      if (typeof body.retry_after_seconds === "number") retryAfter = body.retry_after_seconds;
-    }
+    return { text: await readErrorText(response), readFailed: false };
   } catch {
+    void response.body?.cancel().catch(() => {});
+    return { text: "", readFailed: true };
   }
-  return new TtsError(`HTTP ${response.status}: ${message}`, response.status, code, retryAfter);
+}
+
+/** Codes safe to log. Any other value came from the response and could echo the speech or the key. */
+export const LOGGABLE_TTS_CODES: ReadonlySet<string> = new Set([
+  "at_capacity", "biometric_terms_not_accepted", "delivery_uncertain", "insufficient_funds", "invalid_parameter",
+  "rate_limited", "unauthorized", "voice_blocked", "voice_expired", "voice_not_found", "voice_not_paired",
+]);
+
+function parseTtsError(text: string, status: number, retryAfter?: number): TtsError {
+  let message = text;
+  let code: string | undefined;
+  try {
+    const raw = JSON.parse(text);
+    // A nested envelope fills in whatever the outer body does not usably give.
+    const bodies = [raw, raw?.error].filter((v) => v && typeof v === "object" && !Array.isArray(v));
+    const firstText = (...keys: string[]): string | undefined =>
+      keys.flatMap((key) => bodies.map((body) => body[key])).find((v) => typeof v === "string" && v.trim())?.trim();
+    code = firstText("code");
+    const delay = bodies.map((body) => body.retry_after_seconds).find((v) => Number.isFinite(v) && v >= 0);
+    if (delay !== undefined) retryAfter = delay;
+    const summary = firstText("message", "error", "detail");
+    const details: string[] = [];
+    for (const item of bodies.map((body) => body.errors).find((v) => Array.isArray(v) && v.length > 0)?.slice(0, 10) ?? []) {
+      const detail = [item?.param, item?.message].filter((v) => typeof v === "string" && v.trim()).join(": ");
+      if (detail) details.push(detail);
+    }
+    const param = firstText("param") ?? "";
+    const described = [summary, ...details].filter(Boolean).join("; ");
+    if (described) message = param && !described.includes(param) ? `${param}: ${described}` : described;
+  } catch {
+    // Plain-text proxy errors use the same output limit.
+  }
+  return new TtsError(`HTTP ${status}: ${message.slice(0, 500)}`, status, code, retryAfter);
+}
+
+async function ttsError(response: Response): Promise<TtsError> {
+  const retryAfter = parseRetryAfter(response.headers.get("retry-after"));
+  const { text, readFailed } = await safeErrorText(response);
+  if (readFailed) {
+    return new TtsError(`HTTP ${response.status}: failed to read error response`, response.status, undefined, retryAfter);
+  }
+  return parseTtsError(text, response.status, retryAfter);
 }
 
 /** The speech was already synthesized, so it was billed. */
@@ -137,7 +187,7 @@ export class AudioCutOffError extends Error {
 async function readCapped(response: Response, maxBytes: number): Promise<Buffer> {
   const declared = numberHeader(response, "content-length");
   if (declared !== undefined && declared > maxBytes) {
-    await response.body?.cancel().catch(() => {});
+    void response.body?.cancel().catch(() => {});
     throw new AudioTooLargeError(declared, true);
   }
   if (!response.body) return Buffer.alloc(0);
@@ -149,7 +199,7 @@ async function readCapped(response: Response, maxBytes: number): Promise<Buffer>
     if (done) break;
     total += value.byteLength;
     if (total > maxBytes) {
-      await reader.cancel().catch(() => {});
+      void reader.cancel().catch(() => {});
       throw new AudioTooLargeError(maxBytes, false);
     }
     chunks.push(value);
@@ -168,14 +218,43 @@ export async function createSpeech(
   options: SpeechOptions,
   limits: SpeechLimits = {}
 ): Promise<SpeechResult> {
+  return runWithBatchKeyProbe(apiKey, `${ttsBaseUrl()}/v1/speech`, limits.timeoutMs ?? SPEECH_TIMEOUT_MS,
+    onStatus => sendSpeech(apiKey, options, limits, onStatus));
+}
+
+async function sendSpeech(
+  apiKey: string, options: SpeechOptions, limits: SpeechLimits, onStatus?: (status: number) => void
+): Promise<SpeechResult> {
   const signal = AbortSignal.timeout(limits.timeoutMs ?? SPEECH_TIMEOUT_MS);
-  const response = await fetch(`${ttsBaseUrl()}/v1/speech`, {
-    method: "POST",
-    headers: { Authorization: apiKey, "Content-Type": "application/json" },
-    body: JSON.stringify(speechRequestBody(options)),
-    signal,
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${ttsBaseUrl()}/v1/speech`, {
+      method: "POST",
+      headers: { Authorization: apiKey, "Content-Type": "application/json" },
+      body: JSON.stringify(speechRequestBody(options)),
+      signal,
+      redirect: "error",
+    });
+  } catch (err) {
+    if (signal.aborted || (err instanceof Error && err.name === "TimeoutError")) throw err;
+    throw new TtsError(
+      "The speech service could not be reached. The request may have been billed. Do not retry the same text.",
+      502,
+      "delivery_uncertain"
+    );
+  }
+  onStatus?.(response.status);
   if (!response.ok) throw await ttsError(response);
+  const rawContentType = response.headers.get("content-type");
+  const mimeType = ((rawContentType ?? "audio/mpeg").split(";")[0] ?? "audio/mpeg").trim();
+  if (rawContentType !== null && !/^audio\//i.test(mimeType) && mimeType.toLowerCase() !== "application/octet-stream") {
+    void response.body?.cancel().catch(() => {});
+    throw new TtsError(
+      `The speech service returned unexpected content (${mimeType}). The request may have been billed. Do not retry the same text.`,
+      502,
+      "delivery_uncertain"
+    );
+  }
   let audio: Buffer;
   try {
     audio =
@@ -183,12 +262,17 @@ export async function createSpeech(
         ? Buffer.from(await response.arrayBuffer())
         : await readCapped(response, limits.maxBytes);
   } catch (err) {
-    if (err instanceof AudioTooLargeError || signal.aborted) throw err;
+    if (err instanceof AudioTooLargeError) throw err;
+    if (signal.aborted) {
+      if (err instanceof Error && err.name === "TimeoutError") throw err;
+      if (signal.reason instanceof Error && signal.reason.name === "TimeoutError") throw signal.reason;
+      throw Object.assign(new Error("The speech service timed out."), { name: "TimeoutError" });
+    }
     throw new AudioCutOffError(numberHeader(response, "x-tts-billed-characters"), err);
   }
   return {
     audio,
-    mimeType: ((response.headers.get("content-type") ?? "audio/mpeg").split(";")[0] ?? "audio/mpeg").trim(),
+    mimeType,
     voiceId: response.headers.get("x-tts-voice-id") ?? undefined,
     language: response.headers.get("x-tts-language") ?? undefined,
     billedCharacters: numberHeader(response, "x-tts-billed-characters"),
@@ -196,16 +280,33 @@ export async function createSpeech(
   };
 }
 
-// product: "tts" alone does not keep the token off the LLM Gateway, so deny it explicitly.
-export const TTS_TOKEN_ACCESS = {
-  tts: { enabled: true },
-  llm_gateway: { enabled: false },
-} as const;
+// product: "tts" alone does not keep the token off other products, so deny every other one explicitly.
+export const TOKEN_PRODUCTS = [
+  "tts",
+  "streaming",
+  "speech_to_speech",
+  "sync",
+  "dictation",
+  "llm_gateway",
+] as const;
+
+export const TTS_TOKEN_ACCESS: Readonly<Record<(typeof TOKEN_PRODUCTS)[number], { readonly enabled: boolean }>> =
+  Object.fromEntries(TOKEN_PRODUCTS.map((product) => [product, { enabled: product === "tts" }])) as Record<
+    (typeof TOKEN_PRODUCTS)[number],
+    { readonly enabled: boolean }
+  >;
 
 export async function createTtsToken(
   apiKey: string,
   expiresInSeconds: number,
   deadlineMs: number = TOKEN_DEADLINE_MS
+): Promise<string> {
+  return runWithBatchKeyProbe(apiKey, `${tokenBaseUrl()}/v1/token`, deadlineMs,
+    onStatus => mintToken(apiKey, expiresInSeconds, deadlineMs, onStatus));
+}
+
+async function mintToken(
+  apiKey: string, expiresInSeconds: number, deadlineMs: number, onStatus?: (status: number) => void
 ): Promise<string> {
   // Retrying is safe here: a token costs nothing, unlike the speech itself.
   const signal = AbortSignal.timeout(deadlineMs);
@@ -218,19 +319,33 @@ export async function createTtsToken(
         headers: { Authorization: apiKey, "Content-Type": "application/json" },
         body: JSON.stringify({ product: "tts", expires_in_seconds: expiresInSeconds, access: TTS_TOKEN_ACCESS }),
         signal,
+        redirect: "error",
       });
+      // The token service can encode invalid keys as a 404. Wait for its error body.
+      if (response.status !== 404) onStatus?.(response.status);
       if (response.status >= 500) {
-        lastError = new AssemblyAIError(await errorMessage(response), response.status);
+        lastError = new AssemblyAIError((await tokenError(response)).message, response.status);
+        if (signal.aborted) throw lastError;
         continue;
       }
       if (!response.ok) {
-        const message = await errorMessage(response);
+        const { message, invalidKey } = await tokenError(response);
         // The token host answers a bad key with 404 "Invalid API key"; report it as the 401 it is.
-        const status = response.status === 404 && /invalid api key/i.test(message) ? 401 : response.status;
+        const status = response.status === 404 && invalidKey ? 401 : response.status;
         throw new AssemblyAIError(message, status);
       }
-      const { token } = (await response.json()) as { token?: unknown };
-      if (typeof token !== "string" || token.length === 0) {
+      let body: unknown;
+      try {
+        body = await response.json();
+      } catch (parseErr) {
+        if (signal.aborted || !(parseErr instanceof SyntaxError)) throw parseErr;
+        throw new AssemblyAIError("The token service returned an invalid response.", 502);
+      }
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        throw new AssemblyAIError("The token service returned an invalid response.", 502);
+      }
+      const { token } = body as { token?: unknown };
+      if (typeof token !== "string" || token.trim().length === 0) {
         throw new AssemblyAIError("The token service returned no token.", 502);
       }
       return token;
@@ -250,18 +365,29 @@ export async function createTtsToken(
   throw new AssemblyAIError(`The token service could not be reached: ${String(lastError)}`, 502);
 }
 
-async function errorMessage(response: Response): Promise<string> {
-  const text = await readErrorText(response);
+/** Token errors are logged, so report only the summary, never `errors[]` details that could echo the key. */
+async function tokenError(response: Response): Promise<{ message: string; invalidKey: boolean }> {
+  const { text, readFailed } = await safeErrorText(response);
+  const summary = readFailed ? "failed to read error response" : tokenErrorSummary(text);
+  // The raw body covers fields the summary skips; the parsed summary covers escaped text.
+  const invalidKey = [text, summary].some((v) => /invalid api key/i.test(v));
+  return { message: `HTTP ${response.status}: ${summary.slice(0, 500)}`, invalidKey };
+}
+
+function tokenErrorSummary(text: string): string {
   try {
-    const body = JSON.parse(text);
-    for (const key of ["error", "message", "detail"] as const) {
-      if (body && typeof body === "object" && typeof body[key] === "string") {
-        return `HTTP ${response.status}: ${body[key]}`;
+    const raw = JSON.parse(text);
+    for (const body of [raw, raw?.error]) {
+      for (const key of ["error", "message", "detail"] as const) {
+        if (body && typeof body === "object" && typeof body[key] === "string" && body[key].trim().length > 0) {
+          return body[key].trim();
+        }
       }
     }
+    if (raw?.error && typeof raw.error === "object") return "no error message was given";
   } catch {
   }
-  return `HTTP ${response.status}: ${text.slice(0, 500)}`;
+  return text;
 }
 
 function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {
