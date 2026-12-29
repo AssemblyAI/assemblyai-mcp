@@ -1527,6 +1527,17 @@ async function run() {
     assert("createSpeech passes redirect: 'error' to fetch", redirects[0] === "error", `redirect=${String(redirects[0])}`);
   }
 
+  // zero-width/format-only text must be rejected before minting a token or billing speech
+  await withClient(async (client) => {
+    resetMock([tokenOk()]);
+    const res = await speak(client, { text: "\u200B\u200C\u200D", delivery: "file" });
+    assert(
+      "create_speech rejects zero-width-only text without calling upstream",
+      res.isError === true && calls.length === 0,
+      `${res.isError} ${textOf(res)} calls=${calls.length}`
+    );
+  });
+
   console.log(`\n${passed} passed, ${failed} failed`);
   finished = true;
   process.exit(failed === 0 ? 0 : 1);
