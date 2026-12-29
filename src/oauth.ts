@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 
 import { getVercelOidcToken } from "@vercel/oidc";
 
+import { clearIssuerKeys, signedByIssuer } from "./issuer-keys";
 import { keyHash, log, scrubForLog } from "./log";
 import { publicOrigin } from "./origin";
 import { parseRetryAfter, readErrorText } from "./assemblyai";
@@ -32,6 +33,14 @@ const RATE_WINDOW_MS = 60 * 1000;
 const MAX_TRACKED_IPS = 10_000;
 export const MAX_CONCURRENT_EXCHANGES = 25;
 const EXP_SKEW_MS = 60 * 1000;
+
+/** Answered from this server's own code: none reaches a tool, so none needs an API key. */
+const KEYLESS_METHODS = new Set(["initialize", "notifications/initialized", "ping", "tools/list"]);
+const MAX_KEYLESS_BODY_BYTES = 16 * 1024;
+const KEYLESS_BODY_WAIT_MS = 100;
+/** Stands in for the API key on those requests. AssemblyAI would refuse it. */
+const NO_KEY = "oauth-key-not-exchanged";
+const MAX_AUDIENCES = 100;
 
 /** A JWT: three base64url segments. API keys are opaque hex with no dots. */
 export function looksLikeAccessToken(token: string): boolean {
@@ -71,6 +80,8 @@ const refused = new Map<string, { outcome: Refusal; until: number }>();
 const exchangesByIp = new Map<string, { windowStart: number; count: number }>();
 const inProgress = new Map<string, Promise<ExchangeOutcome>>();
 let inFlight = 0;
+/** The `aud` of tokens AssemblyAI has exchanged for a key: the issuer's metadata doesn't publish the value to expect. */
+const acceptedAudiences = new Map<string, true>();
 
 function cacheKey(accessToken: string): string {
   return createHash("sha256").update(accessToken).digest("hex");
@@ -82,6 +93,8 @@ export function clearExchangeCache(): void {
   exchangesByIp.clear();
   inProgress.clear();
   inFlight = 0;
+  acceptedAudiences.clear();
+  clearIssuerKeys();
 }
 
 function setBounded<K, V>(map: Map<K, V>, key: K, value: V, max: number): void {
@@ -379,7 +392,7 @@ async function exchangeUpstream(
 }
 
 /** Not `new Request(req, init)`: on Vercel, the global Request copy constructor throws on Next's Request subclass. */
-function withBearer(req: Request, token: string): Request {
+function withBearer(req: Request, token: string, body = req.body): Request {
   const headers = new Headers(req.headers);
   headers.set("Authorization", `Bearer ${token}`);
   const hasBody = req.method !== "GET" && req.method !== "HEAD";
@@ -387,7 +400,7 @@ function withBearer(req: Request, token: string): Request {
     method: req.method,
     headers,
     signal: req.signal,
-    body: hasBody ? req.body : undefined,
+    body: hasBody ? body : undefined,
     // Node's fetch needs this to send a streamed body.
     duplex: hasBody ? "half" : undefined,
   };
@@ -429,6 +442,60 @@ function challenge(req: Request, status: 401 | 403, error: string, description: 
   });
 }
 
+function audienceOf(accessToken: string): string | undefined {
+  const { aud } = claimsOf(accessToken);
+  return Array.isArray(aud) && aud.length > 0 ? JSON.stringify(aud) : undefined;
+}
+
+/** True only for a token this server can prove good by itself. A cached key or refusal is left to the exchange path. */
+function provenLocally(accessToken: string, deps: ExchangeDeps): boolean {
+  const now = deps.now();
+  const entry = cacheKey(accessToken);
+  if ((cache.get(entry)?.until ?? 0) > now || (refused.get(entry)?.until ?? 0) > now) return false;
+  const { iss, exp, nbf, scope } = claimsOf(accessToken);
+  if (iss !== OAUTH_ISSUER) return false;
+  if (typeof exp !== "number" || exp * 1000 <= now) return false;
+  if (nbf !== undefined && (typeof nbf !== "number" || nbf * 1000 > now)) return false;
+  // The issuer signs ID tokens with the same keys; only access tokens carry a scope.
+  if (typeof scope !== "string" || !scope.split(" ").includes("aai:api")) return false;
+  if (!signedByIssuer(accessToken, headerOf(accessToken), OAUTH_ISSUER, now, deps.fetch)) return false;
+  const audience = audienceOf(accessToken);
+  return audience !== undefined && acceptedAudiences.has(audience);
+}
+
+async function onlyKeylessMethods(body: ReadableStream<Uint8Array>): Promise<boolean> {
+  const reader = body.getReader();
+  let abandoned = false;
+  // Not awaited: cancelling one tee branch settles only once the other is cancelled too.
+  const abandon = () => {
+    abandoned = true;
+    void reader.cancel().catch(() => {});
+  };
+  const timer = setTimeout(abandon, KEYLESS_BODY_WAIT_MS);
+  try {
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (abandoned) return false;
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_KEYLESS_BODY_BYTES) {
+        abandon();
+        return false;
+      }
+      chunks.push(value);
+    }
+    const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const messages: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
+    return messages.length > 0 && messages.every((message) => KEYLESS_METHODS.has((message as { method: string }).method));
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function withOAuthExchange(
   handler: (req: Request) => Promise<Response>,
   deps: ExchangeDeps = defaultDeps
@@ -445,10 +512,23 @@ export function withOAuthExchange(
       return handler(canonical ? req : withBearer(req, bearer));
     }
 
+    let body = req.body;
+    if (req.method === "POST" && body && provenLocally(bearer, deps)) {
+      const [peeked, rest] = body.tee();
+      body = rest;
+      if (await onlyKeylessMethods(peeked)) {
+        log({ event: "oauth_exchange_skipped", tokenHash: keyHash(bearer) });
+        return handler(withBearer(req, NO_KEY, body));
+      }
+    }
+
     const outcome = await exchangeAccessToken(bearer, deps, clientIpOf(req));
     switch (outcome.kind) {
-      case "key":
-        return handler(withBearer(req, outcome.apiKey));
+      case "key": {
+        const audience = audienceOf(bearer);
+        if (audience) setBounded(acceptedAudiences, audience, true, MAX_AUDIENCES);
+        return handler(withBearer(req, outcome.apiKey, body));
+      }
       case "rejected":
         return challenge(req, 401, "invalid_token", outcome.detail);
       case "insufficient_scope":

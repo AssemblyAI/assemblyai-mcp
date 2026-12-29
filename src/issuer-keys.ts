@@ -1,0 +1,87 @@
+/** The OAuth issuer's published signing keys. Callers get what is in memory and never wait for a load. */
+
+import { createPublicKey, type JsonWebKey, type KeyObject, verify } from "node:crypto";
+
+import { readErrorText } from "./assemblyai";
+import { log, scrubForLog } from "./log";
+
+const KEYS_REFRESH_MS = 10 * 60 * 1000;
+const KEYS_MAX_AGE_MS = 60 * 60 * 1000;
+/** Longer than a load can take, so loads never overlap. An unknown key id never causes one of its own. */
+const KEYS_RETRY_MS = 60 * 1000;
+const LOAD_TIMEOUT_MS = 3_000;
+const MIN_RSA_BITS = 2048;
+
+let keys = new Map<string, KeyObject>();
+let loadedAt = -Infinity;
+let attemptedAt = -Infinity;
+
+export function clearIssuerKeys(): void {
+  keys = new Map();
+  loadedAt = -Infinity;
+  attemptedAt = -Infinity;
+}
+
+async function getJson(fetcher: typeof fetch, url: string, signal: AbortSignal): Promise<Record<string, unknown>> {
+  const response = await fetcher(url, { headers: { Accept: "application/json" }, redirect: "error", signal });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const body: unknown = JSON.parse(await readErrorText(response));
+  if (!body || typeof body !== "object") throw new Error("not a JSON object");
+  return body as Record<string, unknown>;
+}
+
+async function fetchKeys(issuer: string, fetcher: typeof fetch): Promise<Map<string, KeyObject>> {
+  const signal = AbortSignal.timeout(LOAD_TIMEOUT_MS);
+  const metadata = await getJson(fetcher, `${issuer}/.well-known/oauth-authorization-server`, signal);
+  const { jwks_uri } = metadata;
+  if (metadata.issuer !== issuer) throw new Error("the metadata names another issuer");
+  if (typeof jwks_uri !== "string" || new URL(jwks_uri).origin !== new URL(issuer).origin) {
+    throw new Error("jwks_uri is not on the issuer's origin");
+  }
+  const { keys: published } = await getJson(fetcher, jwks_uri, signal);
+  const usable = new Map<string, KeyObject>();
+  for (const jwk of Array.isArray(published) ? (published as Array<JsonWebKey | null>) : []) {
+    if (jwk?.kty !== "RSA" || jwk.alg !== "RS256" || jwk.use !== "sig" || typeof jwk.kid !== "string") continue;
+    const key = createPublicKey({ key: { kty: "RSA", n: jwk.n, e: jwk.e }, format: "jwk" });
+    if ((key.asymmetricKeyDetails?.modulusLength ?? 0) >= MIN_RSA_BITS) usable.set(jwk.kid, key);
+  }
+  if (usable.size === 0) throw new Error("no usable RS256 key");
+  return usable;
+}
+
+function issuerKey(kid: string, issuer: string, now: number, fetcher: typeof fetch): KeyObject | undefined {
+  if (now - loadedAt >= KEYS_REFRESH_MS && now - attemptedAt >= KEYS_RETRY_MS) {
+    attemptedAt = now;
+    void fetchKeys(issuer, fetcher)
+      .then((loaded) => {
+        keys = loaded;
+        loadedAt = now;
+      })
+      .catch((error) => {
+        log({
+          event: "oauth_issuer_keys_unavailable",
+          level: "warn",
+          detail: scrubForLog(error instanceof Error ? error.message : String(error)),
+        });
+      });
+  }
+  return now - loadedAt < KEYS_MAX_AGE_MS ? keys.get(kid) : undefined;
+}
+
+/** RS256 only, the one algorithm the issuer signs access tokens with. False also means "can't tell yet". */
+export function signedByIssuer(
+  token: string,
+  header: Record<string, unknown>,
+  issuer: string,
+  now: number,
+  fetcher: typeof fetch
+): boolean {
+  if (header.alg !== "RS256" || typeof header.kid !== "string" || "crit" in header) return false;
+  const key = issuerKey(header.kid, issuer, now, fetcher);
+  if (!key) return false;
+  const dot = token.lastIndexOf(".");
+  const signature = Buffer.from(token.slice(dot + 1), "base64url");
+  // Several base64url spellings decode to one signature; accept only the canonical one, so a refused token has no aliases.
+  if (signature.toString("base64url") !== token.slice(dot + 1)) return false;
+  return verify("sha256", Buffer.from(token.slice(0, dot)), key, signature);
+}
