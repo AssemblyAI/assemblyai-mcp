@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
+import { boundInputErrors } from "../bounded-issues";
 import { understandTranscript } from "../llm-gateway";
 import { speechUnderstandingSchema, validateSpeakerMetadata } from "../speech-understanding-schema";
 import {
@@ -41,13 +42,13 @@ export function registerUnderstandTranscript(server: McpServer): void {
         destructiveHint: false,
         openWorldHint: false,
       },
-      inputSchema: {
+      inputSchema: boundInputErrors({
         transcript_id: transcriptIdSchema("The id of a completed transcript (from submit_transcript / get_transcript)."),
         speech_understanding: speechUnderstandingSchema.describe(
           "Feature requests, e.g. { request: { translation: { target_languages: ['es'] } } }. " +
             "Multiple features may be combined in one call."
         ),
-      },
+      }),
     },
     async (args, extra) => {
       const start = Date.now();

@@ -1,3 +1,6 @@
+import { InitializeRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+
+import { boundedIssues } from "./bounded-issues";
 import { remainingMs, RETURN_RESERVE_MS } from "./deadline";
 import { log, logError } from "./log";
 
@@ -72,6 +75,16 @@ function cancelsOwnRequest(body: unknown): boolean {
   return entries.some(
     (entry) => entry?.method === "notifications/cancelled" && requestIds.has(entry.params?.requestId),
   );
+}
+
+/** The MCP SDK answers an invalid initialize with every zod issue as JSON. Same answer here, cut short when it is long. */
+function longInitializeError(body: unknown): Response | undefined {
+  const entries = (Array.isArray(body) ? body : [body]) as Array<BatchEntry | null>;
+  const issues = boundedIssues(InitializeRequestSchema, entries.filter((entry) => entry?.method === "initialize"));
+  if (!issues) return undefined;
+  const message = JSON.stringify(issues, null, 2);
+  if (Array.isArray(body)) return rpcError(400, -32600, `Invalid Request: a batch has an invalid initialize request: ${message}`);
+  return Response.json({ jsonrpc: "2.0", id: entries[0]?.id ?? null, error: { code: -32603, message } });
 }
 
 const tooSlow = () =>
@@ -164,6 +177,8 @@ export function withJsonBodyCheck(
         return rpcError(400, -32600, "Invalid Request: a batch cannot contain duplicate request IDs.");
       }
       if (cancelsOwnRequest(body)) return selfCancelling();
+      const initializeError = longInitializeError(body);
+      if (initializeError) return initializeError;
       // mcp-handler selects its JSON reader using a case-sensitive substring check.
       if (contentType !== "application/json") {
         const headers = new Headers(req.headers);
