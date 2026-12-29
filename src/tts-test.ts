@@ -1527,6 +1527,26 @@ async function run() {
     assert("createSpeech passes redirect: 'error' to fetch", redirects[0] === "error", `redirect=${String(redirects[0])}`);
   }
 
+  // File-delivery error guidance accounts for non-JSON proxy/empty error bodies.
+  {
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async () => tokenOk()) as typeof fetch;
+    try {
+      await withClient(async (client) => {
+        const res = await speak(client, { text: "Hello.", delivery: "file" });
+        const next = String(res.structuredContent?.next_step ?? "");
+        const text = textOf(res);
+        assert(
+          "create_speech file guidance does not assume every non-200 body is JSON",
+          !next.includes("holds a JSON error;") && !text.includes("holds a JSON error instead of audio;"),
+          next
+        );
+      });
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   finished = true;
   process.exit(failed === 0 ? 0 : 1);
