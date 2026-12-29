@@ -1527,6 +1527,32 @@ async function run() {
     assert("createSpeech passes redirect: 'error' to fetch", redirects[0] === "error", `redirect=${String(redirects[0])}`);
   }
 
+  // Long non-ASCII / emoji inputs stay under the Windows CreateProcessW 32,767-char limit in command_powershell.
+  {
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async () => json(200, { token: "t".repeat(300) })) as typeof fetch;
+    try {
+      await withClient(async (client) => {
+        for (const [label, text] of [
+          ["5000 Japanese chars", "あ".repeat(5000)],
+          ["5000 emoji", "😀".repeat(5000)],
+        ] as const) {
+          const res = await speak(client, { text, delivery: "file" });
+          const ps = String(res.structuredContent?.command_powershell ?? "");
+          const match = ps.match(/Join-Path \$PWD '[^']+'\), '(\{.*\})'\)/);
+          const parsed = match ? (JSON.parse(match[1]!) as { text?: string }) : {};
+          assert(
+            `command_powershell stays under 28,000 chars and preserves text for ${label}`,
+            !res.isError && ps.length > 0 && ps.length <= 28_000 && !ps.includes("\\\\") && parsed.text === text,
+            `len=${ps.length} matches=${parsed.text === text}`
+          );
+        }
+      });
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   finished = true;
   process.exit(failed === 0 ? 0 : 1);
