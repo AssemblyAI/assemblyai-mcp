@@ -131,7 +131,6 @@ function parseTtsError(text: string, status: number, retryAfter?: number): TtsEr
   let code: string | undefined;
   try {
     const raw = JSON.parse(text);
-    // A nested envelope fills in whatever the outer body does not usably give.
     const bodies = [raw, raw?.error].filter((v) => v && typeof v === "object" && !Array.isArray(v));
     const firstText = (...keys: string[]): string | undefined =>
       keys.flatMap((key) => bodies.map((body) => body[key])).find((v) => typeof v === "string" && v.trim())?.trim();

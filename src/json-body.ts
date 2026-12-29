@@ -11,29 +11,13 @@ function rpcError(status: number, code: number, message: string): Response {
 const tooLarge = () =>
   rpcError(413, -32000, `Payload Too Large: Request body must not exceed ${MAX_BODY_BYTES} bytes`);
 
-/**
- * Nesting past this is refused before the body ever reaches the MCP SDK.
- * Every shape this server's tools accept — including submit_transcript's
- * speech_understanding object — nests well under 20 levels; 64 leaves room
- * to spare without going anywhere near the depth that causes problems below.
- */
+/** The deepest shape a tool accepts nests under 20 levels. */
 export const MAX_JSON_DEPTH = 64;
 
 const tooDeep = () =>
   rpcError(400, -32700, `Parse error: the request body is nested more than ${MAX_JSON_DEPTH} levels deep.`);
 
-/**
- * Whether `text`'s object/array nesting ever goes past `limit`, scanned as
- * raw characters rather than parsed. `JSON.parse` itself accepts arbitrarily
- * deep input (Node's parser isn't recursive), but the MCP SDK's own message
- * validation is: a small, well-formed body nested ~100,000 levels deep makes
- * it throw an uncaught RangeError (stack overflow) partway through, and the
- * request never gets a response. A linear scan can't itself recurse or
- * overflow. It stops at the first bracket past `limit`, but text before that
- * bracket is still read, so the worst case is one pass over the whole body,
- * which the 4 MB body cap bounds. Characters inside a JSON string don't
- * count, so ordinary text containing "[[[" isn't affected.
- */
+/** Scans characters because the MCP SDK's recursive validation overflows the stack on deeply nested JSON and never answers. */
 function exceedsJsonDepth(text: string, limit: number): boolean {
   let depth = 0;
   let inString = false;
@@ -97,14 +81,7 @@ type BodyRead = { kind: "bytes"; bytes: Buffer } | { kind: "too-large" } | { kin
 
 const READ_EXPIRED = Symbol("read-expired");
 
-/**
- * Reads a request body, stopping as soon as it's bigger than MAX_BODY_BYTES
- * or once `budgetMs` has passed. A client that sends part of a body and then
- * goes quiet never closes or aborts the stream, so without the deadline the
- * read would wait for the platform limit with nothing to catch.
- * Returns the raw bytes: the body only needs UTF-8 decoding when it's
- * actually going to be parsed as JSON, which the caller decides.
- */
+/** A client that sends part of a body and goes quiet never closes the stream, so the read needs its own deadline. */
 async function readCappedBytes(req: Request, budgetMs: number): Promise<BodyRead> {
   const declared = Number(req.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return { kind: "too-large" };
@@ -137,16 +114,7 @@ async function readCappedBytes(req: Request, budgetMs: number): Promise<BodyRead
   return { kind: "bytes", bytes: Buffer.concat(chunks) };
 }
 
-/**
- * mcp-handler calls req.json() outside its try/catch, so invalid JSON hangs
- * the request until the platform timeout.
- *
- * The size cap below applies to every POST body, whatever Content-Type it
- * declares. mcp-handler itself enforces no cap of its own: a body declared
- * as, say, text/plain used to skip this check entirely and be read in full
- * by the handler, so an unbounded POST could grow server memory with no
- * valid credentials at all.
- */
+/** mcp-handler hangs on invalid JSON until the platform timeout, and has no body size cap for any Content-Type. */
 export function withJsonBodyCheck(
   handler: (req: Request) => Promise<Response>,
   bodyBudgetMs?: number,

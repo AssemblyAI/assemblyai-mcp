@@ -222,8 +222,6 @@ function shape(record: TranscriptRecord, redactedAudioUrl?: string, includeWords
   if (record.speech_understanding != null) {
     const su = record.speech_understanding;
     const formatting = su.response?.custom_formatting;
-    // Clone only the affected path: preserve every other SU field and never
-    // mutate the API response when applying the per-word opt-in.
     out.speech_understanding = !includeWords && formatting?.formatted_utterances
       ? {
           ...su,

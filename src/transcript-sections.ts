@@ -73,8 +73,7 @@ export function formatMs(ms: number | null | undefined): string {
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
 
-/** Add precise evidence without changing the legacy m:ss rendering. API
- * payloads are not runtime-validated, so never fabricate a malformed range. */
+/** API payloads are not validated at runtime, so a malformed range returns undefined. */
 export function formatTimestampRange(start: unknown, end: unknown): string | undefined {
   if (typeof start !== "number" || typeof end !== "number" ||
       !Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start) return undefined;
@@ -102,10 +101,7 @@ export function renderContentSafetyEvidence(labels: ContentSafetyLabels): string
   return evidence.length ? ["", "--- content_safety_evidence ---", ...evidence] : [];
 }
 
-/**
- * Parse `translated_texts` whether the API returned an object map or a JSON-encoded string.
- * Returns undefined when empty, non-object, or unparseable so callers never iterate string indices.
- */
+/** The API returns `translated_texts` as an object or as a JSON-encoded string. */
 export function normalizeTranslatedTexts(value: unknown): Record<string, string> | undefined {
   let raw = value;
   if (typeof raw === "string") {
@@ -123,7 +119,6 @@ export function normalizeTranslatedTexts(value: unknown): Record<string, string>
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-/** Return shallow-cloned utterances with any serialized `translated_texts` normalized without mutating input. */
 export function normalizeTranslatedUtterances<T extends { translated_texts?: unknown }>(
   utterances: T[] | undefined
 ): Array<Omit<T, "translated_texts"> & { translated_texts?: Record<string, string> }> | undefined {
@@ -145,7 +140,6 @@ export function renderTranslations(translatedTexts: Record<string, string>): str
   return lines;
 }
 
-/** Format an optional speaker tag prefix without emitting "[undefined]" or "[null]". */
 export function speakerPrefix(speaker: unknown): string {
   return typeof speaker === "string" && speaker.length > 0 ? `[${speaker}] ` : "";
 }

@@ -467,15 +467,7 @@ export function withOAuthExchange(
   };
 }
 
-/**
- * `withMcpAuth` answers a request with no Bearer as `invalid_token`. RFC 6750
- * section 3.1: when the request lacks any authentication information, the
- * challenge should carry no error code. `invalid_token` says a token was sent
- * and refused, which can send a client down a refresh or re-register path
- * instead of plain discovery. So a 401 for a request with no Bearer is
- * rewritten to `Bearer resource_metadata="..."`. A 401 for a Bearer that was
- * sent keeps its error code.
- */
+/** RFC 6750 section 3.1: a request with no credentials gets a challenge with no error code. `withMcpAuth` sends `invalid_token`, which can start a token refresh instead of discovery. */
 export function withMissingCredentialsChallenge(
   handler: (req: Request) => Promise<Response>
 ): (req: Request) => Promise<Response> {

@@ -418,7 +418,6 @@ async function run() {
           Date.now = realNow;
         }
 
-        // 14. uploadFile preserves 401 when error body drops or stalls, and oversized upload cancel errors stay 413
         globalThis.fetch = (async () =>
           new Response(
             new ReadableStream<Uint8Array>({
