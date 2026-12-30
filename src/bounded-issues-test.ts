@@ -14,10 +14,9 @@ console.log = () => {};
 interface Answer {
   id: unknown;
   result?: { isError?: boolean; content: { text: string }[] };
-  error?: { code: number; message: string };
 }
 
-async function post(body: unknown): Promise<{ status: number; bytes: number; answers: Answer[]; first: Answer }> {
+async function post(body: unknown): Promise<{ bytes: number; answers: Answer[]; first: Answer }> {
   const res = await POST(new Request("http://localhost/mcp", {
     method: "POST",
     headers: {
@@ -32,15 +31,11 @@ async function post(body: unknown): Promise<{ status: number; bytes: number; ans
     ? text.split("\n").filter((line) => line.startsWith("data:")).map((line) => JSON.parse(line.slice(5)))
     : [JSON.parse(text)];
   assert.ok(answers[0], `no answer: ${text.slice(0, 300)}`);
-  return { status: res.status, bytes: Buffer.byteLength(text), answers, first: answers[0] };
+  return { bytes: Buffer.byteLength(text), answers, first: answers[0] };
 }
 
 const call = (name: string, args: object, id = 1) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } });
 const submit = (args: object, id?: number) => call("submit_transcript", { audio_url: AUDIO, ...args }, id);
-const initialize = (clientInfo: object, capabilities: object = {}) => ({
-  jsonrpc: "2.0", id: "init-1", method: "initialize",
-  params: { protocolVersion: "2025-03-26", capabilities, clientInfo: { name: "test", version: "1", ...clientInfo } },
-});
 
 async function errorText(body: unknown): Promise<string> {
   const { first } = await post(body);
@@ -105,29 +100,24 @@ async function shortErrorsAreUnchanged() {
   assert.doesNotMatch(all.join("\n"), /more problem/);
 }
 
-async function initializeErrorsAreCut() {
-  const flood = await post(initialize({ icons: Array(5_000).fill(0) }));
-  assert.ok(flood.bytes < 100_000, `5,000 invalid icons got a ${flood.bytes} byte response`);
-  assert.equal(flood.status, 200);
-  assert.equal(flood.first.id, "init-1");
-  assert.equal(flood.first.error?.code, -32603);
-  const issues = JSON.parse(flood.first.error?.message ?? "") as { path: unknown[]; message: string }[];
-  assert.equal(issues.length, MAX_ISSUES + 1);
-  assert.deepEqual(issues[0]?.path, ["params", "clientInfo", "icons", 0]);
-  assert.match(issues[MAX_ISSUES]?.message ?? "", /more problems$/);
+async function protoKeysAreSkipped() {
+  const prefix = "MCP error -32602: Input validation error: Invalid arguments for tool submit_transcript: ";
+  const zeros = JSON.stringify(Array(MAX_ISSUES).fill(0));
+  const mixed = JSON.parse(`{"__proto__": ${zeros}, "real_bad": 0}`);
+  assert.equal(
+    await errorText(submit({ redact_static_entities: mixed })),
+    `${prefix}Invalid input: expected array, received number at redact_static_entities.real_bad`,
+  );
+  const { first } = await post(submit({ redact_pii: true, redact_static_entities: JSON.parse(`{"__proto__": ${zeros}, "ok": ["a"]}`) }));
+  assert.ok(!first.result?.isError, first.result?.content[0]?.text);
+  assert.equal(upstream.splice(0).length, 1);
+}
 
-  const batch = await post([initialize({ icons: Array(5_000).fill(0) }), { jsonrpc: "2.0", id: 2, method: "ping" }]);
-  assert.equal(batch.status, 200);
-  assert.ok(batch.bytes < 100_000, `batch got a ${batch.bytes} byte response`);
-  assert.deepEqual(batch.answers.find((answer) => answer.id === 2)?.result, {}, "the rest of the batch is still answered");
-  assert.equal(batch.answers.find((answer) => answer.id === "init-1")?.error?.code, -32603);
-
-  const few = await post(initialize({ icons: [0] }));
-  assert.equal(few.first.error?.code, -32603);
-  assert.equal(JSON.parse(few.first.error?.message ?? "").length, 1);
-
-  const valid = await post(initialize({ icons: Array(5_000).fill({ src: "data:," }) }, { experimental: { x: {} } }));
-  assert.ok(valid.first.result, "5,000 valid icons still initialize");
+async function longKeysAreCutOnAWholeCharacter() {
+  const key = `${"a".repeat(99)}😀`;
+  const text = await errorText(submit({ redact_static_entities: { [key]: 0 } }));
+  assert.ok(text.isWellFormed());
+  assert.ok(text.endsWith(` at redact_static_entities.${"a".repeat(99)}…`), text);
 }
 
 async function largeValidCallsPass() {
@@ -146,7 +136,8 @@ async function largeValidCallsPass() {
 
 await shortErrorsAreUnchanged();
 await longErrorsAreCut();
-await initializeErrorsAreCut();
+await longKeysAreCutOnAWholeCharacter();
+await protoKeysAreSkipped();
 assert.equal(upstream.length, 0, "an invalid call never reaches AssemblyAI");
 await largeValidCallsPass();
 console.info("bounded validation errors: all passed");

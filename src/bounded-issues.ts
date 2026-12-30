@@ -1,15 +1,16 @@
 import { z } from "zod";
 
 export const MAX_ISSUES = 20;
-/** Counting stops here, so a huge invalid list is not checked to its end. */
+/** Counting stops here, so a huge invalid list or record is not checked to its end. */
 const MAX_COUNTED = 1000;
 const MAX_KEY_CHARS = 100;
 const MAX_MESSAGE_CHARS = 1000;
 
 type Issue = z.core.$ZodIssue;
 
+/** Drops a surrogate pair that the cut would split. */
 function clip(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max)}…` : text;
+  return text.length > max ? `${text.slice(0, max).replace(/[\ud800-\udbff]$/, "")}…` : text;
 }
 
 function unwrap(schema: z.core.$ZodType): z.core.$ZodType {
@@ -44,7 +45,11 @@ class IssueCollector {
         this.leaf(this.shell(schema, () => schema.clone({ ...schema.def, element: z.unknown() })), value, path);
       }
     } else if (schema instanceof z.ZodRecord && isObject(value)) {
-      for (const key of Object.keys(value)) this.child(schema.valueType, value[key], path, key);
+      for (const key of Object.keys(value)) {
+        if (this.total >= MAX_COUNTED) break;
+        // zod skips this key in a record.
+        if (key !== "__proto__") this.child(schema.valueType, value[key], path, key);
+      }
       this.leaf(this.shell(schema, () => schema.clone({ ...schema.def, valueType: z.unknown() })), value, path);
     } else if (schema instanceof z.ZodObject && isObject(value)) {
       for (const key of Object.keys(schema.shape)) this.child(schema.shape[key], value[key], path, key);
@@ -107,7 +112,7 @@ function isValid(schema: z.core.$ZodType, value: unknown): boolean {
 }
 
 /** The issues to report instead of zod's own, or undefined when zod accepts the value or its own are already short. */
-export function boundedIssues(schema: z.core.$ZodType, value: unknown): Issue[] | undefined {
+function boundedIssues(schema: z.core.$ZodType, value: unknown): Issue[] | undefined {
   if (isValid(schema, value)) return undefined;
   const collector = new IssueCollector();
   collector.collect(schema, value, []);
