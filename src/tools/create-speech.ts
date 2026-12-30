@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 
+import { toolConfig } from "../tool-config";
 import { REJECTED_KEY_MESSAGE, requireApiKey } from "../tool-errors";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -133,7 +134,7 @@ function hintFor(err: TtsError): string {
 export function registerCreateSpeech(server: McpServer): void {
   server.registerTool(
     "create_speech",
-    {
+    toolConfig("create_speech", () => ({
       title: "Create Speech with AssemblyAI (Text to Speech)",
       description:
         "Use this when the user explicitly asks to turn text into spoken audio (text to speech): " +
@@ -197,7 +198,7 @@ export function registerCreateSpeech(server: McpServer): void {
               '"inline": get the audio in this response; for clients without a shell.'
           ),
       },
-    },
+    })),
     async (args, extra) => {
       const start = Date.now();
       const apiKey = requireApiKey(extra);

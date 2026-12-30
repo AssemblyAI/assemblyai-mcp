@@ -5,6 +5,7 @@ import { submitTranscript } from "../assemblyai";
 import { log, keyHash } from "../log";
 import { allowedHostnames, LOCAL_HOSTNAMES, publicOrigin } from "../origin";
 import { speechUnderstandingSchema, validateSpeakerMetadata } from "../speech-understanding-schema";
+import { toolConfig } from "../tool-config";
 import { handleToolError, requireApiKey } from "../tool-errors";
 import { uploadsConfigured } from "../upload-token";
 
@@ -159,7 +160,7 @@ function pickAudioUrl(
 export function registerSubmitTranscript(server: McpServer): void {
   server.registerTool(
     "submit_transcript",
-    {
+    toolConfig("submit_transcript", () => ({
       title: "Submit AssemblyAI Transcript",
       description:
         "Submit a public audio or video URL to AssemblyAI for transcription: pass it in `audio_url`. " +
@@ -475,7 +476,7 @@ export function registerSubmitTranscript(server: McpServer): void {
               "For an ALREADY-COMPLETED transcript use the understand_transcript tool instead of re-submitting."
           ),
       },
-    },
+    })),
     async (args, extra) => {
       const start = Date.now();
       const apiKey = requireApiKey(extra);
