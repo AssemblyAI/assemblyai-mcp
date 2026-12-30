@@ -364,19 +364,18 @@ async function attemptRequest<T>(
   const deadline = Date.now() + timeoutMs;
   const signal = AbortSignal.timeout(timeoutMs);
   let lastError: unknown;
+  let lastRetryAfterSeconds: number | undefined;
   let attempts = 0;
   for (let attempt = 0; attempt < retries; attempt++) {
     if (attempt > 0) {
       // Back off only between attempts, and only if the next one still fits.
-      const retryAfterMs =
-        lastError instanceof AssemblyAIError && lastError.retryAfterSeconds !== undefined
-          ? lastError.retryAfterSeconds * 1000
-          : 0;
+      const retryAfterMs = lastRetryAfterSeconds !== undefined ? lastRetryAfterSeconds * 1000 : 0;
       const delayMs = Math.max(2 ** (attempt - 1) * 1000, retryAfterMs);
       if (deadline - Date.now() < delayMs + MIN_ATTEMPT_MS) break;
       await sleep(delayMs);
     }
     attempts++;
+    lastRetryAfterSeconds = undefined;
     let response: Response | undefined;
     let text: string;
     try {
@@ -411,12 +410,16 @@ async function attemptRequest<T>(
           502
         );
       }
+      if (response && response.status >= 500) {
+        lastRetryAfterSeconds = parseRetryAfter(response.headers.get("retry-after"));
+      }
       lastError = err;
       continue;
     }
 
     const retryAfterSeconds = parseRetryAfter(response.headers.get("retry-after"));
     if (response.status >= 500) {
+      lastRetryAfterSeconds = retryAfterSeconds;
       lastError = errorFromText(response.status, text, retryAfterSeconds);
       continue;
     }
