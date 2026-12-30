@@ -77,14 +77,20 @@ function cancelsOwnRequest(body: unknown): boolean {
   );
 }
 
-/** The MCP SDK answers an invalid initialize with every zod issue as JSON. Same answer here, cut short when it is long. */
-function longInitializeError(body: unknown): Response | undefined {
-  const entries = (Array.isArray(body) ? body : [body]) as Array<BatchEntry | null>;
-  const issues = boundedIssues(InitializeRequestSchema, entries.filter((entry) => entry?.method === "initialize"));
-  if (!issues) return undefined;
-  const message = JSON.stringify(issues, null, 2);
-  if (Array.isArray(body)) return rpcError(400, -32600, `Invalid Request: a batch has an invalid initialize request: ${message}`);
-  return Response.json({ jsonrpc: "2.0", id: entries[0]?.id ?? null, error: { code: -32603, message } });
+/** An invalid initialize whose error would be long, without the params that cause it, plus the short error to send. */
+function shortenInitialize(entry: BatchEntry | null): { entry: BatchEntry; message: string } | undefined {
+  if (entry?.method !== "initialize") return undefined;
+  const issues = boundedIssues(InitializeRequestSchema, entry);
+  return issues && { entry: { ...entry, params: undefined }, message: JSON.stringify(issues, null, 2) };
+}
+
+async function withErrorMessage(res: Response, message: string): Promise<Response> {
+  if (res.status !== 200) return res;
+  const text = (await res.text()).replace(/^data: (.*)$/m, (_, data: string) => {
+    const answer = JSON.parse(data) as { error?: object };
+    return `data: ${JSON.stringify({ ...answer, error: { ...answer.error, message } })}`;
+  });
+  return new Response(text, { status: res.status, headers: res.headers });
 }
 
 const tooSlow = () =>
@@ -177,17 +183,22 @@ export function withJsonBodyCheck(
         return rpcError(400, -32600, "Invalid Request: a batch cannot contain duplicate request IDs.");
       }
       if (cancelsOwnRequest(body)) return selfCancelling();
-      const initializeError = longInitializeError(body);
-      if (initializeError) return initializeError;
+      const entries = (Array.isArray(body) ? body : [body]) as Array<BatchEntry | null>;
+      const shortened = entries.map(shortenInitialize);
+      const rewrite = shortened.some(Boolean);
       // mcp-handler selects its JSON reader using a case-sensitive substring check.
-      if (contentType !== "application/json") {
+      if (rewrite || contentType !== "application/json") {
         const headers = new Headers(req.headers);
         headers.set("content-type", "application/json");
         headers.delete("content-length");
         // NextRequest can come from a different realm. Preserve the auth attached by withMcpAuth.
-        const normalized = new Request(req.url, { method: req.method, headers, body: text, signal: req.signal });
+        const kept = entries.map((entry, i) => shortened[i]?.entry ?? entry);
+        const newText = rewrite ? JSON.stringify(Array.isArray(body) ? kept : kept[0]) : text;
+        const normalized = new Request(req.url, { method: req.method, headers, body: newText, signal: req.signal });
         void req.body?.cancel().catch(() => {});
-        return handler(Object.assign(normalized, { auth: Reflect.get(req, "auth") }));
+        const res = await handler(Object.assign(normalized, { auth: Reflect.get(req, "auth") }));
+        // A batch keeps streaming, so its invalid initialize keeps the SDK's own error for missing params.
+        return shortened[0] && !Array.isArray(body) ? withErrorMessage(res, shortened[0].message) : res;
       }
     } else if (json || contentType.toLowerCase().includes("application/json")) {
       return rpcError(415, -32000, "Unsupported Media Type: Content-Type must be application/json");

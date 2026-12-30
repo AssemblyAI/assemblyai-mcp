@@ -116,6 +116,12 @@ async function initializeErrorsAreCut() {
   assert.deepEqual(issues[0]?.path, ["params", "clientInfo", "icons", 0]);
   assert.match(issues[MAX_ISSUES]?.message ?? "", /more problems$/);
 
+  const batch = await post([initialize({ icons: Array(5_000).fill(0) }), { jsonrpc: "2.0", id: 2, method: "ping" }]);
+  assert.equal(batch.status, 200);
+  assert.ok(batch.bytes < 100_000, `batch got a ${batch.bytes} byte response`);
+  assert.deepEqual(batch.answers.find((answer) => answer.id === 2)?.result, {}, "the rest of the batch is still answered");
+  assert.equal(batch.answers.find((answer) => answer.id === "init-1")?.error?.code, -32603);
+
   const few = await post(initialize({ icons: [0] }));
   assert.equal(few.first.error?.code, -32603);
   assert.equal(JSON.parse(few.first.error?.message ?? "").length, 1);

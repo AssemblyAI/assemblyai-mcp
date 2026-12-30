@@ -97,10 +97,20 @@ class IssueCollector {
   }
 }
 
-/** The issues to report instead of zod's own, or undefined when zod's own are already short. */
-export function boundedIssues(schema: z.core.$ZodType, values: unknown[]): Issue[] | undefined {
+function isValid(schema: z.core.$ZodType, value: unknown): boolean {
+  try {
+    return z.validate(schema, value);
+  } catch {
+    // zod overflows the stack when it merges very many issues at once.
+    return false;
+  }
+}
+
+/** The issues to report instead of zod's own, or undefined when zod accepts the value or its own are already short. */
+export function boundedIssues(schema: z.core.$ZodType, value: unknown): Issue[] | undefined {
+  if (isValid(schema, value)) return undefined;
   const collector = new IssueCollector();
-  for (const value of values) collector.collect(schema, value, []);
+  collector.collect(schema, value, []);
   return collector.total > MAX_ISSUES || collector.clipped ? collector.issues() : undefined;
 }
 
@@ -112,7 +122,7 @@ export function boundInputErrors<T extends z.ZodRawShape>(shape: T): T {
   const bounded = Object.entries(shape).map(([key, schema]) => {
     if (!repeats(schema)) return [key, schema];
     const guard = (value: unknown, ctx: z.core.$RefinementCtx) => {
-      for (const { path, message } of boundedIssues(schema, [value]) ?? []) ctx.addIssue({ code: "custom", path, message });
+      for (const { path, message } of boundedIssues(schema, value) ?? []) ctx.addIssue({ code: "custom", path, message });
       return value;
     };
     return [key, z.preprocess(guard, schema)];
