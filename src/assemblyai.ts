@@ -364,23 +364,23 @@ async function attemptRequest<T>(
   const deadline = Date.now() + timeoutMs;
   const signal = AbortSignal.timeout(timeoutMs);
   let lastError: unknown;
-  let lastRetryAfterSeconds: number | undefined;
+  let retryAfter: string | null = null;
   let savedMs = 0;
   let attempts = 0;
   for (let attempt = 0; attempt < retries; attempt++) {
     if (attempt > 0) {
       // Back off only between attempts, and only if the next one still fits.
-      const retryAfterMs = lastRetryAfterSeconds !== undefined ? lastRetryAfterSeconds * 1000 : 0;
-      const usualMs = Math.max(2 ** (attempt - 1) * 1000, retryAfterMs);
-      // A GET retries quickly once. The next wait gives the saved time back, so the last attempt still outlasts a short outage.
+      const retryAfterMs = (parseRetryAfter(retryAfter) ?? 0) * 1000;
       const quickMs = (lastError instanceof AssemblyAIError ? 250 : 50) * (1 + Math.random());
-      const delayMs = method === "GET" && attempt === 1 ? Math.max(quickMs, retryAfterMs) : usualMs + savedMs;
-      savedMs += usualMs - delayMs;
+      const backoffMs = method === "GET" && attempt === 1 ? quickMs : 2 ** (attempt - 1) * 1000 + savedMs;
+      const delayMs = Math.max(backoffMs, retryAfterMs);
+      // The next wait gives back what a quick first retry saved, so the last attempt still outlasts a short outage.
+      savedMs = Math.max(0, 1000 - delayMs);
       if (deadline - Date.now() < delayMs + MIN_ATTEMPT_MS) break;
       await sleep(delayMs);
     }
     attempts++;
-    lastRetryAfterSeconds = undefined;
+    retryAfter = null;
     let response: Response | undefined;
     let text: string;
     try {
@@ -395,7 +395,7 @@ async function attemptRequest<T>(
         redirect: "error",
       });
       onStatus?.(response.status);
-      if (response.status >= 500) lastRetryAfterSeconds = parseRetryAfter(response.headers.get("retry-after"));
+      if (response.status >= 500) retryAfter = response.headers.get("retry-after");
       // fetch resolves at the headers, so a dropped connection can still fail while the body is read.
       text = response.status >= 400 ? await readErrorText(response) : await response.text();
     } catch (err) {

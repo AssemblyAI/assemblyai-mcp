@@ -322,7 +322,7 @@ try {
   // Virtual time: due timers, AbortSignal.timeout included, fire in order without real waiting.
   async function onFakeClock(fn: (elapsed: () => number) => Promise<void>, random = 0.5) {
     const real = { now: Date.now, random: Math.random, setTimeout, clearTimeout, timeout: AbortSignal.timeout };
-    const start = real.now();
+    const start = Math.ceil(real.now() / 1000) * 1000; // HTTP dates have whole seconds.
     let now = start;
     let running = true;
     let timers: Array<{ at: number; fire: () => void }> = [];
@@ -369,6 +369,12 @@ try {
   const busy = (retryAfter?: string, body: BodyInit | null = '{"error":"busy"}') => () =>
     new Response(body, { status: 503, headers: retryAfter ? { "Retry-After": retryAfter } : {} });
   const cutBusy = (retryAfter: string) => () => busy(retryAfter, failedBody(503).body)();
+  /** A 503 whose Retry-After is an HTTP date and whose body ends, or is cut, after `bodyMs`. */
+  const busyUntil = (seconds: number, bodyMs = 0, cut = false) => (elapsed: () => number) =>
+    busy(new Date(Date.now() - elapsed() + seconds * 1000).toUTCString(), new ReadableStream({
+      start: (controller) => void setTimeout(
+        () => (cut ? controller.error(new TypeError("body connection reset")) : controller.close()), bodyMs),
+    }))();
   for (const [name, steps, sentAt, budgetMs, random] of [
     ["lost connections", [drop, drop, ok], [0, 75, 3000]],
     ["5xx responses", [busy(), busy(), ok], [0, 375, 3000]],
@@ -379,18 +385,22 @@ try {
     ["Retry-After: 0", [busy("0"), busy("0"), ok], [0, 375, 3000]],
     ["Retry-After: 1", [busy("1"), busy("1"), ok], [0, 1000, 3000]],
     ["Retry-After: 7", [busy("7"), busy("7"), ok], [0, 7000, 14_000]],
-    ["Retry-After: 3 on the second answer only", [busy(), busy("3"), ok], [0, 375, 4000]],
+    ["Retry-After: 3 on the second answer only", [busy(), busy("3"), ok], [0, 375, 3375]],
     ["Retry-After: 7 on the first answer only", [busy("7"), drop, ok], [0, 7000, 9000]],
     ["Retry-After: 1 on a 5xx whose body is cut", [cutBusy("1"), ok], [0, 1000]],
     ["two 5xx with 4.2 s left", [busy(), busy(), ok], [0, 375, 3000], 4200],
     ["Retry-After: 1, then a 5xx, with 4.5 s left", [busy("1"), busy(), ok], [0, 1000, 3000], 4500],
-  ] as Array<[string, Array<() => Response>, number[], number?, number?]>) {
+    ["a date 4 s ahead, body takes 2.1 s, 5.5 s left", [busyUntil(4, 2100), ok], [0, 4100], 5500],
+    ["the same date, body cut after 2.1 s", [busyUntil(4, 2100, true), ok], [0, 4100], 5500],
+    ["a date 3 s ahead, body takes 2 s, 4.5 s left", [busyUntil(3, 2000), ok], [0, 3000], 4500],
+    ["a date 4 s ahead on the second answer, 5.5 s left", [busy(), busyUntil(4), ok], [0, 375, 4375], 5500],
+  ] as Array<[string, Array<(elapsed: () => number) => Response>, number[], number?, number?]>) {
     await test(`GET attempts start at ${sentAt.join(", ")} ms: ${name}`, () => onFakeClock(async (elapsed) => {
       const times: number[] = [];
       const queue = [...steps];
       globalThis.fetch = (async () => {
         times.push(elapsed());
-        return queue.shift()!();
+        return queue.shift()!(elapsed);
       }) as typeof fetch;
       const outcome = await requestWithRetry<{ text: string }>(
         "test-key", "GET", "/v2/transcript/txn-retry", undefined, 3, baseUrl, budgetMs ?? 55_000,
