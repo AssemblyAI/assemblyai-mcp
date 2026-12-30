@@ -11,6 +11,7 @@ import {
 } from "../llm-gateway";
 import { log, keyHash } from "../log";
 import { withProgress } from "../progress";
+import { toolConfig } from "../tool-config";
 import { handleToolError, requireApiKey } from "../tool-errors";
 import { transcriptIdSchema } from "../transcript-id";
 
@@ -40,7 +41,7 @@ function llmGatewayRateLimitMessage(retryAfterSeconds: number | undefined): stri
 export function registerSummarizeTranscript(server: McpServer): void {
   server.registerTool(
     "summarize_transcript",
-    {
+    toolConfig("summarize_transcript", () => ({
       title: "Summarize AssemblyAI Transcript",
       description:
         "Generate a summary of a COMPLETED transcript using AssemblyAI's LLM Gateway. " +
@@ -85,7 +86,7 @@ export function registerSummarizeTranscript(server: McpServer): void {
               "Raise it when a summary comes back truncated; a model's reasoning tokens count toward it."
           ),
       },
-    },
+    })),
     async (args, extra) => {
       const start = Date.now();
       const apiKey = requireApiKey(extra);

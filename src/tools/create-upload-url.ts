@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { log, keyHash } from "../log";
 import { publicOrigin } from "../origin";
 import { createUploadToken, MAX_UPLOAD_BYTES, UPLOAD_TTL_MS } from "../upload-token";
+import { toolConfig } from "../tool-config";
 import { requireApiKey } from "../tool-errors";
 
 type Headers = Record<string, string | string[] | undefined> | undefined;
@@ -15,7 +16,7 @@ function header(headers: Headers, name: string): string | undefined {
 export function registerCreateUploadUrl(server: McpServer): void {
   server.registerTool(
     "create_upload_url",
-    {
+    toolConfig("create_upload_url", () => ({
       title: "Create AssemblyAI Upload Link",
       description:
         "Use this when the user wants to transcribe a LOCAL file (on their computer), not a public URL. " +
@@ -30,7 +31,7 @@ export function registerCreateUploadUrl(server: McpServer): void {
         openWorldHint: false,
       },
       inputSchema: {},
-    },
+    })),
     async (_args, extra) => {
       const start = Date.now();
       const apiKey = requireApiKey(extra);

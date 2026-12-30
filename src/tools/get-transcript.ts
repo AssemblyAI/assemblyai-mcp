@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { getTranscript, getRedactedAudio, AssemblyAIError, type TranscriptRecord } from "../assemblyai";
 import { log, logError, keyHash } from "../log";
+import { toolConfig } from "../tool-config";
 import { handleToolError, requireApiKey } from "../tool-errors";
 import {
   formatMs,
@@ -39,7 +40,7 @@ const REDACTED_AUDIO_MISSING_STEP =
 export function registerGetTranscript(server: McpServer): void {
   server.registerTool(
     "get_transcript",
-    {
+    toolConfig("get_transcript", () => ({
       title: "Get AssemblyAI Transcript",
       description:
         "Fetch the current state of a transcript by id. " +
@@ -64,7 +65,7 @@ export function registerGetTranscript(server: McpServer): void {
               "Large: about 17 KB per minute of audio. Leave unset unless the task needs word-level timing."
           ),
       },
-    },
+    })),
     async (args, extra) => {
       const start = Date.now();
       const apiKey = requireApiKey(extra);

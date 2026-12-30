@@ -2,13 +2,14 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { deleteTranscript } from "../assemblyai";
 import { log, keyHash } from "../log";
+import { toolConfig } from "../tool-config";
 import { handleToolError, requireApiKey } from "../tool-errors";
 import { transcriptIdSchema } from "../transcript-id";
 
 export function registerDeleteTranscript(server: McpServer): void {
   server.registerTool(
     "delete_transcript",
-    {
+    toolConfig("delete_transcript", () => ({
       title: "Delete AssemblyAI Transcript",
       description:
         "PERMANENTLY delete a transcript and its associated data from AssemblyAI. Irreversible. " +
@@ -23,7 +24,7 @@ export function registerDeleteTranscript(server: McpServer): void {
       inputSchema: {
         transcript_id: transcriptIdSchema("The id of the transcript to permanently delete."),
       },
-    },
+    })),
     async (args, extra) => {
       const start = Date.now();
       const apiKey = requireApiKey(extra);

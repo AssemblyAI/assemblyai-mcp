@@ -11,6 +11,7 @@ import {
 } from "../transcript-sections";
 import { log, keyHash } from "../log";
 import { withProgress } from "../progress";
+import { toolConfig } from "../tool-config";
 import { handleToolError, requireApiKey } from "../tool-errors";
 import { transcriptIdSchema } from "../transcript-id";
 
@@ -25,7 +26,7 @@ function speechUnderstandingRateLimitMessage(retryAfterSeconds: number | undefin
 export function registerUnderstandTranscript(server: McpServer): void {
   server.registerTool(
     "understand_transcript",
-    {
+    toolConfig("understand_transcript", () => ({
       title: "Run Speech Understanding on a Transcript",
       description:
         "Run Speech Understanding features on an ALREADY-COMPLETED transcript without re-submitting " +
@@ -48,7 +49,7 @@ export function registerUnderstandTranscript(server: McpServer): void {
             "Multiple features may be combined in one call."
         ),
       },
-    },
+    })),
     async (args, extra) => {
       const start = Date.now();
       const apiKey = requireApiKey(extra);
