@@ -455,9 +455,11 @@ function provenLocally(accessToken: string, deps: ExchangeDeps): boolean {
   const now = deps.now();
   const entry = cacheKey(accessToken);
   if ((cache.get(entry)?.until ?? 0) > now || (refused.get(entry)?.until ?? 0) > now) return false;
-  const { iss, exp, nbf, scope } = claimsOf(accessToken);
+  if (localRejection(accessToken, now)) return false;
+  const { iss, nbf, scope } = claimsOf(accessToken);
   if (iss !== OAUTH_ISSUER) return false;
-  if (typeof exp !== "number" || exp * 1000 <= now) return false;
+  // localRejection allows for clock skew; this doesn't.
+  if ((tokenExpiry(accessToken) ?? 0) <= now) return false;
   if (nbf !== undefined && (typeof nbf !== "number" || nbf * 1000 > now)) return false;
   // The issuer signs ID tokens with the same keys; only access tokens carry a scope.
   if (typeof scope !== "string" || !scope.split(" ").includes("aai:api")) return false;

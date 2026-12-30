@@ -2,7 +2,7 @@
 
 import { createPublicKey, type JsonWebKey, type KeyObject, verify } from "node:crypto";
 
-import { readErrorText } from "./assemblyai";
+import { MAX_ERROR_BODY_BYTES, readErrorText } from "./assemblyai";
 import { log, scrubForLog } from "./log";
 
 const KEYS_REFRESH_MS = 10 * 60 * 1000;
@@ -22,16 +22,24 @@ export function clearIssuerKeys(): void {
   attemptedAt = -Infinity;
 }
 
+class AnswerTooLarge extends Error {}
+
 async function getJson(fetcher: typeof fetch, url: string, signal: AbortSignal): Promise<Record<string, unknown>> {
   const response = await fetcher(url, { headers: { Accept: "application/json" }, redirect: "error", signal });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const body: unknown = JSON.parse(await readErrorText(response));
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
+    throw new Error(`HTTP ${response.status}`);
+  }
+  const text = await readErrorText(response, MAX_ERROR_BODY_BYTES + 1);
+  if (Buffer.byteLength(text) > MAX_ERROR_BODY_BYTES) throw new AnswerTooLarge("the answer is too large");
+  const body: unknown = JSON.parse(text);
   if (!body || typeof body !== "object") throw new Error("not a JSON object");
   return body as Record<string, unknown>;
 }
 
 function usableKey(jwk: JsonWebKey | null): KeyObject | undefined {
   if (jwk?.kty !== "RSA" || jwk.alg !== "RS256" || jwk.use !== "sig") return undefined;
+  if (jwk.key_ops !== undefined && !(Array.isArray(jwk.key_ops) && jwk.key_ops.includes("verify"))) return undefined;
   try {
     const key = createPublicKey({ key: { kty: "RSA", n: jwk.n, e: jwk.e }, format: "jwk" });
     return (key.asymmetricKeyDetails?.modulusLength ?? 0) >= MIN_RSA_BITS ? key : undefined;
@@ -68,6 +76,8 @@ function issuerKey(kid: string, issuer: string, now: number, fetcher: typeof fet
         loadedAt = now;
       })
       .catch((error) => {
+        // It may be a valid set that withdraws a held key, and this server can't read it.
+        if (error instanceof AnswerTooLarge) keys = new Map();
         log({
           event: "oauth_issuer_keys_unavailable",
           level: "warn",

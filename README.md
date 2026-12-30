@@ -294,8 +294,9 @@ MCP_URL=https://<deployment>/mcp VERCEL_PROTECTION_BYPASS=<secret> npm run test:
 Signs in the way an MCP client does, discovering everything from the
 deployment: the 401 challenge, the protected resource metadata, the
 authorization server's metadata, client registration, then PKCE through the
-consent page in your browser (click Allow). Then it lists tools and makes one
-tool call with the access token, and checks a tampered token is refused.
+consent page in your browser (click Allow). It checks that this
+checkout can prove the access token good by itself, so that connecting skips
+the key exchange. Then it lists tools and makes one tool call with the token, and checks a tampered token is refused.
 `VERCEL_PROTECTION_BYPASS` is the deployment's Protection Bypass for
 Automation secret, for preview deployments behind Vercel Authentication.
 No API key needed and no transcription credit spent.

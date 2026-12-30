@@ -296,6 +296,46 @@ test("a published key set is authoritative even when it holds no usable key; a m
   }
 });
 
+test("a key set too large to read whole ends trust in the held keys", async () => {
+  const s = await warm();
+  s.state.issuer = (url) =>
+    Response.json(url.endsWith("jwks.json") ? { keys: [jwkOf(otherKeys.publicKey, "k2")], pad: "x".repeat(16 * 1024) } : METADATA);
+  s.state.now = NOW + 11 * MINUTE;
+  await s.handle(request(token({}, {}, undefined, s.state.now)));
+  await s.settle();
+  s.state.exchanges = 0;
+  await s.handle(request(token({}, {}, undefined, s.state.now)));
+  assert.equal(s.state.exchanges, 1);
+});
+
+test("a key whose key_ops leave out verify is not used", async () => {
+  for (const [keyOps, expected] of [[["verify"], 0], [["sign"], 1], [[], 1], ["verify", 1]] as const) {
+    clearExchangeCache();
+    const s = await warm({
+      issuer: (url) => Response.json(url.endsWith("jwks.json") ? { keys: [{ ...JWKS.keys[0], key_ops: keyOps }] } : METADATA),
+    });
+    await s.handle(request(token()));
+    assert.equal(s.state.exchanges, expected, JSON.stringify(keyOps));
+  }
+});
+
+test("an expiry too large to be a time is refused, as before", async () => {
+  const s = await warm();
+  const res = await s.handle(request(token({ exp: 1e307 })));
+  assert.equal(res.status, 401);
+  assert.match(res.headers.get("WWW-Authenticate") ?? "", /The access token has no expiry/);
+});
+
+test("the body of a failed issuer answer is cancelled", async () => {
+  let cancelled = 0;
+  const failing = () => new Response(new ReadableStream({ cancel: () => void cancelled++ }), { status: 503 });
+  await warm({ issuer: failing });
+  assert.equal(cancelled, 1, "metadata");
+  clearExchangeCache();
+  await warm({ issuer: (url) => (url.endsWith("jwks.json") ? failing() : Response.json(METADATA)) });
+  assert.equal(cancelled, 2, "key set");
+});
+
 test("an accepted audience lapses unless another exchange succeeds, and a cached key does not renew it", async () => {
   const s = await warm();
   const at = async (minutes: number, bearer?: string, message: unknown = LIST) => {

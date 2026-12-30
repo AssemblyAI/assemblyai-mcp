@@ -5,6 +5,8 @@ import { createServer } from "node:http";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
+import { OAUTH_ISSUER, withOAuthExchange } from "./oauth";
+
 const MCP_URL = process.env.MCP_URL;
 const BYPASS = process.env.VERCEL_PROTECTION_BYPASS;
 const PORT = Number(process.env.PORT ?? 8977);
@@ -60,6 +62,32 @@ function catchRedirect(state: string): Promise<{ code: string; iss: string | nul
       reject(new Error("no redirect within 5 minutes"));
     }, 5 * 60 * 1000).unref();
   });
+}
+
+/** Runs the real token through this checkout's own check against the live issuer keys. Only the key exchange is a stub. */
+async function connectsWithoutExchange(accessToken: string): Promise<boolean> {
+  let exchanges = 0;
+  const handle = withOAuthExchange(async () => new Response("ok"), {
+    fetch: async (url, init) => {
+      if (!String(url).endsWith("/api/v2/oauth/api-key")) return fetch(url, init);
+      exchanges++;
+      // Already rotated, so the key isn't cached and the second request has to prove the token.
+      return Response.json({ api_key: "stub", api_key_rotates_at: "2000-01-01T00:00:00Z" });
+    },
+    serviceToken: async () => "stub",
+    now: () => Date.now(),
+    timeoutMs: 10_000,
+  });
+  const list = () =>
+    handle(new Request("https://mcp.example.com/mcp", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    }));
+  await list();
+  await new Promise((resolve) => setTimeout(resolve, 3_500));
+  await list();
+  return exchanges === 1;
 }
 
 async function run() {
@@ -146,6 +174,11 @@ async function run() {
     `${tokenResponse.status} ${tokens.error ?? ""}`
   );
   if (!accessToken) throw new Error("no access token");
+  assert(
+    "5. this checkout can prove the access token good without an exchange",
+    await connectsWithoutExchange(accessToken),
+    issuer === OAUTH_ISSUER ? "it would exchange on every connect" : `set ASSEMBLYAI_OAUTH_ISSUER=${issuer}`
+  );
 
   // AssemblyAI answers a made-up transcript id with 400 "transcript id not found" only for a key it accepted.
   const client = new Client({ name: "oauth-preview-test", version: "0.0.0" });
