@@ -152,6 +152,14 @@ minutes, so a connection revoked from the dashboard stops working within
 minutes. A refused token answers 401 (403 for a missing scope) and sends the
 client back to sign-in; an outage answers 503, which doesn't.
 
+Connecting (`initialize`, `notifications/initialized`, `ping`, `tools/list`)
+needs no key, so those requests skip the exchange when this server can prove
+the token good by itself: signed by a key the authorization server publishes
+(`src/issuer-keys.ts`, cached for at most an hour), current, with the scope
+`aai:api` and an audience AssemblyAI has accepted in the last 15 minutes.
+Anything else is exchanged first. A token revoked before it expires can therefore still
+connect and list tools, and is refused at its first tool call.
+
 For a self-hosted domain, set `PUBLIC_HOSTS` to the public hostname without
 a scheme or port. For example, `PUBLIC_HOSTS=mcp.example.org` lets the
 protected-resource metadata advertise `https://mcp.example.org/mcp`.
@@ -286,8 +294,9 @@ MCP_URL=https://<deployment>/mcp VERCEL_PROTECTION_BYPASS=<secret> npm run test:
 Signs in the way an MCP client does, discovering everything from the
 deployment: the 401 challenge, the protected resource metadata, the
 authorization server's metadata, client registration, then PKCE through the
-consent page in your browser (click Allow). Then it lists tools and makes one
-tool call with the access token, and checks a tampered token is refused.
+consent page in your browser (click Allow). It checks that this
+checkout can prove the access token good by itself, so that connecting skips
+the key exchange. Then it lists tools and makes one tool call with the token, and checks a tampered token is refused.
 `VERCEL_PROTECTION_BYPASS` is the deployment's Protection Bypass for
 Automation secret, for preview deployments behind Vercel Authentication.
 No API key needed and no transcription credit spent.
@@ -316,7 +325,7 @@ One row per feature. A PR names the rows it changes (see `.github/pull_request_t
 | OpenAI domain verification | `GET /.well-known/openai-apps-challenge` | `public/.well-known/openai-apps-challenge` | Unauthenticated HTTP check: 200 and exact portal token | |
 | Square submission logo | `GET /assemblyai-logo-square.png` | `public/assemblyai-logo-square.png` | Unauthenticated HTTP check: 200, PNG, 2048 × 2048, exact source bytes | |
 | Upstream error body limits | AssemblyAI, OAuth and TTS response bodies | `src/assemblyai.ts`, `src/oauth.ts`, `src/tts.ts` | `error-cap-test.ts` | |
-| Auth: API key and OAuth sign-in | `Authorization` header, `/.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp` | `src/oauth.ts`, `src/origin.ts`, `src/tool-errors.ts`, `app/.well-known/oauth-protected-resource/route.ts`, `app/.well-known/oauth-protected-resource/mcp/route.ts` | `oauth-test.ts`, `npm run test:oauth` | |
+| Auth: API key and OAuth sign-in | `Authorization` header, `/.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp` | `src/oauth.ts`, `src/issuer-keys.ts`, `src/origin.ts`, `src/tool-errors.ts`, `app/.well-known/oauth-protected-resource/route.ts`, `app/.well-known/oauth-protected-resource/mcp/route.ts` | `oauth-test.ts`, `oauth-keyless-test.ts`, `npm run test:oauth` | |
 | Input safety | all transcript tools | `src/transcript-id.ts`, `src/origin.ts` | `smoke-test.ts` | `PUBLIC_HOSTS` |
 | Logging | all tools | `src/log.ts` | `smoke-test.ts` | |
 | Tool behavior annotations | `tools/list` | `src/tools/*.ts` | `smoke-test.ts` (explicit boolean hints and deletion classification) | |
