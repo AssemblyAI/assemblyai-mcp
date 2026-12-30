@@ -197,7 +197,7 @@ async function run() {
       detail(result.error, result.ms, error500));
     counts.delete(error500);
     result = await timedError(() => requestWithRetry(KEY, "GET", error500, undefined, 3, base));
-    assert(`5. three 500s have only 1 s and 2 s backoffs (${result.ms.toFixed(0)} ms)`,
+    assert(`5. three 500s have only a short and a 3 s backoff (${result.ms.toFixed(0)} ms)`,
       isError(result.error, 500) && inRange(result.ms, 2900, 4000) && count(error500) === 3,
       detail(result.error, result.ms, error500));
 

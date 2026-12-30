@@ -343,6 +343,14 @@ function timeoutError(method: "GET" | "POST" | "DELETE", timeoutMs: number): Ass
   );
 }
 
+/** The first GET retry is quick, to recover from one lost connection or 5xx. The 3 s wait keeps the last attempt as late as 1 s + 2 s did, to outlast a short outage. */
+function backoffMs(method: "GET" | "POST" | "DELETE", attempt: number, lastError: unknown): number {
+  if (method !== "GET") return 2 ** (attempt - 1) * 1000;
+  if (attempt > 1) return 3000;
+  const base = lastError instanceof AssemblyAIError ? 250 : 50;
+  return base * (1 + Math.random());
+}
+
 /** One deadline covers all attempts, backoffs and body reads. The default is what remains of the 60 s request budget, so sign-in time counts. */
 async function attemptRequest<T>(
   apiKey: string,
@@ -372,7 +380,7 @@ async function attemptRequest<T>(
         lastError instanceof AssemblyAIError && lastError.retryAfterSeconds !== undefined
           ? lastError.retryAfterSeconds * 1000
           : 0;
-      const delayMs = Math.max(2 ** (attempt - 1) * 1000, retryAfterMs);
+      const delayMs = Math.max(backoffMs(method, attempt, lastError), retryAfterMs);
       if (deadline - Date.now() < delayMs + MIN_ATTEMPT_MS) break;
       await sleep(delayMs);
     }

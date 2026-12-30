@@ -319,6 +319,71 @@ try {
     );
     assert.equal(attempts, 1);
   });
+  // Timers fire at once and move Date.now by their delay. `waits` lists every delay scheduled.
+  async function onFakeClock(fn: (waits: number[]) => Promise<void>) {
+    const realNow = Date.now;
+    const realSetTimeout = globalThis.setTimeout;
+    const realRandom = Math.random;
+    let now = realNow();
+    const waits: number[] = [];
+    Date.now = () => now;
+    Math.random = () => 0.5;
+    globalThis.setTimeout = ((cb: () => void, ms = 0) => {
+      waits.push(ms);
+      return realSetTimeout(() => {
+        now += ms;
+        cb();
+      }, 0);
+    }) as typeof setTimeout;
+    try {
+      await fn(waits);
+    } finally {
+      Date.now = realNow;
+      Math.random = realRandom;
+      globalThis.setTimeout = realSetTimeout;
+    }
+  }
+  const ok = () => new Response(success);
+  const drop = () => { throw new TypeError("fetch failed"); };
+  const busy = (retryAfter?: string) => () =>
+    new Response('{"error":"busy"}', { status: 503, headers: retryAfter ? { "Retry-After": retryAfter } : {} });
+  for (const [name, step, expected] of [
+    ["lost connections", drop, [75, 3000]],
+    ["5xx responses", busy(), [375, 3000]],
+    ["Retry-After: 7", busy("7"), [7000, 7000]],
+    ["Retry-After: 1", busy("1"), [1000, 3000]],
+    ["Retry-After: 0", busy("0"), [375, 3000]],
+  ] as const) {
+    await test(`GET waits after ${name}: ${expected.join(" ms, then ")} ms`, () => onFakeClock(async (waits) => {
+      const count = mock([step, step, ok]);
+      assert.equal((await get()).text, "recovered");
+      assert.equal(count(), 3);
+      assert.deepEqual(waits, expected);
+    }));
+  }
+  await test("a GET whose headers take 12 s is sent once and succeeds", () => onFakeClock(async (waits) => {
+    let count = 0;
+    globalThis.fetch = ((_input, init) => {
+      count++;
+      return new Promise<Response>((resolve, reject) => {
+        init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason), { once: true });
+        setTimeout(() => resolve(ok()), 12_000);
+      });
+    }) as typeof fetch;
+    assert.equal((await get()).text, "recovered");
+    assert.equal(count, 1);
+    assert.deepEqual(waits, [12_000]);
+  }));
+  for (const [name, call] of writesBeforeResponse) {
+    for (const [failure, step] of [["a lost connection", drop], ["a 503 with Retry-After", busy("1")]] as const) {
+      await test(`${name} is sent once and waits for nothing after ${failure}`, () => onFakeClock(async (waits) => {
+        const count = mock([step]);
+        await assert.rejects(call);
+        assert.equal(count(), 1);
+        assert.deepEqual(waits, []);
+      }));
+    }
+  }
   await test("outbound POST and upload requests pass redirect: error to fetch", async () => {
     const seen: Array<{ url: string; redirect: RequestRedirect | undefined }> = [];
     globalThis.fetch = (async (input, init) => {
