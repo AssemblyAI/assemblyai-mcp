@@ -319,49 +319,87 @@ try {
     );
     assert.equal(attempts, 1);
   });
-  // Timers fire at once and move Date.now by their delay. `waits` lists every delay scheduled.
-  async function onFakeClock(fn: (waits: number[]) => Promise<void>) {
-    const realNow = Date.now;
-    const realSetTimeout = globalThis.setTimeout;
-    const realRandom = Math.random;
-    let now = realNow();
-    const waits: number[] = [];
+  // Virtual time: due timers, AbortSignal.timeout included, fire in order without real waiting.
+  async function onFakeClock(fn: (elapsed: () => number) => Promise<void>, random = 0.5) {
+    const real = { now: Date.now, random: Math.random, setTimeout, clearTimeout, timeout: AbortSignal.timeout };
+    const start = real.now();
+    let now = start;
+    let running = true;
+    let timers: Array<{ at: number; fire: () => void }> = [];
+    const schedule = (fire: () => void, ms = 0) => {
+      const timer = { at: now + ms, fire };
+      timers.push(timer);
+      return timer;
+    };
+    const tick = () => {
+      if (!running) return;
+      const next = timers.reduce<(typeof timers)[number] | undefined>((a, b) => (a && a.at <= b.at ? a : b), undefined);
+      if (next) {
+        timers = timers.filter((timer) => timer !== next);
+        now = next.at;
+        next.fire();
+      }
+      setImmediate(tick);
+    };
     Date.now = () => now;
-    Math.random = () => 0.5;
-    globalThis.setTimeout = ((cb: () => void, ms = 0) => {
-      waits.push(ms);
-      return realSetTimeout(() => {
-        now += ms;
-        cb();
-      }, 0);
-    }) as typeof setTimeout;
+    Math.random = () => random;
+    globalThis.setTimeout = schedule as unknown as typeof setTimeout;
+    globalThis.clearTimeout = ((timer: unknown) => {
+      timers = timers.filter((other) => other !== timer);
+    }) as typeof clearTimeout;
+    AbortSignal.timeout = (ms) => {
+      const controller = new AbortController();
+      schedule(() => controller.abort(new DOMException("timed out", "TimeoutError")), ms);
+      return controller.signal;
+    };
+    setImmediate(tick);
     try {
-      await fn(waits);
+      await fn(() => Math.round(now - start));
     } finally {
-      Date.now = realNow;
-      Math.random = realRandom;
-      globalThis.setTimeout = realSetTimeout;
+      running = false;
+      Date.now = real.now;
+      Math.random = real.random;
+      globalThis.setTimeout = real.setTimeout;
+      globalThis.clearTimeout = real.clearTimeout;
+      AbortSignal.timeout = real.timeout;
     }
   }
   const ok = () => new Response(success);
   const drop = () => { throw new TypeError("fetch failed"); };
-  const busy = (retryAfter?: string) => () =>
-    new Response('{"error":"busy"}', { status: 503, headers: retryAfter ? { "Retry-After": retryAfter } : {} });
-  for (const [name, step, expected] of [
-    ["lost connections", drop, [75, 3000]],
-    ["5xx responses", busy(), [375, 3000]],
-    ["Retry-After: 7", busy("7"), [7000, 7000]],
-    ["Retry-After: 1", busy("1"), [1000, 3000]],
-    ["Retry-After: 0", busy("0"), [375, 3000]],
-  ] as const) {
-    await test(`GET waits after ${name}: ${expected.join(" ms, then ")} ms`, () => onFakeClock(async (waits) => {
-      const count = mock([step, step, ok]);
-      assert.equal((await get()).text, "recovered");
-      assert.equal(count(), 3);
-      assert.deepEqual(waits, expected);
-    }));
+  const busy = (retryAfter?: string, body: BodyInit | null = '{"error":"busy"}') => () =>
+    new Response(body, { status: 503, headers: retryAfter ? { "Retry-After": retryAfter } : {} });
+  const cutBusy = (retryAfter: string) => () => busy(retryAfter, failedBody(503).body)();
+  for (const [name, steps, sentAt, budgetMs, random] of [
+    ["lost connections", [drop, drop, ok], [0, 75, 3000]],
+    ["5xx responses", [busy(), busy(), ok], [0, 375, 3000]],
+    ["lost connections, least jitter", [drop, drop, ok], [0, 50, 3000], 55_000, 0],
+    ["lost connections, most jitter", [drop, drop, ok], [0, 99, 3000], 55_000, 0.98],
+    ["5xx responses, least jitter", [busy(), busy(), ok], [0, 250, 3000], 55_000, 0],
+    ["5xx responses, most jitter", [busy(), busy(), ok], [0, 495, 3000], 55_000, 0.98],
+    ["Retry-After: 0", [busy("0"), busy("0"), ok], [0, 375, 3000]],
+    ["Retry-After: 1", [busy("1"), busy("1"), ok], [0, 1000, 3000]],
+    ["Retry-After: 7", [busy("7"), busy("7"), ok], [0, 7000, 14_000]],
+    ["Retry-After: 3 on the second answer only", [busy(), busy("3"), ok], [0, 375, 4000]],
+    ["Retry-After: 7 on the first answer only", [busy("7"), drop, ok], [0, 7000, 9000]],
+    ["Retry-After: 1 on a 5xx whose body is cut", [cutBusy("1"), ok], [0, 1000]],
+    ["two 5xx with 4.2 s left", [busy(), busy(), ok], [0, 375, 3000], 4200],
+    ["Retry-After: 1, then a 5xx, with 4.5 s left", [busy("1"), busy(), ok], [0, 1000, 3000], 4500],
+  ] as Array<[string, Array<() => Response>, number[], number?, number?]>) {
+    await test(`GET attempts start at ${sentAt.join(", ")} ms: ${name}`, () => onFakeClock(async (elapsed) => {
+      const times: number[] = [];
+      const queue = [...steps];
+      globalThis.fetch = (async () => {
+        times.push(elapsed());
+        return queue.shift()!();
+      }) as typeof fetch;
+      const outcome = await requestWithRetry<{ text: string }>(
+        "test-key", "GET", "/v2/transcript/txn-retry", undefined, 3, baseUrl, budgetMs ?? 55_000,
+      ).then((record) => record.text, String);
+      assert.deepEqual(times, sentAt);
+      assert.equal(outcome, "recovered");
+    }, random));
   }
-  await test("a GET whose headers take 12 s is sent once and succeeds", () => onFakeClock(async (waits) => {
+  await test("a GET whose headers take 12 s is sent once and succeeds", () => onFakeClock(async (elapsed) => {
     let count = 0;
     globalThis.fetch = ((_input, init) => {
       count++;
@@ -372,15 +410,15 @@ try {
     }) as typeof fetch;
     assert.equal((await get()).text, "recovered");
     assert.equal(count, 1);
-    assert.deepEqual(waits, [12_000]);
+    assert.equal(elapsed(), 12_000);
   }));
   for (const [name, call] of writesBeforeResponse) {
     for (const [failure, step] of [["a lost connection", drop], ["a 503 with Retry-After", busy("1")]] as const) {
-      await test(`${name} is sent once and waits for nothing after ${failure}`, () => onFakeClock(async (waits) => {
+      await test(`${name} is sent once and waits for nothing after ${failure}`, () => onFakeClock(async (elapsed) => {
         const count = mock([step]);
         await assert.rejects(call);
         assert.equal(count(), 1);
-        assert.deepEqual(waits, []);
+        assert.equal(elapsed(), 0);
       }));
     }
   }
