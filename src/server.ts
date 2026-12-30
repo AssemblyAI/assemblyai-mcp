@@ -1,4 +1,4 @@
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 
 import { registerSubmitTranscript } from "./tools/submit-transcript";
@@ -22,29 +22,27 @@ function registerAll(server: McpServer): void {
   if (ttsEnabled()) registerCreateSpeech(server);
 }
 
-const lists = new Map<string, () => object>();
+const lists = new Map<string, unknown>();
 
-function toolList(): () => object {
-  const template = new McpServer({ name: "template", version: "0" });
-  let convert: (() => object) | undefined;
-  template.server.setRequestHandler = ((schema: unknown, handler: () => object) => {
-    if (schema === ListToolsRequestSchema) convert = handler;
-  }) as typeof template.server.setRequestHandler;
-  registerAll(template);
-
-  if (!convert) throw new Error("The MCP SDK did not set a tools/list handler");
-  const listTools = convert;
-  let listed: object | undefined;
-  return () => (listed ??= listTools());
-}
-
+/** Reuses one tools/list result per flag set, until a tool on this server is added or changed. */
 export function registerTools(server: McpServer): void {
-  registerAll(server);
   const flags = toolFlags();
-  let list = lists.get(flags);
-  if (!list) {
-    list = toolList();
-    lists.set(flags, list);
-  }
-  server.server.setRequestHandler(ListToolsRequestSchema, list);
+  let changed = false;
+  const setRequestHandler = server.server.setRequestHandler;
+  server.server.setRequestHandler = ((schema: unknown, handler: (...args: unknown[]) => unknown) => {
+    const cached = (...args: unknown[]) => {
+      if (changed) return handler(...args);
+      if (!lists.has(flags)) lists.set(flags, handler(...args));
+      return lists.get(flags);
+    };
+    setRequestHandler.call(server.server, schema as never, (schema === ListToolsRequestSchema ? cached : handler) as never);
+  }) as typeof setRequestHandler;
+  registerAll(server);
+  server.server.setRequestHandler = setRequestHandler;
+
+  const sendToolListChanged = server.sendToolListChanged;
+  server.sendToolListChanged = () => {
+    changed = true;
+    sendToolListChanged.call(server);
+  };
 }
