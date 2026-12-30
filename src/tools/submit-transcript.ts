@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { submitTranscript } from "../assemblyai";
+import { boundInputErrors } from "../bounded-issues";
 import { log, keyHash } from "../log";
 import { allowedHostnames, LOCAL_HOSTNAMES, publicOrigin } from "../origin";
 import { speechUnderstandingSchema, validateSpeakerMetadata } from "../speech-understanding-schema";
@@ -186,7 +187,7 @@ export function registerSubmitTranscript(server: McpServer): void {
         openWorldHint: true,
       },
       _meta: { "openai/fileParams": ["file"] },
-      inputSchema: {
+      inputSchema: boundInputErrors({
         audio_url: z
           .string()
           .optional()
@@ -474,7 +475,7 @@ export function registerSubmitTranscript(server: McpServer): void {
               "summarization, action_items) inline with transcription — results appear in get_transcript. " +
               "For an ALREADY-COMPLETED transcript use the understand_transcript tool instead of re-submitting."
           ),
-      },
+      }),
     },
     async (args, extra) => {
       const start = Date.now();
