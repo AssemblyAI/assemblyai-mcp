@@ -5,12 +5,38 @@ import { createServer } from "node:http";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
-import { OAUTH_ISSUER, withOAuthExchange } from "./oauth";
+import { looksLikeAccessToken, OAUTH_ISSUER, withOAuthExchange } from "./oauth";
 
 const MCP_URL = process.env.MCP_URL;
 const BYPASS = process.env.VERCEL_PROTECTION_BYPASS;
 const PORT = Number(process.env.PORT ?? 8977);
 const REDIRECT_URI = `http://127.0.0.1:${PORT}/callback`;
+
+/** An error this script wrote itself. Any other error can quote a credential, so its message is never printed. */
+class ScriptError extends Error {}
+
+function describeError(error: unknown): string {
+  if (error instanceof ScriptError) return error.message;
+  const { code, cause } = (error ?? {}) as { code?: unknown; cause?: { code?: unknown } };
+  const reason = [code, cause?.code].find((c) => typeof c === "number" || (typeof c === "string" && /^E[A-Z_]+$/.test(c)));
+  return `Unexpected error after the last check above${reason === undefined ? "" : ` (${reason})`}; its message is hidden because it can contain a credential`;
+}
+
+function stop(error: unknown): never {
+  console.error(describeError(error));
+  process.exit(1);
+}
+process.on("uncaughtException", stop);
+process.on("unhandledRejection", stop);
+
+const OAUTH_ERRORS = new Set([
+  "access_denied", "invalid_client", "invalid_grant", "invalid_request", "invalid_scope", "invalid_target",
+  "server_error", "temporarily_unavailable", "unauthorized_client", "unsupported_grant_type", "unsupported_response_type",
+]);
+
+function oauthError(value: unknown): string {
+  return typeof value === "string" && OAUTH_ERRORS.has(value) ? value : "unrecognized error";
+}
 
 let passed = 0;
 let failed = 0;
@@ -19,7 +45,8 @@ function assert(name: string, condition: boolean, detail?: string) {
     console.log(`  ✓ ${name}`);
     passed++;
   } else {
-    console.error(`  ✗ ${name}${detail ? ` — ${detail}` : ""}`);
+    const shown = BYPASS ? detail?.split(BYPASS).join("[redacted]") : detail;
+    console.error(`  ✗ ${name}${shown ? ` — ${shown}` : ""}`);
     failed++;
   }
 }
@@ -51,15 +78,15 @@ function catchRedirect(state: string): Promise<{ code: string; iss: string | nul
       }
       res.writeHead(200, { "Content-Type": "text/plain" }).end("Signed in. You can close this tab.");
       server.close();
-      if (url.searchParams.get("state") !== state) return reject(new Error("state mismatch"));
+      if (url.searchParams.get("state") !== state) return reject(new ScriptError("state mismatch"));
       const code = url.searchParams.get("code");
-      if (!code) return reject(new Error(`no code: ${url.searchParams.get("error") ?? "unknown error"}`));
+      if (!code) return reject(new ScriptError(`no code: ${oauthError(url.searchParams.get("error"))}`));
       resolve({ code, iss: url.searchParams.get("iss") });
     });
     server.listen(PORT, "127.0.0.1");
     setTimeout(() => {
       server.close();
-      reject(new Error("no redirect within 5 minutes"));
+      reject(new ScriptError("no redirect within 5 minutes"));
     }, 5 * 60 * 1000).unref();
   });
 }
@@ -84,15 +111,18 @@ async function connectsWithoutExchange(accessToken: string): Promise<boolean> {
       headers: { Authorization: `Bearer ${accessToken}` },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
     }));
-  await list();
+  const first = await list();
   await new Promise((resolve) => setTimeout(resolve, 3_500));
-  await list();
-  return exchanges === 1;
+  const second = await list();
+  return first.ok && second.ok && exchanges === 1;
 }
 
 async function run() {
-  if (!MCP_URL) throw new Error("Set MCP_URL to the deployment's /mcp endpoint");
-  console.log(`oauth preview test against ${MCP_URL}`);
+  if (!MCP_URL) throw new ScriptError("Set MCP_URL to the deployment's /mcp endpoint");
+  if (BYPASS && !/^[\x21-\x7E]+$/.test(BYPASS)) throw new ScriptError("VERCEL_PROTECTION_BYPASS is not a valid header value");
+  if (!URL.canParse(MCP_URL)) throw new ScriptError("MCP_URL is not a URL");
+  const { origin, pathname } = new URL(MCP_URL);
+  console.log(`oauth preview test against ${origin}${pathname}`);
 
   const unauthenticated = await fetch(MCP_URL, {
     method: "POST",
@@ -102,14 +132,14 @@ async function run() {
   const challenge = unauthenticated.headers.get("WWW-Authenticate") ?? "";
   const metadataUrl = /resource_metadata="([^"]+)"/.exec(challenge)?.[1];
   assert("1. no token is a 401 naming the resource metadata", unauthenticated.status === 401 && !!metadataUrl, `${unauthenticated.status} ${challenge}`);
-  if (!metadataUrl) throw new Error("no resource_metadata in the challenge (protection bypass missing?)");
+  if (!metadataUrl) throw new ScriptError("no resource_metadata in the challenge (protection bypass missing?)");
 
   const resourceMetadata = await json(await fetch(metadataUrl, { headers: deploymentHeaders() }));
   const issuer = (resourceMetadata.authorization_servers as string[] | undefined)?.[0];
   const resource = resourceMetadata.resource as string | undefined;
   const scopes = ((resourceMetadata.scopes_supported as string[] | undefined) ?? []).join(" ");
   assert("2. the metadata names an authorization server and scopes", !!issuer && scopes.includes("aai:api"), JSON.stringify(resourceMetadata));
-  if (!issuer || !resource) throw new Error("no authorization server advertised");
+  if (!issuer || !resource) throw new ScriptError("no authorization server advertised");
   console.log(`    authorization server: ${issuer}`);
 
   const asMetadata = await json(await fetch(`${issuer}/.well-known/oauth-authorization-server`));
@@ -117,7 +147,7 @@ async function run() {
   const authorizationEndpoint = asMetadata.authorization_endpoint as string | undefined;
   const tokenEndpoint = asMetadata.token_endpoint as string | undefined;
   assert("3. the authorization server supports registration", !!registrationEndpoint && !!authorizationEndpoint && !!tokenEndpoint);
-  if (!registrationEndpoint || !authorizationEndpoint || !tokenEndpoint) throw new Error("incomplete authorization server metadata");
+  if (!registrationEndpoint || !authorizationEndpoint || !tokenEndpoint) throw new ScriptError("incomplete authorization server metadata");
 
   const registration = await fetch(registrationEndpoint, {
     method: "POST",
@@ -132,7 +162,7 @@ async function run() {
   });
   const clientId = (await json(registration)).client_id as string | undefined;
   assert("4. the client registers", registration.ok && !!clientId, String(registration.status));
-  if (!clientId) throw new Error("registration failed");
+  if (!clientId) throw new ScriptError("registration failed");
 
   const verifier = b64url(randomBytes(32));
   const state = b64url(randomBytes(16));
@@ -152,7 +182,7 @@ async function run() {
   openBrowser(authorize.toString());
   const { code, iss } = await redirect;
   // RFC 9207: clients that check `iss` refuse a code from any other issuer.
-  assert("5. the redirect names the advertised issuer", iss === issuer, `iss=${iss}`);
+  assert("5. the redirect names the advertised issuer", iss === issuer, iss ? "it names another issuer" : "no iss");
 
   const tokenResponse = await fetch(tokenEndpoint, {
     method: "POST",
@@ -171,9 +201,10 @@ async function run() {
   assert(
     "5. sign-in returns an access token and a refresh token",
     tokenResponse.ok && !!accessToken && typeof tokens.refresh_token === "string",
-    `${tokenResponse.status} ${tokens.error ?? ""}`
+    `${tokenResponse.status}${tokens.error === undefined ? "" : ` ${oauthError(tokens.error)}`}`
   );
-  if (!accessToken) throw new Error("no access token");
+  if (!accessToken) throw new ScriptError("no access token");
+  if (!looksLikeAccessToken(accessToken)) throw new ScriptError("the access token is not a JWT");
   assert(
     "5. this checkout can prove the access token good without an exchange",
     await connectsWithoutExchange(accessToken),
@@ -196,7 +227,7 @@ async function run() {
   assert(
     "6. the exchanged key is accepted by the AssemblyAI API",
     probe.isError === true && /transcript id not found/i.test(probeText),
-    probeText.slice(0, 200)
+    `isError=${probe.isError === true}, ${probeText.length} characters of another answer`
   );
   await client.close();
 
@@ -220,7 +251,4 @@ async function run() {
   process.exit(failed === 0 ? 0 : 1);
 }
 
-run().catch((err) => {
-  console.error(err instanceof Error ? err.message : err);
-  process.exit(1);
-});
+run().catch(stop);
