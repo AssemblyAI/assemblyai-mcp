@@ -19,7 +19,7 @@ For a local file, use `create_upload_url` only when the tool is available and th
 
 Enable `speaker_labels` at submission when the user wants speaker attribution or later speaker identification. Speaker labels alone do not establish real identities; leave uncertain names or roles unresolved.
 
-Submit once and retain the returned `transcript_id`. Poll `get_transcript` about every three seconds until `completed` or `error`, subject to the tool's guidance and the host's execution limits. Follow longer backoff instructions after rate limits. Do not resubmit an in-progress job. If execution must stop, return the transcript ID and current status so the user can resume.
+Submit once and retain the returned `transcript_id`. Poll `get_transcript` about every three seconds while the status is `queued` or `processing`. Stop on `completed`, `error`, or `deleted`. Polling is subject to the tool's guidance and the host's execution limits. Follow longer backoff instructions after rate limits. Do not resubmit an in-progress job. If execution must stop, return the transcript ID and current status so the user can resume.
 
 ## Understand completed transcripts
 

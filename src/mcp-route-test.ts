@@ -103,6 +103,7 @@ async function runCase() {
   // Claude Code loads only tool names and these instructions at session start.
   const instructions = initialized.result.instructions;
   assert.equal(typeof instructions, "string", "initialize returns server instructions");
+  assert.match(instructions, /stop on completed, error, or deleted/i, "initialize identifies terminal transcript states");
   assert.ok(instructions.length <= 2048, `instructions are ${instructions.length} characters`);
   assert.match(instructions, /In ChatGPT only, pass a file the user attached in `file` and omit `audio_url`/,
     "initialize explains ChatGPT attachments regardless of local upload configuration");
