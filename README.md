@@ -65,7 +65,7 @@ https://assembly.ai/wildfires.mp3"*.
 | Tool | Purpose |
 |---|---|
 | `submit_transcript(audio_url \| file, ...)` | Start an async transcription of a public audio/video URL (`audio_url`). In ChatGPT only, a file the user attached can go in `file` instead (ChatGPT fills it in through `_meta["openai/fileParams"]`; other clients ignore it). Returns `{ transcript_id, status }` immediately. |
-| `get_transcript(transcript_id, include_words?)` | Fetch the current state; full results once `status` is `completed`. Agents poll this ~every 3s. Per-word timestamps only with `include_words: true`. |
+| `get_transcript(transcript_id, include_words?)` | Fetch the current state; full results once `status` is `completed`. Poll ~every 3s while queued or processing. Stop on completed, error, or deleted. Per-word timestamps only with `include_words: true`. |
 | `understand_transcript(transcript_id, speech_understanding)` | Run Speech Understanding on an already-completed transcript — translation, speaker identification, custom formatting, chaptered summarization, action items — without re-submitting the audio (LLM Gateway `/v1/understanding`). |
 | `summarize_transcript(transcript_id, style?, custom_prompt?, model?, max_tokens?)` | Freeform or custom-prompt summary of a completed transcript via the LLM Gateway. `style`: `bullets` (default), `paragraph`, `headline`, `action_items`, or `custom`. `model` takes any [LLM Gateway model id](https://llm-gateway.assemblyai.com/v1/models) (default `claude-haiku-5-5`); `max_tokens` caps the output (default 4000 for `claude-haiku-5-5`, 1000 for other models; max 8000). |
 | `delete_transcript(transcript_id)` | Permanently delete a transcript and its data. Irreversible — only on explicit user request. |
