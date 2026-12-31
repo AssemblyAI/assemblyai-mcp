@@ -522,6 +522,29 @@ async function run() {
             String(urlErr)
           );
         }
+
+        globalThis.fetch = (async () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              pull(controller) {
+                controller.error(new TypeError("terminated"));
+              },
+            }),
+            { status: 429, headers: { "Retry-After": "30" } }
+          )) as typeof fetch;
+        const dropped429 = await uploadPost(
+          new realReq(`https://mcp.example.com/upload/${token}`, {
+            method: "POST",
+            headers: { "content-type": "application/octet-stream" },
+            body: new Uint8Array([1, 2, 3]),
+          }),
+          { params: Promise.resolve({ token }) }
+        );
+        assert(
+          "17. upload route preserves Retry-After on HTTP 429 when upstream error body drops",
+          dropped429.status === 429 && dropped429.headers.get("Retry-After") === "30",
+          `status=${dropped429.status} Retry-After=${String(dropped429.headers.get("Retry-After"))}`
+        );
       } finally {
         globalThis.fetch = oldFetch;
       }

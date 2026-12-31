@@ -301,7 +301,13 @@ export async function uploadFile(
         err = await errorFromResponse(response);
       } catch {
         void response.body?.cancel().catch(() => {});
-        err = new AssemblyAIError(`HTTP ${response.status}: failed to read AssemblyAI error response.`, response.status);
+        err = new AssemblyAIError(
+          `HTTP ${response.status}: failed to read AssemblyAI error response.`,
+          response.status,
+          undefined,
+          undefined,
+          parseRetryAfter(response.headers.get("retry-after"))
+        );
       }
       throw err;
     }
