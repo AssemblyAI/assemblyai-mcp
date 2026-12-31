@@ -247,7 +247,7 @@ function shape(record: TranscriptRecord, redactedAudioUrl?: string, includeWords
   if (mayReturnOriginal && includeWords && record.unredacted_words?.length && !original?.some(u => u.words?.length)) {
     out.unredacted_words = record.unredacted_words;
   }
-  if (record.unredacted_text != null) out.unredacted_text = record.unredacted_text;
+  if (mayReturnOriginal && record.unredacted_text != null) out.unredacted_text = record.unredacted_text;
   if (redactedAudioUrl !== undefined) out.redacted_audio_url = redactedAudioUrl;
   if (record.metadata != null) out.metadata = record.metadata;
   return out;
