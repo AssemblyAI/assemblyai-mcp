@@ -127,7 +127,7 @@ export function registerGetTranscript(server: McpServer): void {
           latencyMs: Date.now() - start,
         });
         return {
-          content: [{ type: "text" as const, text: formatTranscript(shaped, record, redactedAudioMissing) }],
+          content: [{ type: "text" as const, text: formatTranscript(shaped, record, redactedAudioMissing, args.include_words === true) }],
           structuredContent: shaped as unknown as Record<string, unknown>,
         };
       } catch (err) {
@@ -263,7 +263,8 @@ function withoutStatus<T extends { status?: string }>(result: T): T {
 function formatTranscript(
   s: ShapedTranscript,
   requested: Pick<TranscriptRecord, "content_safety" | "iab_categories" | "auto_highlights" | "words" | "webhook_url">,
-  redactedAudioMissing: boolean
+  redactedAudioMissing: boolean,
+  includeWords: boolean
 ): string {
   if (s.status === "deleted") return `status=deleted transcript_id=${s.transcript_id}. This transcript was deleted.`;
   const webhookLines: string[] = [];
@@ -352,7 +353,7 @@ function formatTranscript(
     lines.push(...renderTranslatedUtterances(s.speakers));
   }
   if (s.speech_understanding?.response) {
-    lines.push(...renderSpeechUnderstanding(s.speech_understanding.response));
+    for (const line of renderSpeechUnderstanding(s.speech_understanding.response, includeWords)) lines.push(line);
   }
   const contentSafetyLabels = requested.content_safety === false && s.content_safety_labels
     ? withoutStatus(s.content_safety_labels)

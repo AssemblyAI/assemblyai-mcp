@@ -3814,6 +3814,79 @@ async function run() {
         !result.isError && JSON.stringify(result.structuredContent?.speech_understanding) === JSON.stringify(speech_understanding ?? undefined));
     }
   });
+  // #577: formatted word timings are independently available in the text result.
+  await withClientServer(async (client) => {
+    const id = "55517222-f677-48a6-9287-39c0aafd9ac1";
+    const originalWord = { text: "09/19/1991", start: 1400, end: 1840, confidence: 0.99, speaker: "A" };
+    const formattedWord = { ...originalWord, text: "1991-09-19" };
+    const utterance = { speaker: "A", text: originalWord.text, start: 1400, end: 1840, words: [originalWord] };
+    const formattedUtterance = { ...utterance, text: formattedWord.text, words: [formattedWord] };
+    const formatting = {
+      status: "success", formatted_text: formattedWord.text,
+      formatted_utterances: [formattedUtterance], mapping: { [originalWord.text]: formattedWord.text },
+    };
+    const source = {
+      id, status: "completed", text: formattedWord.text, utterances: [utterance], words: [originalWord],
+      speech_understanding: { response: { custom_formatting: formatting } },
+    };
+    const header = "--- formatted_words (start/end are milliseconds from audio start) ---";
+    for (const includeWords of [true, false, undefined]) {
+      resetMock([jsonResponse(200, source)]);
+      const result = await callTool(client, "get_transcript", {
+        transcript_id: id, ...(includeWords === undefined ? {} : { include_words: includeWords }),
+      }, "k");
+      const text = result.content?.[0]?.text ?? "";
+      const expectedWords = includeWords === true;
+      assert(`#577 ${includeWords}: formatted timings in text follow include_words`,
+        !result.isError && calls.length === 1 && text.includes(header) === expectedWords &&
+        text.includes("[A] 1400–1840: 1991-09-19") === expectedWords, text);
+      assert(`#577 ${includeWords}: original timing and formatted utterance preserved`,
+        text.includes("[A] 1400–1840: 09/19/1991") === expectedWords &&
+        text.includes("[A] 0:01–0:01: 1991-09-19"), text);
+      const su = result.structuredContent?.speech_understanding as typeof source.speech_understanding;
+      const shapedUtterance = su?.response.custom_formatting.formatted_utterances[0];
+      assert(`#577 ${includeWords}: structured formatted word timings unchanged`,
+        !!shapedUtterance && JSON.stringify(shapedUtterance.words) ===
+        JSON.stringify(expectedWords ? [formattedWord] : undefined));
+    }
+    const multiple = {
+      ...formatting,
+      formatted_utterances: [
+        { ...formattedUtterance, words: [
+          { ...formattedWord, text: "$42", speaker: null, start: 0, end: 320 },
+          { ...formattedWord, text: "missing offset", start: null },
+        ] },
+        { ...formattedUtterance, speaker: "B", words: [
+          { ...formattedWord, text: "invalid range", start: 1900, end: 1600 },
+          { ...formattedWord, speaker: "C", text: "12%", start: 2080, end: 2390 },
+        ] },
+      ],
+    };
+    resetMock([jsonResponse(200, { ...source, speech_understanding: { response: { custom_formatting: multiple } } })]);
+    const multipleResult = await callTool(client, "get_transcript", { transcript_id: id, include_words: true }, "k");
+    const multipleText = multipleResult.content?.[0]?.text ?? "";
+    assert("#577: formatted timing section preserves order, zero offsets and speaker labels",
+      !multipleResult.isError && multipleText.split(header).length === 2 &&
+      multipleText.includes("[A] 0–320: $42\n[C] 2080–2390: 12%"), multipleText);
+    for (const customFormatting of [
+      { ...formatting, formatted_utterances: [] },
+      { ...formatting, formatted_utterances: [{ ...formattedUtterance, words: [] }] },
+      { ...formatting, formatted_utterances: [{ ...formattedUtterance, words: undefined }] },
+      { ...formatting, formatted_utterances: [{ ...formattedUtterance, words: [{ ...formattedWord, start: -1 }] }] },
+      { ...formatting, status: "error" },
+    ]) {
+      resetMock([jsonResponse(200, { ...source, speech_understanding: { response: { custom_formatting: customFormatting } } })]);
+      const result = await callTool(client, "get_transcript", { transcript_id: id, include_words: true }, "k");
+      assert("#577: empty or failed formatted words do not render a timing section",
+        !result.isError && !(result.content?.[0]?.text ?? "").includes(header));
+    }
+    resetMock([jsonResponse(200, { speech_understanding: source.speech_understanding })]);
+    const understanding = await callTool(client, "understand_transcript", {
+      transcript_id: id, speech_understanding: { request: { custom_formatting: { date: "yyyy-mm-dd", format_utterances: true } } },
+    }, "k");
+    assert("#577: post-hoc understanding text is unchanged",
+      !understanding.isError && !(understanding.content?.[0]?.text ?? "").includes(header));
+  });
   await withClientServer(async (client) => {
     const rateLimited = (retryAfter?: string) =>
       new Response(JSON.stringify({ error: "rate limit exceeded" }), {
