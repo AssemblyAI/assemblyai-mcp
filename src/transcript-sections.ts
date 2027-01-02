@@ -210,7 +210,7 @@ function renderActionItems(items: SuActionItem[]): string[] {
 
 const CUSTOM_FORMATTING_HEADER = "--- custom_formatting (transcript with requested formats applied) ---";
 
-export function renderSpeechUnderstanding(response: SpeechUnderstandingResponse): string[] {
+export function renderSpeechUnderstanding(response: SpeechUnderstandingResponse, includeFormattedWords = false): string[] {
   const lines: string[] = [];
   const featureOrder = [
     "translation",
@@ -250,6 +250,20 @@ export function renderSpeechUnderstanding(response: SpeechUnderstandingResponse)
         }
         if (!cf?.formatted_text) {
           for (const [original, formatted] of mapping) lines.push(`${original} → ${formatted}`);
+        }
+        if (includeFormattedWords) {
+          let hasFormattedWords = false;
+          for (const u of formattedUtterances) {
+            for (const word of Array.isArray(u.words) ? u.words : []) {
+              if (!word || typeof word.text !== "string" || !Number.isFinite(word.start) ||
+                  !Number.isFinite(word.end) || word.start < 0 || word.end < word.start) continue;
+              if (!hasFormattedWords) {
+                lines.push("", "--- formatted_words (start/end are milliseconds from audio start) ---");
+                hasFormattedWords = true;
+              }
+              lines.push(`${speakerPrefix(word.speaker ?? u.speaker)}${word.start}–${word.end}: ${word.text}`);
+            }
+          }
         }
         break;
       }

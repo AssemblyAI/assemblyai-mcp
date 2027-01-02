@@ -124,6 +124,12 @@ highlights, unredacted text, the redacted-audio URL, and processing
 warnings when requested/present. Raw fields are mirrored in
 `structuredContent`.
 
+With `include_words: true`, successful custom formatting that includes word
+timings also renders a separate `--- formatted_words ---` section with the
+formatted tokens, speaker labels and exact millisecond offsets. The original
+`--- words ---` section stays unchanged. The formatted word section is omitted
+when word timings are not requested or unavailable.
+
 When reported by the API, `webhook_status_code` (the receiver's HTTP status)
 and `webhook_auth` (whether an authentication header was used) appear in a
 labeled webhook-delivery section and in `structuredContent`. The section is left
@@ -206,7 +212,7 @@ guarantee, all changes here are additive:
    covers the newer sections added for Speech Understanding and guardrails:
    `--- translation:<lang> ---`, `--- translated_utterances ---`,
    `--- speaker_identification ---`, `--- custom_formatting ---`,
-   `--- su_summary ---`, `--- action_items ---`, `--- content_safety ---`,
+   `--- formatted_words ---`, `--- su_summary ---`, `--- action_items ---`, `--- content_safety ---`,
    `--- topics ---`, `--- highlights ---`, `--- unredacted_text ---`,
    `--- redacted_audio ---`, and `--- warnings ---`.
 4. **`structuredContent` is additive only** — new fields, never removed/renamed.
